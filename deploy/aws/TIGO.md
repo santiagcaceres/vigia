@@ -190,6 +190,17 @@ sudo mkdir -p /etc/systemd/system/vigia-maquina@.service.d && printf '[Service]\
 
 Deshacer en las 4: `sudo rm /etc/systemd/system/vigia-maquina@.service.d/tensorrt.conf && sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'`.
 
+**Achicar el cuadro del clip más barato en todas las partes** (`VIGIA_CLIP_ACHIQUE=rapido`, probado en la parte 2 el
+30 nov: ~25-30 % menos procesador al analizar una cámara con gente; la imagen del clip cambia menos que lo que ya la
+cambia el JPEG). Corta el análisis unos segundos:
+
+```
+sudo mkdir -p /etc/systemd/system/vigia-maquina@.service.d && printf '[Service]\nEnvironment=VIGIA_CLIP_ACHIQUE=rapido\n' | sudo tee /etc/systemd/system/vigia-maquina@.service.d/clip-rapido.conf && sudo rm -f /etc/systemd/system/vigia-maquina@2.service.d/clip-rapido.conf && sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'
+```
+
+Deshacer: `sudo rm /etc/systemd/system/vigia-maquina@.service.d/clip-rapido.conf && sudo systemctl daemon-reload &&
+sudo systemctl restart 'vigia-maquina@*'`.
+
 ### Más trabajo a la placa: clips, postura y video dentro del proceso (27 nov 2026)
 
 Medido con `tools/placa_prueba.py` (ver CLAUDE.md). Con el código de ese día los clips se comprimen solos con la placa
