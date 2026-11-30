@@ -1733,6 +1733,16 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
         `deploy/aws/TIGO.md` («Pasar a g4dn.2xlarge…»). **Falta correrla en la máquina.**
       - En la 2xlarge: **8 partes** (cada parte usa a lo sumo un procesador para su Python: 4 partes no llegan a las 8
         vCPU) y el video por la placa dentro del proceso en todas.
+      - **La 2xlarge andando (30 nov, desde las 11:51 de Uruguay; medido a las 12:45, ya sin «mano en la bolsa»):** 32
+        cámaras en línea (casi todas de hurto con gestos, H.265 y H.264 por la placa) a 3,9-4,2 cuadros/s, nada
+        salteado, 0 % del tiempo esperando procesador; procesador 1,64 de 8 (**0,05 por cámara**; antes de sacar «mano en
+        la bolsa» la parte 1 gastaba 1,4 más en clips); placa **34-44 %** (≈1,2 % por cámara), 2,5 GB de 15. Las partes
+        5 a 8 están vacías (el reparto no mueve cámaras que entran): se llenan con las cámaras nuevas. **Estimado: se
+        llena primero la placa, con ~70 cámaras como estas** (el procesador daría ~130); coincide con lo recomendado (96
+        de peso = ~74 cámaras con gestos: naranja desde ~63, rojo desde ~74). Sin cámaras reales para sumar (las 14 que
+        no se analizan no dan imagen hace días): el techo de verdad lo da `tools/llenado.py` en la máquina, que ahora
+        se corta sola si una cámara de los clientes empieza a saltear cuadros (`ProdWatch`, lee
+        `/var/lib/vigia/proceso-*/vigia.log`), así se puede correr de día con producción andando.
     - Pruebas: `tests/test_postura_lotes.py` (con `VIGIA_TEST_FOTO=<bus.jpg>` compara la postura de las 4 personas),
       `tests/test_mas_camaras.py`. La carga y el humo locales: `carga.py` y `humo.py` de la sesión (no están en el
       repo).
