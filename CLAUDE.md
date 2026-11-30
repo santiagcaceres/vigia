@@ -1751,6 +1751,22 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
         32 cámaras ≈ 6,8 TB por mes; por el NAT Gateway de Tigo, ~US$ 306 por mes solo de eso (lista de AWS, 0,045 por
         GB), y crece con cada cámara: pasar a la subred pública con Elastic IP, como se acordó. `ProdWatch` corta la
         prueba si una cámara de los clientes saltea cuadros (lee `/var/lib/vigia/proceso-*/vigia.log`).
+      - **Segunda vuelta hasta el techo (30 nov, 13:17-13:30, `--desde 48`; con producción andando, 31 reales):**
+        | En total | Análisis | Procesador | Placa |
+        |---|---|---|---|
+        | 79 (+48) | 4,1 cuadros/s, nada salteado | 87 %, 55 % esperando | 74 % |
+        | 87 (+56) | 4,0 (el 10 % peor 3,2), saltea 4 % | 99 %, 85 % esperando | 79 % |
+        | 95 (+64) | 3,6-3,9 (el 10 % peor 2,7-3,0), saltea 5-9 % | 99 % | 80 % |
+        | 103 (+72) | 2,5, saltea 21-31 % | 99 % | 81 % |
+        **Entran ~80 cámaras con la calidad de siempre; desde ~88 empieza a bajar.** Lo que se llena es el **procesador**
+        (la placa quedó en ~80 %); la memoria que faltó (2 % libre) era de los procesos de la prueba (el resultado
+        decía «LA MEMORIA»: arreglado, ahora nombra primero el procesador). Las de los clientes siguieron a 4,0-4,1 sin
+        saltear todo el rato (la prueba va con prioridad baja; en producción las de más se repartirían la falta entre
+        todas). Lo recomendado (96 de peso ≈ 74 cámaras con gestos, rojo desde ahí) deja margen para la hora pico. Para
+        más cámaras en una sola máquina hace falta más procesador con la misma placa (g4dn.4xlarge, 16 vCPU; costo a
+        aprobar por el dueño) o bajar lo que gasta cada cámara (segunda calidad en Cristino). El clip del grabador
+        entero por la placa (`VIGIA_CLIPS_ESCALA=placa`) dio 0,8 s de procesador contra 2,8 s como hoy en esta vuelta
+        (8,2 s en la primera, en frío): falta confirmarlo antes de prenderlo.
     - Pruebas: `tests/test_postura_lotes.py` (con `VIGIA_TEST_FOTO=<bus.jpg>` compara la postura de las 4 personas),
       `tests/test_mas_camaras.py`. La carga y el humo locales: `carga.py` y `humo.py` de la sesión (no están en el
       repo).

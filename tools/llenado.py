@@ -816,13 +816,14 @@ def bottleneck(r: dict) -> str:
     gpu_free = "" if gpu is None else f"; a la placa le sobraba un {100 - gpu:.0f} % (estaba al {gpu:.0f} %)"
     cpu_free = f"; al procesador le sobraba un {100 - cpu_pct:.0f} % (estaba al {cpu_pct:.0f} %)"
     heavy = [k for k, c in r["kid_cpu"].items() if python_load(c) >= 0.85]
+    # (primero el procesador: con producción andando, la memoria que falta es la de los procesos de la propia prueba)
+    if cpu_pct >= 85 or (r.get("psi") or 0) >= 60:
+        return f"EL PROCESADOR ({cpu_pct:.0f} % ocupado, {r.get('psi', 0):.0f} % del tiempo con trabajo esperando)" + \
+            gpu_free
     if r.get("mem_free", 100) < mem_limit(r):
         return (f"LA MEMORIA (queda {r['mem_free']:.0f} %" + (
             "; la prueba suma sus propios procesos a los de producción: con cámaras de verdad no estarían"
             if r.get("coexist") else "") + ")" + cpu_free + gpu_free)
-    if cpu_pct >= 85 or (r.get("psi") or 0) >= 60:
-        return f"EL PROCESADOR ({cpu_pct:.0f} % ocupado, {r.get('psi', 0):.0f} % del tiempo con trabajo esperando)" + \
-            gpu_free
     if gpu is not None and gpu >= 88:
         return f"LA PLACA DE VIDEO ({gpu:.0f} % ocupada)" + cpu_free
     if gpu is not None and r.get("utilization.decoder", 0) >= 88:
