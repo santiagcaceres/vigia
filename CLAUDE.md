@@ -1737,12 +1737,20 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
         cámaras en línea (casi todas de hurto con gestos, H.265 y H.264 por la placa) a 3,9-4,2 cuadros/s, nada
         salteado, 0 % del tiempo esperando procesador; procesador 1,64 de 8 (**0,05 por cámara**; antes de sacar «mano en
         la bolsa» la parte 1 gastaba 1,4 más en clips); placa **34-44 %** (≈1,2 % por cámara), 2,5 GB de 15. Las partes
-        5 a 8 están vacías (el reparto no mueve cámaras que entran): se llenan con las cámaras nuevas. **Estimado: se
-        llena primero la placa, con ~70 cámaras como estas** (el procesador daría ~130); coincide con lo recomendado (96
-        de peso = ~74 cámaras con gestos: naranja desde ~63, rojo desde ~74). Sin cámaras reales para sumar (las 14 que
-        no se analizan no dan imagen hace días): el techo de verdad lo da `tools/llenado.py` en la máquina, que ahora
-        se corta sola si una cámara de los clientes empieza a saltear cuadros (`ProdWatch`, lee
-        `/var/lib/vigia/proceso-*/vigia.log`), así se puede correr de día con producción andando.
+        5 a 8 están vacías (el reparto no mueve cámaras que entran): se llenan con las cámaras nuevas.
+      - **Prueba de llenado con producción andando (30 nov, 12:52-13:06 de Uruguay, `tools/llenado.py --escena
+        tipica`):** 32 cámaras reales + 40 simuladas = **72 a 4,1 cuadros/s, sin saltear**; procesador 6,1 de 8 (76 %,
+        32 % del tiempo con trabajo esperando), placa 67 % (picos de 76-79), memoria de la placa 6,6 de 15 GB,
+        decodificador 22 %. Cada simulada suma 0,085 procesadores, 0,6 % de placa, ~25 MB de placa y ~20 MB de memoria
+        (las simuladas tienen gente el 60 % del tiempo: más pesadas que las reales a esa hora, ~0,06). Las cámaras de los
+        clientes no lo sintieron (mirado en la base cada pocos minutos). Cortó por la memoria (11 % libre), pero la usaban
+        los 8 procesos de la propia prueba (~2 GB cada uno) sumados a los 8 de producción: con cámaras de verdad no
+        pasaría (arreglado: con producción andando corta recién con 5 % libre). **Lo primero que se llena es el
+        procesador: ~80-85 cámaras en total**; la placa daría ~100 (la estimación de arriba por placa estaba mal: sube
+        0,6 % por cámara, no 1,2). Lo recomendado (96 de peso ≈ 74 cámaras con gestos) queda bien. **Red:** 21 Mbit/s con
+        32 cámaras ≈ 6,8 TB por mes; por el NAT Gateway de Tigo, ~US$ 306 por mes solo de eso (lista de AWS, 0,045 por
+        GB), y crece con cada cámara: pasar a la subred pública con Elastic IP, como se acordó. `ProdWatch` corta la
+        prueba si una cámara de los clientes saltea cuadros (lee `/var/lib/vigia/proceso-*/vigia.log`).
     - Pruebas: `tests/test_postura_lotes.py` (con `VIGIA_TEST_FOTO=<bus.jpg>` compara la postura de las 4 personas),
       `tests/test_mas_camaras.py`. La carga y el humo locales: `carga.py` y `humo.py` de la sesión (no están en el
       repo).

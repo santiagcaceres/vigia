@@ -380,6 +380,20 @@ def psi() -> float | None:
         return None
 
 
+def mem_total_gb() -> float:
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) / 1024 / 1024
+    return 0.0
+
+
+# memoria libre que pide la prueba: con producción andando, la prueba suma SUS propios procesos (cada uno con su
+# modelo, su placa y sus librerías, ~2 GB) además de las partes de producción, cosa que con las cámaras de verdad no
+# pasaría (irían a las partes que ya están): ahí solo se corta si de verdad se está por acabar
+MEM_MIN_PCT = 12.0
+MEM_MIN_COEXIST_PCT = 5.0
+
+
 def mem_free_pct() -> float:
     info = {}
     for line in Path("/proc/meminfo").read_text().splitlines():
@@ -729,6 +743,7 @@ class Test:
                     errs[c["camera_id"]] = str(c["error"])[:160]
         res["errors"] = errs
         res["prod_slow"] = self.prod.slow() if self.nice else 0
+        res["coexist"] = bool(self.nice)
         _ = cams_cpu
         return res
 
@@ -782,7 +797,7 @@ def verdict(r: dict, ref: float) -> list[str]:
         why.append(f"el 10 % peor bajó a {pct(r['fps'], 0.10):.1f} cuadros/s")
     if r["skipped"] and statistics.fmean(r["skipped"]) >= 8:
         why.append(f"saltea el {statistics.fmean(r['skipped']):.0f} %")
-    if r.get("mem_free", 100) < 12:
+    if r.get("mem_free", 100) < mem_limit(r):
         why.append(f"queda {r['mem_free']:.0f} % de memoria")
     if r.get("memory.total") and r.get("memory.used", 0) > 0.92 * r["memory.total"]:
         why.append("la memoria de la placa está llena")
@@ -791,12 +806,20 @@ def verdict(r: dict, ref: float) -> list[str]:
     return why
 
 
+def mem_limit(r: dict) -> float:
+    return MEM_MIN_COEXIST_PCT if r.get("coexist") else MEM_MIN_PCT
+
+
 def bottleneck(r: dict) -> str:
     cpu_pct = 100 * r["busy"] / r["cores"]
     gpu = r.get("utilization.gpu")
     gpu_free = "" if gpu is None else f"; a la placa le sobraba un {100 - gpu:.0f} % (estaba al {gpu:.0f} %)"
     cpu_free = f"; al procesador le sobraba un {100 - cpu_pct:.0f} % (estaba al {cpu_pct:.0f} %)"
     heavy = [k for k, c in r["kid_cpu"].items() if python_load(c) >= 0.85]
+    if r.get("mem_free", 100) < mem_limit(r):
+        return (f"LA MEMORIA (queda {r['mem_free']:.0f} %" + (
+            "; la prueba suma sus propios procesos a los de producción: con cámaras de verdad no estarían"
+            if r.get("coexist") else "") + ")" + cpu_free + gpu_free)
     if cpu_pct >= 85 or (r.get("psi") or 0) >= 60:
         return f"EL PROCESADOR ({cpu_pct:.0f} % ocupado, {r.get('psi', 0):.0f} % del tiempo con trabajo esperando)" + \
             gpu_free
@@ -1037,7 +1060,9 @@ def summary(result: dict, ref: float | None) -> None:
                 f" y {(b.get('utilization.gpu', 0) - a.get('utilization.gpu', 0)) / dn:.2f} % de placa"
                 if "utilization.gpu" in b else "") + (
                 f" ({(b.get('memory.used', 0) - a.get('memory.used', 0)) / dn:.0f} MB de memoria de la placa)"
-                if "memory.used" in b else "") + ".")
+                if "memory.used" in b else "") + (
+                f" y {ram_mb:.0f} MB de memoria" if (ram_mb := (a.get("mem_free", 0) - b.get("mem_free", 0)) / 100
+                                                      * mem_total_gb() * 1024 / dn) > 0 else "") + ".")
             free_cpu = b["cores"] * 0.85 - b["busy"]
             msgs = []
             if cpu_cam > 0:
