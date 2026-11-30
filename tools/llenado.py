@@ -29,7 +29,8 @@ pasarlos a H.264 (`VIGIA_CLIPS_ESCALA`).
 
 Si hay cámaras de producción andando en la misma máquina, la prueba corre con prioridad baja (`nice`): las de los
 clientes van primero y las que se quedan sin procesador son las simuladas (así la prueba no las perjudica y mide lo
-que sobra). Para medir la máquina entera, parar antes el análisis (`sudo systemctl stop 'vigia-maquina@*'`) y volver a
+que sobra). La placa de video no tiene prioridades: por eso, si alguna cámara de los clientes escribe en su registro
+que saltea cuadros («la máquina no da abasto»), la rampa se corta en esa misma tanda (`ProdWatch`). Para medir la máquina entera, parar antes el análisis (`sudo systemctl stop 'vigia-maquina@*'`) y volver a
 prenderlo al terminar (`sudo systemctl start 'vigia-maquina@*'`): mientras tanto esas cámaras no se analizan.
 
     curl -fsSL https://raw.githubusercontent.com/santiagcaceres/vigia/main/tools/llenado.py -o /tmp/llenado.py
@@ -499,6 +500,55 @@ def child(k: int, root: Path) -> None:
 
 # ------------------------------------------------------------------------------------------------- la prueba entera
 
+PROD_LOGS = "/var/lib/vigia/proceso-*/vigia.log"  # el registro de cada parte de producción (VIGIA_AGENT_DATA)
+PROD_SLOW = "la máquina no da abasto"  # lo que escribe una cámara de producción que saltea cuadros (agent/worker.py)
+
+
+class ProdWatch:
+    """Si hay cámaras de clientes andando, mira su registro: una que empieza a saltear cuadros («la máquina no da
+    abasto») corta la rampa ahí mismo. La prueba va con prioridad baja en el procesador, pero la placa de video no
+    tiene prioridades: si se llena, las de los clientes también lo sienten. No guarda ni muestra nombres."""
+
+    def __init__(self, pattern: str = PROD_LOGS):
+        self.pattern = pattern
+        self.pos: dict[str, int] = {}
+
+    def _files(self) -> list[Path]:
+        root = Path(self.pattern.split("*")[0]).parent
+        tail = self.pattern[len(str(root)) + 1:]
+        return sorted(root.glob(tail)) if root.is_dir() else []
+
+    def mark(self) -> None:
+        """Desde ahora (lo de antes no cuenta)."""
+        for f in self._files():
+            try:
+                self.pos[str(f)] = f.stat().st_size
+            except OSError:
+                pass
+
+    def slow(self) -> int:
+        """Cuántas cámaras de los clientes dijeron que saltean desde la última marca."""
+        names = set()
+        for f in self._files():
+            key = str(f)
+            try:
+                size = f.stat().st_size
+                start = self.pos.get(key, size)
+                if size < start:  # (el registro rotó)
+                    start = 0
+                with open(f, "rb") as fh:
+                    fh.seek(start)
+                    data = fh.read(size - start)
+                self.pos[key] = size
+            except OSError:
+                continue
+            for line in data.decode("utf-8", "replace").splitlines():
+                if PROD_SLOW in line:
+                    m = re.search(r"\[([^\]]+)\] " + PROD_SLOW, line)
+                    names.add((key, m.group(1) if m else line))
+        return len(names)
+
+
 class Test:
     def __init__(self, a, root: Path):
         self.a, self.root = a, root
@@ -513,6 +563,7 @@ class Test:
         self.rng = random.Random(7)
         self.sampler = Sampler()
         self.nice = 0
+        self.prod = ProdWatch()
 
     # -- las cámaras simuladas
     def start_mtx(self) -> None:
@@ -543,7 +594,7 @@ class Test:
         analysis = {"zones": zones, "rules": {"enabled_rules": ["salida_sin_pago", "zona_restringida"]},
                     "vehicles": False, "plans": ["hurto"], "client_plans": ["hurto"], "profile": "general",
                     "metrics_only": False,
-                    "gestures": {"enabled": ["mano_bolsillo", "mano_ropa", "mano_bolsa"]}}
+                    "gestures": {"enabled": ["mano_bolsillo", "mano_ropa"]}}
         return {"id": CAM_ID0 + n, "name": f"simulada {n + 1:03d} ({profile})", "client_name": "Prueba de llenado",
                 "process_fps": 5, "metrics_only": False, "analysis": analysis, "detector": "yolo",
                 "connection": {"brand": "hikvision", "host": "127.0.0.1", "rtsp_port": self.port, "username": "prueba",
@@ -677,6 +728,7 @@ class Test:
                 if c.get("state") != "en_linea" and c.get("error"):
                     errs[c["camera_id"]] = str(c["error"])[:160]
         res["errors"] = errs
+        res["prod_slow"] = self.prod.slow() if self.nice else 0
         _ = cams_cpu
         return res
 
@@ -734,6 +786,8 @@ def verdict(r: dict, ref: float) -> list[str]:
         why.append(f"queda {r['mem_free']:.0f} % de memoria")
     if r.get("memory.total") and r.get("memory.used", 0) > 0.92 * r["memory.total"]:
         why.append("la memoria de la placa está llena")
+    if r.get("prod_slow"):
+        why.append(f"{r['prod_slow']} cámaras de los clientes empezaron a saltear cuadros (se corta ya, por ellas)")
     return why
 
 
@@ -847,6 +901,7 @@ def run_scene(a, root: Path, scene: str, env: dict, gpu: bool, people: list, pro
         target = a.desde
         while target <= a.max and not stopping.is_set():
             step += 1
+            t.prod.mark()
             t.add_cameras(target)
             stopping.wait(a.calentar)
             if stopping.is_set():
@@ -868,7 +923,7 @@ def run_scene(a, root: Path, scene: str, env: dict, gpu: bool, people: list, pro
             if why:
                 bad += 1
                 say("          ✘ ya no da abasto: " + "; ".join(why))
-                if bad >= 2:
+                if bad >= 2 or r.get("prod_slow"):  # (las de los clientes no esperan a otra medición)
                     break
                 continue  # (se mide otra vez con las mismas, por si fue un pico)
             bad = 0

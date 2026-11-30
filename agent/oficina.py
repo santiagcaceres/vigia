@@ -55,7 +55,7 @@ import numpy as np
 
 from core.deteccion import (DEFAULT_SENSITIVITY, FAR_PASSES, FAR_WEIGHT, MAX_SENSITIVITY, MIN_SENSITIVITY,
                             DetectionConfig)
-from core.gestos import GESTURE_NAMES, GestureConfig
+from core.gestos import ACTIVE_GESTURE_NAMES, GESTURE_NAMES, RETIRED_GESTURES, GestureConfig
 from core.metrics import WAIT_MIN_SECONDS, post_stats, table_stats, wait_stats
 from core.rules import NO_WAIT_TYPES, snap_edge
 from core.schedule import DAY_NAMES, DAYS, open_hours_per_week
@@ -136,7 +136,7 @@ def camera_alerts(cam: dict) -> tuple[list[str], list[str]]:
     gestures = (cam.get("gestures") or {}).get("enabled") if cam.get("gestures") else None
     if gestures is None:
         gestures = cam.get("gestures_default") or []
-    return [r for r in rules if r != "merodeo"], list(gestures)
+    return [r for r in rules if r != "merodeo"], [g for g in gestures if g not in RETIRED_GESTURES]
 
 
 def rule_blocked(rule: str, cam: dict, client: dict | None) -> str:
@@ -179,7 +179,7 @@ def camera_warns(cam: dict, client: dict | None, short: bool = False) -> tuple[l
                 on.append(ALERT_SHORT[r])
     if gestures:
         names = ", ".join(GESTURE_SHORT.get(g, g) for g in gestures)
-        on.append("Gestos" if short and len(gestures) == len(GESTURE_NAMES) else f"Gestos ({names})")
+        on.append("Gestos" if short and len(gestures) == len(ACTIVE_GESTURE_NAMES) else f"Gestos ({names})")
     return on, off
 
 
@@ -3094,7 +3094,7 @@ class Oficina:
                      + ("…" if len(no_theft) > 6 else "") + ".")
         ttk.Label(frm, text=head, wraplength=490, justify="left").grid(row=0, column=0, columnspan=2, sticky="w")
         rv = {r: tk.BooleanVar(value=all(r in n[0] for n in now)) for r, _, _ in ALERT_RULES}
-        gv = {g: tk.BooleanVar(value=all(g in n[1] for n in now)) for g in GESTURE_NAMES}
+        gv = {g: tk.BooleanVar(value=all(g in n[1] for n in now)) for g in ACTIVE_GESTURE_NAMES}
         start_r = {k: v.get() for k, v in rv.items()}
         start_g = {k: v.get() for k, v in gv.items()}
         row = 1
@@ -3113,7 +3113,7 @@ class Oficina:
         row += 1
         ttk.Label(frm, text="Gestos de ocultamiento (postura)", style="Subtitulo.TLabel").grid(row=row, column=0,
                                                                                               sticky="w", pady=(8, 0))
-        for g, name in GESTURE_NAMES.items():
+        for g, name in ACTIVE_GESTURE_NAMES.items():  # («mano en la bolsa» ya no existe: 30 nov)
             row += 1
             ttk.Checkbutton(frm, text=name, variable=gv[g]).grid(row=row, column=0, columnspan=2, sticky="w", padx=(8, 0))
         if len({(tuple(r), tuple(g)) for r, g in now}) > 1:  # hoy avisan distinto
@@ -5110,9 +5110,9 @@ class TuneWindow:
     TIMES = (("shelf_dwell_seconds", "Góndola «tomó algo»", 3),
              ("checkout_min_seconds", "Caja «pagó»", 1),
              ("restricted_min_seconds", "Restringida", 1))
-    SHORT_GESTURES = {"mano_bolsillo": "Mano al bolsillo", "mano_ropa": "Mano en la ropa", "mano_bolsa": "Mano en la bolsa"}
+    SHORT_GESTURES = {"mano_bolsillo": "Mano al bolsillo", "mano_ropa": "Mano en la ropa"}
     # gestos (core/gestos.py) y la clave de sus segundos en GestureConfig
-    GESTURES = (("mano_bolsillo", "pocket_seconds"), ("mano_ropa", "clothes_seconds"), ("mano_bolsa", "bag_seconds"))
+    GESTURES = (("mano_bolsillo", "pocket_seconds"), ("mano_ropa", "clothes_seconds"))  # (sin «mano en la bolsa»)
 
     def __init__(self, app: Oficina, cam: dict, clips: list | None = None, mode: str = "vivo"):
         """`mode`: «vivo» o «clips». `clips`: videos de la biblioteca a analizar al abrir (recién subidos), en modo

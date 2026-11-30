@@ -29,9 +29,9 @@ from sqlalchemy.orm import defer
 
 # core.deteccion es Python puro: el servidor no puede importar core.detectors (trae OpenCV, que Vercel no tiene)
 from core.deteccion import DetectionConfig
-from core.gestos import GESTURE_TYPES, GestureConfig
+from core.gestos import ACTIVE_GESTURES, GESTURE_TYPES, RETIRED_GESTURES, GestureConfig
 from core.metrics import empty_bucket, merge_bucket, post_stats, restrict_bucket, table_stats, wait_stats
-from core.rules import (EVENT_TYPES, FUERA_DE_HORARIO, NEW_ZONE_TYPES, NO_WAIT_TYPES, RETIRED_RULES, RULE_TYPES,
+from core.rules import (EVENT_TYPES, FUERA_DE_HORARIO, NEW_ZONE_TYPES, NO_WAIT_TYPES, RETIRED_TYPES, RULE_TYPES,
                         TABLE_ZONE_TYPES,
                         SEVERITY, clean_rules, parse_config)
 from core.schedule import DEFAULT_MARGIN_MIN, normalize_hours
@@ -530,9 +530,9 @@ METRICS_COUNT_FPS = 3.0
 # donde la gente toma mercadería y se la ve de cuerpo entero: en la caja se paga (meter la mano en el bolsillo es
 # normal), en la puerta se pasa de largo y afuera no hay góndolas. `only_metrics`: nunca gestos, ni elegidos a mano.
 CAMERA_PROFILES = {
-    "general": {"name": "General (todas las reglas)", "rules": None, "gestures": list(GESTURE_TYPES)},
+    "general": {"name": "General (todas las reglas)", "rules": None, "gestures": list(ACTIVE_GESTURES)},
     "gondola": {"name": "Góndola / pasillo", "rules": ["salida_sin_pago", "zona_restringida", "fuera_de_horario"],
-                "gestures": list(GESTURE_TYPES)},
+                "gestures": list(ACTIVE_GESTURES)},
     "caja": {"name": "Caja", "rules": ["zona_restringida", "fuera_de_horario"], "gestures": []},
     "entrada": {"name": "Entrada / puerta", "rules": ["salida_sin_pago", "fuera_de_horario"], "gestures": []},
     "deposito": {"name": "Depósito / trastienda", "rules": ["zona_restringida", "fuera_de_horario"],
@@ -557,6 +557,13 @@ def type_gestures(c: Camera) -> list[str]:
     if prof.get("only_metrics") or clean_rules(c.rules).get("enabled_rules") == []:
         return []
     return list(prof.get("gestures") or [])
+
+
+def saved_gestures(g: dict | None) -> dict | None:
+    """Los gestos guardados de una cámara sin los retirados («mano en la bolsa», 30 nov): lo que ve la app."""
+    if isinstance(g, dict) and isinstance(g.get("enabled"), list):
+        return {**g, "enabled": [x for x in g["enabled"] if x not in RETIRED_GESTURES]}
+    return g
 
 
 def camera_gestures(c: Camera) -> GestureConfig:
@@ -1396,7 +1403,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         own = ((ops or {}).get("client_plans") or {}).get(c.client_id, [])  # lo que contrató su cliente
         d = {"id": c.id, "client_id": c.client_id, "agent_id": c.agent_id, "name": c.name, "enabled": c.enabled,
              "detector": c.detector, "process_fps": c.process_fps, "zones": c.zones or [], "rules": clean_rules(c.rules),
-             "gestures": c.gestures,  # lo elegido a mano, o None = los de su tipo (gestures_default)
+             "gestures": saved_gestures(c.gestures),  # lo elegido a mano, o None = los de su tipo (gestures_default)
              "has_preview": bool(c.preview_path), "preview_at": iso(c.preview_at), "status": status,
              "live": bool(status and status.get("live")), "mode": c.mode or "vivo",
              # qué mide de lo que contrató el cliente: lo elegido (None = todo lo del cliente) y lo que rige
@@ -1606,7 +1613,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/meta")
     def meta(_: User = Depends(current_user)) -> dict:
         return {"rule_types": list(EVENT_TYPES), "alarm_types": list(hpp.VIDEO_EVENT_TYPES), "severity": SEVERITY,
-                "labels": list(LABELS), "gesture_types": list(GESTURE_TYPES),
+                "labels": list(LABELS), "gesture_types": list(ACTIVE_GESTURES),
                 "zone_types": ["shelf", "checkout", "exit", "restricted"], "roles": list(ROLES)}
 
     # ------------------------------------------------------------ clientes y usuarios
@@ -2538,7 +2545,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if g is None:
             return None
         if not isinstance(g.get("enabled", []), (list, type(None))):
-            raise ValueError("gestures.enabled: va una lista de gestos (" + ", ".join(GESTURE_TYPES) + ")")
+            raise ValueError("gestures.enabled: va una lista de gestos (" + ", ".join(ACTIVE_GESTURES) + ")")
         try:
             norm = GestureConfig.from_dict(g).to_dict()
         except (ValueError, TypeError) as exc:
@@ -2696,7 +2703,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     r["enabled_rules"] = [x for x in RULE_TYPES if x in body.rules]
                 c.rules = r
             if body.gestures is not None:
-                g = {**(c.gestures or {}), "enabled": [x for x in GESTURE_TYPES if x in body.gestures]}
+                g = {**(c.gestures or {}), "enabled": [x for x in ACTIVE_GESTURES if x in body.gestures]}
                 c.gestures = None if g == {"enabled": type_gestures(c)} else g
             elif c.gestures is None and type_gestures(c) != before:
                 # con las reglas apagadas a mano el tipo ya no prende gestos: los que miraba se quedan
@@ -3050,7 +3057,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cfg = {**cfg, "connection": {k: v for k, v in (cfg.get("connection") or {}).items()
                                          if k not in ("password", "source_url")}}
         return {"camera": {**cfg, "filter_model": model_spec(s, c.client_id)},
-                "raw": {"zones": c.zones or [], "rules": clean_rules(c.rules), "gestures": c.gestures},
+                "raw": {"zones": c.zones or [], "rules": clean_rules(c.rules), "gestures": saved_gestures(c.gestures)},
                 "tuning": c.tuning or "sin_ajustar", "tuning_notes": c.tuning_notes,
                 "analyzed": locations(s).get(c.id) == "servidores"}
 
@@ -3769,7 +3776,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if type:
             conds.append(Event.type == type)
         else:
-            conds.append(Event.type.notin_(RETIRED_RULES))
+            conds.append(Event.type.notin_(RETIRED_TYPES))
         if label == "sin_etiqueta":
             conds.append(Event.label.is_(None))
         elif label:
@@ -4063,7 +4070,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             end = (d2 + timedelta(days=1)).replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
             labels = (s.query(Event.label, func.count(Event.id))
                       .filter(Event.client_id == client.id, Event.alert.is_(True),
-                              Event.source.in_(("vivo", "alarma", "prueba")), Event.type.notin_(RETIRED_RULES),
+                              Event.source.in_(("vivo", "alarma", "prueba")), Event.type.notin_(RETIRED_TYPES),
                               Event.occurred_at >= start, Event.occurred_at < end)
                       .group_by(Event.label).all())
             alerts = {(label or "sin_etiqueta"): n for label, n in labels}
@@ -4079,7 +4086,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         (sin etiqueta, últimos 60 días). Solo números: no baja fotos ni clips."""
         now = utcnow()
         base = (Event.source.in_(("vivo", "alarma", "prueba")), Event.alert.is_(True),
-                Event.type.notin_(RETIRED_RULES))
+                Event.type.notin_(RETIRED_TYPES))
         cams: dict[int, dict] = {}
 
         def add(q, key: str) -> None:
@@ -4190,7 +4197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         q = (select(Event.type, Event.label, Event.alert, Event.occurred_at, Camera.name)
              .join(Camera, Camera.id == Event.camera_id)
              .where(Event.occurred_at >= utcnow() - timedelta(days=days), Event.source.in_(("vivo", "alarma", "prueba")),
-                    Event.type.notin_(RETIRED_RULES)))
+                    Event.type.notin_(RETIRED_TYPES)))
         if client_id is not None:
             q = q.where(Event.client_id == client_id)
         rows = s.execute(q).all()

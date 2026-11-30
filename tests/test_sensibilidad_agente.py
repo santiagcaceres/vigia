@@ -300,13 +300,26 @@ def test_ver_con_la_ia_usa_la_deteccion_y_la_cambia_sin_perder_lo_contado():
 
 
 def test_ver_con_la_ia_con_gestos_pasa_la_deteccion_a_los_bolsos():
-    from core.gestos import MANO_BOLSA
+    from core.gestos import MANO_BOLSA, MANO_BOLSILLO
 
+    frame = np.full((H, W, 3), 60, np.uint8)
+    # con un gesto prendido los bolsos se siguen buscando en la misma pasada, como en la máquina (la IA de hurtos los
+    # usa y, para los gestos, una mano metida en la cartera propia no cuenta como «dentro de la ropa»): la
+    # sensibilidad de la cámara llega también a esa pasada
+    base = Recorder()
+    w = _ai_worker(base, {"zones": [], "rules": {}, "gestures": {"enabled": [MANO_BOLSILLO]},
+                          "detection": {"sensitivity": 7}})
+    w.process(frame, 0.0, datetime(2026, 11, 6, 10))
+    assert base.calls[-1] == ("groups", conf_for(7), False)
+
+    # solo «mano en la bolsa» (retirado el 30 nov; lo guardado de antes o una app vieja): no es error, pero es como no
+    # tener gestos, así que no se buscan bolsos aparte; la sensibilidad rige igual
     base = Recorder()
     w = _ai_worker(base, {"zones": [], "rules": {}, "gestures": {"enabled": [MANO_BOLSA]},
                           "detection": {"sensitivity": 7}})
-    w.process(np.full((H, W, 3), 60, np.uint8), 0.0, datetime(2026, 11, 6, 10))
-    assert base.calls[-1] == ("groups", conf_for(7), False)
+    assert w.rule_cfg.gestures.enabled == ()
+    w.process(frame, 0.0, datetime(2026, 11, 6, 10))
+    assert base.calls[-1] == ("also", conf_for(7), False)
 
 
 def _video(tmp_path, n: int = 30) -> str:
@@ -501,7 +514,7 @@ def test_con_el_yolo_de_verdad_lejos_corre_el_modelo_5_veces_por_cuadro(tmp_path
 
     from agent.ajuste import Tuner
     from core.detectors import OnnxSession, OnnxYoloDetector
-    from core.gestos import MANO_BOLSA
+    from core.gestos import MANO_BOLSILLO
 
     model = Path(__file__).resolve().parent.parent / "models" / "personas.onnx"
     if not model.exists():
@@ -510,8 +523,10 @@ def test_con_el_yolo_de_verdad_lejos_corre_el_modelo_5_veces_por_cuadro(tmp_path
     video = _video(tmp_path, 10)  # 2 s a 5 cuadros por segundo
     for detection, passes in (({}, 1), ({"far": True, "sensitivity": 9}, 5)):
         base.runner.take_stats()
-        # (con un gesto: pasa por `detect_groups`, como en la máquina con bolsos)
-        t = Tuner(_tune_cfg(detection=detection, gestures={"enabled": [MANO_BOLSA]}), base, [video], pose=None)
+        # (con un gesto: pasa por `detect_groups`, como en la máquina con bolsos; «mano en la bolsa» ya no sirve para
+        # esto: se retiró y queda como sin gestos)
+        t = Tuner(_tune_cfg(detection=detection, gestures={"enabled": [MANO_BOLSILLO]}), base, [video], pose=None)
+        assert t.gestures_on
         t._pose_built = True  # (sin postura: acá solo importa el detector)
         t.run()
         assert t.state == "listo", t.error

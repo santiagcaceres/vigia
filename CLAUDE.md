@@ -1278,6 +1278,20 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   una máquina sin actualizar, sin la lista, miraría merodeo. Las alertas viejas de merodeo (15 en producción, de Minas)
   siguen en la base pero no se listan (salvo `?type=merodeo`) ni cuentan en estadísticas, reporte PDF ni «Alertas hoy».
   La zona Góndola sigue sirviendo para «tomó algo» (salida sin pago) y los gestos.
+- **Sin «mano en la bolsa» (30 nov, el dueño: «sacá "mano en la bolsa", eliminalo de todo»; app 1.53.0).** En las cajas
+  de Mayorista Alberto daba decenas de falsas alarmas por hora (503 en las últimas 24 h, contra 226 de todo lo demás),
+  cada una con su clip bajado del grabador: era lo que más procesador gastaba la máquina. Se retiró como el merodeo:
+  `core/gestos.py` `RETIRED_GESTURES`, `ACTIVE_GESTURES` (bolsillo y ropa), `ACTIVE_GESTURE_NAMES`; `GestureConfig` lo
+  saca de `enabled` venga de donde venga (lo guardado, una app vieja, el servidor: no da error). `MANO_BOLSA` sigue en
+  `GESTURE_TYPES` y `EVENT_TYPES` en el mismo lugar (alertas viejas y el orden de las variables de los modelos). El
+  servidor manda siempre la lista de gestos sin él (las máquinas sin actualizar dejan de mirarlo al minuto del deploy);
+  los tipos «general» y «góndola» prenden solo los dos; `camera_dict` y `/api/agent/tune` lo sacan de lo guardado
+  (`saved_gestures`). Las alertas viejas (2019 en producción) quedan en la base pero no se listan (salvo
+  `?type=mano_bolsa`) ni cuentan en estadísticas, PDF ni «Alertas hoy» (`core.rules.RETIRED_TYPES`). En la app salió la
+  casilla de «Configurar…», «Alertas que da…» y «Avisa de». **Lo que se pierde:** el único hurto real probado (Pasillo
+  bebidas de Minas, la señora que mete un producto en una bolsa) lo veía este gesto; ahora solo lo verían salida sin
+  pago (con zonas Góndola y Salida) o la IA de movimientos entrenada. En «Entrenar IA hurtos», «Cómo: bolsa» sigue: dice
+  cómo fue un hurto marcado, no es una alerta.
 - **Pestaña «Máquinas»: ver y prender las máquinas virtuales desde la app (29 oct, pedido del dueño; app 1.31.0).**
   Solo admin. Una sola lista: cada máquina con lo que dice **Google Cloud** (prendida / apagada / arrancando, tipo,
   Spot, desde cuándo) y lo que dice **el sistema** (en línea, sin conexión desde HH:MM, qué analiza: máquina → cliente →
@@ -1957,7 +1971,7 @@ La alerta automática de "hay clip para revisar" va al **operador**, no al clien
 
 ## Limitaciones honestas (decirlas siempre, no prometer de más)
 
-- **Gestos de ocultamiento (desde el 29 oct):** mira la postura (mano al bolsillo, dentro de la ropa, en la bolsa) después
+- **Gestos de ocultamiento (desde el 29 oct):** mira la postura (mano al bolsillo, dentro de la ropa; «en la bolsa» se sacó el 30 nov) después
   de tomar algo, pero con un solo hurto real para probar: **no se sabe todavía cuánto acierta**. Falla con cámaras
   cenitales u ojo de pez, de noche (infrarrojo), con personas chicas o de espaldas, y la bolsa propia del cliente o el
   celular pueden dar falsas alarmas. Cada evento es un indicio para revisar, **no una prueba**.

@@ -1,6 +1,7 @@
 """Gestos de ocultamiento en el servidor: por tipo de cámara, guardados aparte de `rules` (un agente viejo rechaza
 nombres que no conoce ahí), nunca en cámaras solo de métricas ni en clientes sin plan «hurto», el ingreso de las
-alertas de gesto y el peso de la cámara en el reparto de las máquinas."""
+alertas de gesto, el peso de la cámara en el reparto de las máquinas y el retiro de «mano en la bolsa» (30 nov: no se
+mira en ninguna cámara ni se puede prender; una app vieja que lo pide no da error)."""
 
 import json
 import uuid as uuidlib
@@ -9,9 +10,10 @@ from datetime import datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from core.gestos import GESTURE_TYPES, GestureConfig
+from core.gestos import ACTIVE_GESTURES, GESTURE_TYPES, MANO_BOLSA, GestureConfig
 from core.rules import RULE_TYPES, RuleConfig, parse_config
 from server import pool
+from server.db import Camera
 from server.main import CAMERA_PROFILES, Settings, create_app
 from server.services import LABELS as TELEGRAM_LABELS
 
@@ -67,15 +69,20 @@ def test_gestos_segun_el_tipo_de_camara(app, admin):
         analysis = tune(app, admin, cam["id"])["camera"]["analysis"]
         check_old_agent_safe(analysis)
         if prof in ("general", "gondola"):
-            # compacto: los gestos (los tiempos por defecto no viajan; una clave nueva llega solo si se cambió)
-            assert analysis["gestures"] == {"enabled": list(GESTURE_TYPES)}
+            # compacto: los gestos (los tiempos por defecto no viajan; una clave nueva llega solo si se cambió).
+            # Bolsillo y ropa, como antes; «mano en la bolsa» ya no (retirado)
+            assert analysis["gestures"] == {"enabled": list(ACTIVE_GESTURES)}
+            assert MANO_BOLSA not in cam["gestures_default"]
             assert not analysis["metrics_only"]
             _, cfg = parse_config(analysis)
-            assert cfg.gestures.enabled == GESTURE_TYPES
+            assert cfg.gestures.enabled == ACTIVE_GESTURES == ("mano_bolsillo", "mano_ropa")
         else:
             assert "gestures" not in analysis, prof
-    # el panel muestra los nombres de los gestos como tipos de alerta
-    assert set(GESTURE_TYPES) <= set(admin.get("/api/meta").json()["rule_types"])
+    # el panel muestra los nombres de los gestos como tipos de alerta (también el retirado: así se leen las alertas
+    # viejas), pero para elegir ofrece solo los que se miran
+    meta = admin.get("/api/meta").json()
+    assert set(GESTURE_TYPES) <= set(meta["rule_types"])
+    assert meta["gesture_types"] == ["mano_bolsillo", "mano_ropa"]
 
 
 def test_solo_gestos_no_es_solo_metricas(app, admin):
@@ -158,10 +165,29 @@ def test_guardar_gestos_aparte_de_las_reglas(app, admin):
     t = tune(app, admin, cam["id"])
     assert t["raw"]["gestures"] == {"enabled": []} and "gestures" not in t["camera"]["analysis"]
 
-    # sin "enabled": los del tipo, con esos tiempos
-    admin.put(url, json={"zones": zones, "rules": {}, "gestures": {"bag_seconds": 1.5}})
+    # sin "enabled": los del tipo (bolsillo y ropa), con esos tiempos
+    admin.put(url, json={"zones": zones, "rules": {}, "gestures": {"clothes_seconds": 1.5}})
     eff = tune(app, admin, cam["id"])["camera"]["analysis"]["gestures"]
-    assert eff["enabled"] == list(GESTURE_TYPES) and eff["bag_seconds"] == 1.5
+    assert eff["enabled"] == list(ACTIVE_GESTURES) and eff["clothes_seconds"] == 1.5
+
+    # «mano en la bolsa» (retirado): una app vieja que lo pide, con su tiempo, no da error, pero no se prende
+    r = admin.put(url, json={"zones": zones, "rules": {}, "gestures": {"enabled": ["mano_bolsa", "mano_ropa"],
+                                                                       "bag_seconds": 1.5}})
+    assert r.status_code == 200, r.text
+    assert r.json()["gestures"]["enabled"] == ["mano_ropa"]
+    assert tune(app, admin, cam["id"])["camera"]["analysis"]["gestures"]["enabled"] == ["mano_ropa"]
+    # pedir solo ese es no pedir ninguno: la cámara queda sin gestos
+    r = admin.put(url, json={"zones": zones, "rules": {}, "gestures": {"enabled": ["mano_bolsa"]}})
+    assert r.status_code == 200 and r.json()["gestures"] == {"enabled": []}, r.text
+    assert "gestures" not in tune(app, admin, cam["id"])["camera"]["analysis"]
+    # lo guardado antes del retiro (con «mano en la bolsa») no lo ve la app ni lo recibe el agente
+    with app.state.Session() as s:
+        s.get(Camera, cam["id"]).gestures = {"enabled": ["mano_bolsa", "mano_bolsillo"]}
+        s.commit()
+    t = tune(app, admin, cam["id"])
+    assert t["raw"]["gestures"] == {"enabled": ["mano_bolsillo"]}
+    assert t["camera"]["analysis"]["gestures"] == {"enabled": ["mano_bolsillo"]}
+    assert admin.get(f"/api/cameras/{cam['id']}").json()["gestures"] == {"enabled": ["mano_bolsillo"]}
 
 
 def test_alertas_de_gesto_se_guardan_con_sus_medidas(app, admin):

@@ -235,7 +235,13 @@ tail -f /var/tmp/llenado.log      # Ctrl+C deja de mirar; la prueba sigue sola
 Hace dos rampas: la escena «típica» (gente el 60 % del tiempo) y la «peor» (gente siempre en todas las cámaras). Antes
 mide cuánto procesador gasta cada forma de bajar los clips del grabador. Al final: `cat
 /var/tmp/vigia-llenado/resultado.txt` (eso es lo que hay que pasar). Si se la corta antes: `pkill -f llenado.py`
-(limpia sola). Con el análisis de producción andando también se puede: va con prioridad baja y mide lo que sobra.
+(limpia sola). Con el análisis de producción andando también se puede: va con prioridad baja, mide lo que sobra y se
+corta sola apenas una cámara de los clientes empieza a saltear cuadros (la placa no tiene prioridades). Así, sin parar
+nada:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/santiagcaceres/vigia/main/tools/llenado.py -o /tmp/llenado.py && sudo -u vigia -H bash -c 'cd /opt/vigia && nohup .venv/bin/python /tmp/llenado.py --escena tipica > /var/tmp/llenado.log 2>&1 &' && sleep 5 && tail -n 20 /var/tmp/llenado.log
+```
 
 **3. Volver a prender el análisis, con 8 partes y el video por la placa en todas** (en la 2xlarge, cada parte usa a lo
 sumo un procesador para su Python: con 4 partes no se llega a las 8 vCPU):

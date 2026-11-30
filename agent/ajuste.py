@@ -46,7 +46,7 @@ from core.analyzer import ZONE_COLORS, annotate, line_label_at
 from core.deteccion import DEFAULT_SENSITIVITY, FAR_PASSES, MAX_SENSITIVITY, DetectionConfig
 from core.detectors import Detection, Detector, tuned
 from core.escena import COCO_ES, OBJECT_CONF, light
-from core.gestos import (GESTURE_NAMES, GESTURE_OF, GESTURE_TYPES, GestureConfig, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA,
+from core.gestos import (ACTIVE_GESTURES, GESTURE_NAMES, GESTURE_OF, GestureConfig, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA,
                          REF_HEIGHT, REGION_OF, body_of)
 from core.metrics import MetricsCollector, door_counts
 from core.pisadas import FootMap
@@ -167,7 +167,7 @@ def gestures_to_save(raw: dict | None, shown: dict, effective: dict | None, type
         v, cur = shown[key], getattr(now, key)
         if (bool(v) != cur) if key == "require_take" else abs(float(v) - cur) > 1e-6:
             out[key] = bool(v) if key == "require_take" else float(v)
-    enabled = [g for g in GESTURE_TYPES if g in (shown.get("enabled") or ())]
+    enabled = [g for g in ACTIVE_GESTURES if g in (shown.get("enabled") or ())]
     if set(enabled) != set(now.enabled) and not (
             "enabled" not in raw and type_enabled is not None and set(enabled) == set(type_enabled)):
         out["enabled"] = enabled

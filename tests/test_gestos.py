@@ -1,18 +1,19 @@
-"""Gestos de ocultamiento (core/gestos.py): toma + mano al bolsillo, dentro de la ropa o en la bolsa, con poses
-armadas a mano (persona de frente, torso de 100 px)."""
+"""Gestos de ocultamiento (core/gestos.py): toma + mano al bolsillo o dentro de la ropa, con poses armadas a mano
+(persona de frente, torso de 100 px). «Mano en la bolsa» se retiró el 30 nov: no se mira aunque se la pida."""
 
 import numpy as np
 import pytest
 
 from core.analyzer import Analyzer
 from core.detectors import Detection
-from core.gestos import (MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA, GestureConfig, GestureEngine, body_of)
+from core.gestos import (ACTIVE_GESTURES, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA, RETIRED_GESTURES, GestureConfig,
+                         GestureEngine, body_of)
 from core.rules import EVENT_TYPES, RULE_PRIORITY, SEVERITY, RuleConfig, RuleEngine, parse_config
 from core.scorer import FEATURE_NAMES, VECTOR_NAMES, Scorer
 from core.tracker import Track
 
 BBOX = (40.0, 50.0, 160.0, 400.0)  # 350 px de alto
-ALL = (MANO_BOLSILLO, MANO_ROPA, MANO_BOLSA)
+ALL = (MANO_BOLSILLO, MANO_ROPA, MANO_BOLSA)  # todos los que hubo (pedirlos todos prende solo los que siguen)
 
 
 def pose(lw=None, rw=None, le=None, re=None, conf=0.9, wconf=None):
@@ -118,11 +119,25 @@ def test_sostener_el_producto_delante_no_es_ropa():
     assert hits == []
 
 
-def test_mano_en_la_bolsa_con_bolso_detectado():
-    eng = GestureEngine(GestureConfig(enabled=ALL))
+def test_mano_en_la_bolsa_ya_no_se_mira():
+    # 30 nov, el dueño: «sacá "mano en la bolsa", eliminalo de todo» (en las cajas daba decenas de falsas alarmas por
+    # hora). Aunque se la pida (lo guardado, una app vieja), no se prende
+    cfg = GestureConfig(enabled=ALL)
+    assert MANO_BOLSA in RETIRED_GESTURES and cfg.enabled == ACTIVE_GESTURES == (MANO_BOLSILLO, MANO_ROPA)
+    # toma y la mano metida en la cartera (codo doblado): antes daba «mano en la bolsa», ahora no avisa
+    eng = GestureEngine(cfg)
     bag = (20.0, 190.0, 75.0, 260.0)  # cartera colgada del lado derecho
-    hits, _ = take_then(eng, dict(rw=(55, 225), re=(45, 170)), 6, bags=[bag])  # codo doblado, mano en la cartera
-    assert [h.type for h in hits] == [MANO_BOLSA] and hits[0].features["bag_seen"] == 1.0
+    hits, _ = take_then(eng, dict(rw=(55, 225), re=(45, 170)), 6, bags=[bag])
+    assert hits == [] and eng.summary(1)["max_dwell"]["bolsa"] >= 1.0  # (la mano sí estuvo 1 s en la cartera)
+    # sin bolso a la vista (manos bajas delante del cuerpo, parada, más del doble de tiempo): tampoco
+    eng = GestureEngine(cfg)
+    hits, _ = take_then(eng, dict(rw=(55, 225), re=(45, 170)), 14)
+    assert hits == [] and eng.summary(1)["max_dwell"]["bolsa"] >= 2.0
+    # los bolsos se siguen detectando (los usa la IA de movimientos) y no tapan los otros gestos: con la cartera a la
+    # vista, la mano al bolsillo avisa como siempre
+    eng = GestureEngine(cfg)
+    hits, _ = take_then(eng, POCKET_R, 6, bags=[bag])
+    assert [h.type for h in hits] == [MANO_BOLSILLO] and hits[0].features["bag_seen"] == 0.0
 
 
 def test_la_mano_que_cuelga_junto_a_la_cartera_no_es_guardar():
@@ -184,21 +199,31 @@ def test_tapada_un_rato_la_permanencia_arranca_de_nuevo():
 
 
 def test_configuracion_tolerante_en_los_agentes_y_compacta_al_mandar():
-    nueva = {"enabled": ["mano_bolsa", "mano_manga"], "pocket_seconds": 0.9, "min_pose_ok": 0.5}
+    nueva = {"enabled": ["mano_ropa", "mano_manga"], "pocket_seconds": 0.9, "min_pose_ok": 0.5}
     with pytest.raises(ValueError):
         GestureConfig.from_dict(nueva)  # el servidor no la guarda
     cfg = GestureConfig.from_dict(nueva, strict=False)  # un agente viejo la lee igual: ignora lo que no conoce
-    assert cfg.enabled == (MANO_BOLSA,) and cfg.pocket_seconds == 0.9
+    assert cfg.enabled == (MANO_ROPA,) and cfg.pocket_seconds == 0.9
     # al mandarla, solo los gestos y lo que difiere de lo de siempre
-    assert cfg.to_dict(compact=True) == {"enabled": ["mano_bolsa"], "pocket_seconds": 0.9}
+    assert cfg.to_dict(compact=True) == {"enabled": ["mano_ropa"], "pocket_seconds": 0.9}
     _, rc = parse_config({"zones": [], "gestures": nueva})
-    assert rc.gestures.enabled == (MANO_BOLSA,)
+    assert rc.gestures.enabled == (MANO_ROPA,)
+    # «mano en la bolsa» guardada de antes: se saca, y lo que viaja a las máquinas ya no la lleva (una sin actualizar
+    # todavía la miraría)
+    vieja = GestureConfig.from_dict({"enabled": ["mano_bolsa", "mano_bolsillo"]}, strict=False)
+    assert vieja.enabled == (MANO_BOLSILLO,) and vieja.to_dict(compact=True) == {"enabled": ["mano_bolsillo"]}
+    # una cámara que solo tenía esa: queda sin gestos (ni se corre la postura)
+    zones, rc = parse_config({"zones": [], "gestures": {"enabled": ["mano_bolsa"]}})
+    assert rc.gestures.enabled == () and RuleEngine(zones, rc).gestures is None
 
 
 def test_configuracion_estricta_y_viaja_aparte_de_las_reglas():
-    cfg = GestureConfig.from_dict({"enabled": ["mano_bolsa", "mano_bolsillo"], "pocket_seconds": 0.8})
-    assert cfg.enabled == (MANO_BOLSILLO, MANO_BOLSA) and cfg.pocket_seconds == 0.8
+    cfg = GestureConfig.from_dict({"enabled": ["mano_ropa", "mano_bolsillo"], "pocket_seconds": 0.8})
+    assert cfg.enabled == (MANO_BOLSILLO, MANO_ROPA) and cfg.pocket_seconds == 0.8
     assert GestureConfig.from_dict(cfg.to_dict()) == cfg
+    # «mano en la bolsa» (retirada) no es un gesto desconocido: lo mandan apps viejas y está en lo guardado; se saca
+    old = GestureConfig.from_dict({"enabled": ["mano_bolsa", "mano_bolsillo"]})
+    assert old.enabled == (MANO_BOLSILLO,) and GestureConfig.from_dict(old.to_dict()) == old
     with pytest.raises(ValueError):
         GestureConfig.from_dict({"enabled": ["mano_magica"]})
     with pytest.raises(ValueError):

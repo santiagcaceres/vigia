@@ -269,10 +269,11 @@ class ObjectJobRunner:
         try:
             self.client.download(url, dest)
             return True
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code >= 500:
+        except Exception as exc:  # (httpx; el cliente de prueba de Starlette 1.x usa httpx2, con otra clase de error)
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            if not isinstance(code, int) or code >= 500:
                 raise
-            log.warning("Una foto ya no está en la nube (%s): sigo sin ella", exc.response.status_code)
+            log.warning("Una foto ya no está en la nube (%s): sigo sin ella", code)
             dest.unlink(missing_ok=True)
             return False
 

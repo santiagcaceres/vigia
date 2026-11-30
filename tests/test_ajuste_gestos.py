@@ -12,7 +12,8 @@ from core import synthetic
 from core.detectors import Detection
 from core.gestos import MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA
 
-ALL = [MANO_BOLSILLO, MANO_ROPA, MANO_BOLSA]
+ALL = [MANO_BOLSILLO, MANO_ROPA, MANO_BOLSA]  # la lista de antes (la mandan un servidor o una app viejos)
+ACTIVAS = [MANO_BOLSILLO, MANO_ROPA]  # lo que se mira desde el 30 nov: «mano en la bolsa» se retiró
 BBOX = (40.0, 50.0, 160.0, 400.0)  # 350 px de alto
 W, H = 200, 420
 
@@ -136,13 +137,22 @@ def test_explica_por_que_un_gesto_no_dio_alerta(tmp_path):
     assert "1 toma" in why2 and "las dos manos a la vez" in why2
 
 
-def test_mano_en_la_bolsa_con_la_cartera_que_ve_yolo(tmp_path):
+def test_mano_en_la_bolsa_ya_no_se_mira_aunque_yolo_vea_la_cartera(tmp_path):
+    """«Mano en la bolsa» se retiró (30 nov, el dueño: daba decenas de falsas alarmas por hora en las cajas): la escena
+    que la daba (tomó algo y guarda la mano en la cartera, con el codo doblado) ya no da alerta, ni pidiéndola con la
+    lista de antes ni sola, como una app vieja. Los bolsos se siguen buscando como en las máquinas: los usa la IA de
+    movimientos de hurto."""
     det = _DetWithBag()
-    t, _ = _tuner(tmp_path, TAKE + [pose(rw=(55, 225), re=(45, 170))] * 8, det=det)  # codo doblado: guardando
+    t, est = _tuner(tmp_path, TAKE + [pose(rw=(55, 225), re=(45, 170))] * 8, det=det)  # codo doblado: guardando
     assert det.conf == 0.3  # con gestos, los bolsos se buscan con la confianza de las máquinas
-    assert [a.type for a in t.alerts] == [MANO_BOLSA] and t.alerts[0].features["bag_seen"] == 1.0
-    hand = t.marks[t.alerts[0].index - t.base][1]["gesture"]["hands"]["der"]
-    assert hand[0] == "bolsa" and hand[2] == 1.0  # con la cartera a la vista no se pide el doble
+    assert {o[0] for o in t.samples[-1].objects} == {"cartera"}  # y quedan con el cuadro
+    assert t.alerts == [] and list(t.rule_cfg.gestures.enabled) == ACTIVAS  # la lista de antes: solo los otros dos
+    why = " ".join(t.explain(0))  # la explicación no nombra un gesto que no se mira
+    assert "1 toma" in why and "nunca llevó la mano al bolsillo ni a la ropa" in why and "bolsa" not in why
+    # una app vieja que pide solo «mano en la bolsa»: no prende nada (ni se vuelve a mirar la postura)
+    calls = est.calls
+    assert t.set_gestures({"enabled": [MANO_BOLSA], "bag_seconds": 0.2}) is False
+    assert t.alerts == [] and not t.gestures_on and "gestures" not in t.analysis and est.calls == calls
 
 
 def test_gestos_activados_despues_piden_volver_a_analizar(tmp_path):
@@ -213,26 +223,32 @@ def test_los_gestos_viajan_aparte_de_las_reglas():
 def test_guardar_solo_manda_lo_que_cambio():
     from agent.ajuste import gestures_to_save
 
-    secs = {"pocket_seconds": 0.6, "clothes_seconds": 0.8, "bag_seconds": 1.0, "require_take": True}
-    eff_all = {"enabled": ALL}  # lo que rige: los 3 por el tipo de cámara, tiempos de siempre (compacto)
+    # (la app ya no tiene la casilla ni el tiempo de «mano en la bolsa»)
+    secs = {"pocket_seconds": 0.6, "clothes_seconds": 0.8, "require_take": True}
+    eff = {"enabled": ACTIVAS}  # lo que rige: los 2 del tipo de cámara, tiempos de siempre (compacto)
     # nada cambió: no se manda nada (antes se fijaban la lista y los tiempos de siempre)
-    assert gestures_to_save(None, {"enabled": ALL, **secs}, eff_all, ALL) is None
+    assert gestures_to_save(None, {"enabled": ACTIVAS, **secs}, eff, ACTIVAS) is None
     # un tiempo cambiado: solo ese; la lista sigue siendo la del tipo
-    assert gestures_to_save(None, {"enabled": ALL, **secs, "pocket_seconds": 1.2}, eff_all, ALL) == {
+    assert gestures_to_save(None, {"enabled": ACTIVAS, **secs, "pocket_seconds": 1.2}, eff, ACTIVAS) == {
         "pocket_seconds": 1.2}
     # se saca un gesto: se fija la lista
-    assert gestures_to_save(None, {"enabled": [MANO_BOLSILLO, MANO_ROPA], **secs}, eff_all, ALL) == {
-        "enabled": [MANO_BOLSILLO, MANO_ROPA]}
+    assert gestures_to_save(None, {"enabled": [MANO_BOLSILLO], **secs}, eff, ACTIVAS) == {"enabled": [MANO_BOLSILLO]}
     # apagados a mano y se prende uno: la lista elegida, y lo que había guardado queda
-    raw = {"enabled": [], "bag_seconds": 1.5}
-    assert gestures_to_save(raw, {"enabled": [MANO_BOLSA], **secs, "bag_seconds": 1.5}, None, ALL) == {
-        "enabled": [MANO_BOLSA], "bag_seconds": 1.5}
+    raw = {"enabled": [], "clothes_seconds": 1.5}
+    assert gestures_to_save(raw, {"enabled": [MANO_ROPA], **secs, "clothes_seconds": 1.5}, None, ACTIVAS) == {
+        "enabled": [MANO_ROPA], "clothes_seconds": 1.5}
     # lo guardado que esta versión no toca (o no conoce) no se pierde
     raw = {"take_window": 8.0, "clave_nueva": 1}
-    assert gestures_to_save(raw, {"enabled": ALL, **secs, "require_take": False}, {**eff_all, "take_window": 8.0},
-                            ALL) == {"take_window": 8.0, "clave_nueva": 1, "require_take": False}
+    assert gestures_to_save(raw, {"enabled": ACTIVAS, **secs, "require_take": False}, {**eff, "take_window": 8.0},
+                            ACTIVAS) == {"take_window": 8.0, "clave_nueva": 1, "require_take": False}
     # servidor viejo (sin la lista del tipo): cambiar la lista la fija
-    assert gestures_to_save(None, {"enabled": [MANO_ROPA], **secs}, eff_all, None) == {"enabled": [MANO_ROPA]}
+    assert gestures_to_save(None, {"enabled": [MANO_ROPA], **secs}, eff, None) == {"enabled": [MANO_ROPA]}
+    # «mano en la bolsa» retirada: un servidor viejo que todavía la manda como vigente, o una lista vieja con ella,
+    # cuentan como los otros dos (con las casillas como estaban no se guarda nada) y nunca se guarda prendida
+    assert gestures_to_save(None, {"enabled": ACTIVAS, **secs}, {"enabled": ALL}, ALL) is None
+    assert gestures_to_save(None, {"enabled": ALL, **secs, "bag_seconds": 1.0}, eff, ACTIVAS) is None
+    assert gestures_to_save({"enabled": ALL}, {"enabled": [MANO_BOLSILLO], **secs}, {"enabled": ALL}, ALL) == {
+        "enabled": [MANO_BOLSILLO]}
 
 
 def test_tocar_un_tiempo_sin_probarlo_cuenta_como_cambio(monkeypatch):
@@ -268,7 +284,8 @@ def test_tocar_un_tiempo_sin_probarlo_cuenta_como_cambio(monkeypatch):
 
 def test_los_bolsos_salen_como_en_las_maquinas(tmp_path):
     """Con gestos, el Tuner pide los bolsos aparte (la clase de más puntaje entre mochila, cartera y valija, desde
-    0,3), como core/pose.detect_with_bags en las máquinas, y lo demás que ve YOLO desde 0,45."""
+    0,3), como core/pose.detect_with_bags en las máquinas, y lo demás que ve YOLO desde 0,45. Ya no son para «mano en
+    la bolsa» (retirada el 30 nov): los usa la IA de movimientos de hurto."""
     from core.pose import BAG_CLASSES
 
     class _DetGroups(_Det):
@@ -285,7 +302,8 @@ def test_los_bolsos_salen_como_en_las_maquinas(tmp_path):
 
     det = _DetGroups()
     t, _ = _tuner(tmp_path, TAKE + [pose(rw=(55, 225), re=(45, 170))] * 8, det=det)
-    assert [a.type for a in t.alerts] == [MANO_BOLSA] and t.alerts[0].features["bag_seen"] == 1.0
+    assert det.groups  # los bolsos se pidieron aparte
+    assert t.alerts == []  # la mano en la cartera ya no da alerta
     assert {o[0] for o in t.samples[-1].objects} == {"botella", "cartera"}
 
 
@@ -330,6 +348,7 @@ def test_un_gesto_tiene_que_caer_cerca_del_momento_marcado():
 def test_la_app_nombra_los_gestos():
     from agent.oficina import TYPE_NAMES
 
+    # (las alertas viejas de «mano en la bolsa» siguen con su nombre)
     assert TYPE_NAMES[MANO_BOLSILLO] == "Mano al bolsillo" and TYPE_NAMES[MANO_BOLSA] == "Mano en la bolsa"
 
 
@@ -338,10 +357,14 @@ def test_el_texto_nombra_solo_los_gestos_que_se_miran():
     from core.gestos import GestureConfig
 
     sm = {"frames": 10, "pose_ok_ratio": 1.0, "takes": 0, "max_dwell": {}, "suppressed": {}}
-    txt = gesture_text(sm, 10, GestureConfig(enabled=(MANO_BOLSA,)))
-    assert "nunca llevó la mano a la bolsa" in txt and "bolsillo" not in txt
-    assert "nunca llevó la mano al bolsillo, a la ropa ni a la bolsa" in gesture_text(
-        sm, 10, GestureConfig(enabled=tuple(ALL)))
+    txt = gesture_text(sm, 10, GestureConfig(enabled=(MANO_ROPA,)))
+    assert "nunca llevó la mano a la ropa" in txt and "bolsillo" not in txt
+    # con la lista de antes, solo los dos que se miran: «mano en la bolsa» se retiró
+    txt = gesture_text(sm, 10, GestureConfig(enabled=tuple(ALL)))
+    assert "nunca llevó la mano al bolsillo ni a la ropa" in txt and "bolsa" not in txt
+    # aunque el motor la haya visto con la mano en la cartera: no se nombra
+    txt = gesture_text({**sm, "max_dwell": {"bolsa": 2.0}}, 10, GestureConfig(enabled=tuple(ALL)))
+    assert "nunca llevó la mano al bolsillo ni a la ropa" in txt and "bolsa" not in txt
 
 
 def test_guardar_compara_contra_lo_guardado_y_no_contra_lo_probado():

@@ -17,7 +17,7 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, time
 
-from .gestos import GESTURE_TYPES, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA, GestureConfig, GestureEngine
+from .gestos import GESTURE_TYPES, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA, RETIRED_GESTURES, GestureConfig, GestureEngine
 from .geometry import BBox, Point, bbox_foot, point_in_polygon
 from .schedule import DEFAULT_MARGIN_MIN, is_open, parse_hours
 from .tracker import Track
@@ -54,6 +54,8 @@ RULE_TYPES = (SALIDA_SIN_PAGO, ZONA_RESTRINGIDA, FUERA_DE_HORARIO)
 # `rules` se ignora (`clean_rules`, `RuleConfig.from_dict`).
 MERODEO = "merodeo"
 RETIRED_RULES = (MERODEO,)
+# alertas de lo que ya no se mira (el merodeo, «mano en la bolsa»): quedan en la base pero no se listan ni cuentan
+RETIRED_TYPES = RETIRED_RULES + RETIRED_GESTURES
 RETIRED_KEYS = ("loiter_seconds",)
 # Alarma del DVR (llegada por Hik-Partner Pro) con persona, sin ninguna regla disparada en el clip.
 ALARMA_DVR = "alarma_dvr"

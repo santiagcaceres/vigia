@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from core.rules import FUERA_DE_HORARIO, RuleEngine, parse_config
 from core.tracker import Track
+from server.db import Camera
 from server.main import Settings, create_app
 
 ADMIN = ("admin", "clave-admin-123")
@@ -69,21 +70,38 @@ def test_con_el_local_cerrado_apagada_no_se_manda_la_regla_y_se_elige_que_avisa(
         assert r.json()["cameras"][0]["rules"]["enabled_rules"] == []
         assert _config(a)["Portón calle"]["metrics_only"]
 
-        # a la entrada se le saca un gesto sin tocar las reglas; volver a lo del tipo deja de fijarlo
+        # a la entrada se le saca un gesto sin tocar las reglas; volver a lo del tipo deja de fijarlo. «Mano en la
+        # bolsa» se retiró (30 nov, el dueño): el tipo ya no lo prende y nunca llega a la máquina
         before = a.get("/api/cameras").json()
         ent = next(c for c in before if c["id"] == entrada["id"])
-        assert ent["gestures_default"] == ["mano_bolsillo", "mano_ropa", "mano_bolsa"]
-        a.post("/api/cameras/alerts", json={"camera_ids": [entrada["id"]], "gestures": ["mano_bolsa"]})
-        assert _config(a)["Entrada"]["analysis"]["gestures"]["enabled"] == ["mano_bolsa"]
-        a.post("/api/cameras/alerts", json={"camera_ids": [entrada["id"]],
-                                            "gestures": ["mano_bolsillo", "mano_ropa", "mano_bolsa"]})
+        assert ent["gestures_default"] == ["mano_bolsillo", "mano_ropa"]
+        assert _config(a)["Entrada"]["analysis"]["gestures"]["enabled"] == ["mano_bolsillo", "mano_ropa"]
+        a.post("/api/cameras/alerts", json={"camera_ids": [entrada["id"]], "gestures": ["mano_ropa"]})
+        assert _config(a)["Entrada"]["analysis"]["gestures"]["enabled"] == ["mano_ropa"]
+        # una app vieja (1.52 o anterior) todavía lo manda: no es error, se saca y queda lo del tipo
+        r = a.post("/api/cameras/alerts", json={"camera_ids": [entrada["id"]],
+                                                "gestures": ["mano_bolsillo", "mano_ropa", "mano_bolsa"]})
+        assert r.status_code == 200, r.text
         ent = next(c for c in a.get("/api/cameras").json() if c["id"] == entrada["id"])
         assert ent["gestures"] is None and "enabled_rules" not in ent["rules"]
+        assert _config(a)["Entrada"]["analysis"]["gestures"]["enabled"] == ["mano_bolsillo", "mano_ropa"]
+        # pedir solo «mano en la bolsa» es no pedir ninguno: no se prende nada
+        a.post("/api/cameras/alerts", json={"camera_ids": [entrada["id"]], "gestures": ["mano_bolsa"]})
+        ent = next(c for c in a.get("/api/cameras").json() if c["id"] == entrada["id"])
+        assert ent["gestures"] == {"enabled": []} and "gestures" not in _config(a)["Entrada"]["analysis"]
+        # lo guardado antes del retiro (con «mano en la bolsa») no lo ve la app ni lo recibe la máquina
+        with app.state.Session() as s:
+            s.get(Camera, entrada["id"]).gestures = {"enabled": ["mano_bolsa", "mano_ropa"]}
+            s.commit()
+        ent = next(c for c in a.get("/api/cameras").json() if c["id"] == entrada["id"])
+        assert ent["gestures"] == {"enabled": ["mano_ropa"]}
+        assert _config(a)["Entrada"]["analysis"]["gestures"]["enabled"] == ["mano_ropa"]
 
         # apagar todas las reglas no apaga de rebote los gestos que miraba (el tipo ya no los prendería)
         a.post("/api/cameras/alerts", json={"camera_ids": [otra["id"]], "rules": []})
         c = next(c for c in a.get("/api/cameras").json() if c["id"] == otra["id"])
-        assert c["gestures"] == {"enabled": ["mano_bolsillo", "mano_ropa", "mano_bolsa"]}
+        assert c["gestures"] == {"enabled": ["mano_bolsillo", "mano_ropa"]}
+        assert _config(a)["Caja"]["analysis"]["gestures"]["enabled"] == ["mano_bolsillo", "mano_ropa"]
         assert not _config(a)["Caja"]["metrics_only"]
 
         bad = a.post("/api/cameras/alerts", json={"camera_ids": [otra["id"]], "rules": ["merodeo"]})
@@ -132,7 +150,7 @@ def _office(tk, root, cams, client, posts, gets):
 def _cam(i, **kw):
     return {"id": i, "client_id": 3, "name": f"Cámara {i}", "plans": None, "measures": ["hurto"], "rules": {},
             "rules_default": ["salida_sin_pago", "zona_restringida", "fuera_de_horario"], "gestures": None,
-            "gestures_default": ["mano_bolsillo", "mano_ropa", "mano_bolsa"], **kw}
+            "gestures_default": ["mano_bolsillo", "mano_ropa"], **kw}  # (sin «mano en la bolsa»: 30 nov)
 
 
 def _find(widget, cls_name, text=None):

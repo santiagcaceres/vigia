@@ -361,11 +361,15 @@ def test_de_que_avisa_cada_camara_y_por_que_no():
     # depósito: toda la imagen es restringida aunque no tenga zonas
     assert of.rule_blocked("zona_restringida", _cam(profile="deposito"), abierto) == ""
     assert "«Góndola» y «Salida»" in of.rule_blocked("salida_sin_pago", _cam(), abierto)
-    # los 3 gestos van como «Gestos» en la lista (en el detalle, con los nombres)
-    todos = _cam(rules={"enabled_rules": []}, gestures=None,
-                 gestures_default=["mano_bolsillo", "mano_ropa", "mano_bolsa"])
+    # los gestos que quedan (bolsillo y ropa: «mano en la bolsa» se sacó el 30 nov) van como «Gestos» en la lista (en
+    # el detalle, con los nombres); el servidor ya no manda «mano_bolsa» en los del tipo
+    from core.gestos import ACTIVE_GESTURES, MANO_BOLSA
+    assert MANO_BOLSA not in ACTIVE_GESTURES and len(ACTIVE_GESTURES) == 2
+    todos = _cam(rules={"enabled_rules": []}, gestures=None, gestures_default=list(ACTIVE_GESTURES))
     assert of.warns_text(todos, abierto) == "Gestos"
-    assert of.camera_warns(todos, abierto)[0] == ["Gestos (bolsillo, ropa, bolsa)"]
+    assert of.camera_warns(todos, abierto)[0] == ["Gestos (bolsillo, ropa)"]
+    # uno solo no es «todos»: va con su nombre también en la lista
+    assert of.warns_text(_cam(rules={"enabled_rules": []}, gestures={"enabled": ["mano_ropa"]}), abierto) == "Gestos (ropa)"
     assert of.warns_text(_cam(rules={"enabled_rules": []}), abierto) == "Nada (solo cuenta)"
     assert of.warns_text(_cam(measures=["comercio"]), abierto) == "Nada (solo cuenta)"
     assert of.warns_text(_cam(measures=[]), abierto) == "—"

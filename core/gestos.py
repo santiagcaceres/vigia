@@ -31,9 +31,16 @@ from dataclasses import dataclass, field
 MANO_BOLSILLO = "mano_bolsillo"
 MANO_ROPA = "mano_ropa"
 MANO_BOLSA = "mano_bolsa"
-GESTURE_TYPES = (MANO_BOLSILLO, MANO_ROPA, MANO_BOLSA)
+GESTURE_TYPES = (MANO_BOLSILLO, MANO_ROPA, MANO_BOLSA)  # (todos los que hubo: así se leen las alertas viejas)
 GESTURE_NAMES = {MANO_BOLSILLO: "Mano al bolsillo", MANO_ROPA: "Mano dentro de la ropa",
                  MANO_BOLSA: "Mano en la bolsa"}
+# Gestos que ya no se miran (30 nov, el dueño: «sacá "mano en la bolsa", eliminalo de todo»: en las cajas de Mayorista
+# daba decenas de falsas alarmas por hora, con un clip bajado del grabador cada una). Como el merodeo: no se mira en
+# ninguna cámara ni se puede prender (`GestureConfig` lo saca de `enabled` venga de donde venga: lo guardado, una app
+# vieja, el servidor); las alertas viejas quedan en la base pero no se listan ni cuentan (`core.rules.RETIRED_TYPES`).
+RETIRED_GESTURES = (MANO_BOLSA,)
+ACTIVE_GESTURES = tuple(g for g in GESTURE_TYPES if g not in RETIRED_GESTURES)
+ACTIVE_GESTURE_NAMES = {g: GESTURE_NAMES[g] for g in ACTIVE_GESTURES}
 REGION_OF = {MANO_BOLSILLO: "bolsillo", MANO_ROPA: "ropa", MANO_BOLSA: "bolsa"}
 GESTURE_OF = {v: k for k, v in REGION_OF.items()}
 
@@ -60,6 +67,10 @@ class GestureConfig:
     # 640x360); en otro tamaño se escala (`min_height`), así lo probado con un video de 1080p rige igual en la máquina
     min_person_px: float = 90.0
 
+    def __post_init__(self) -> None:
+        # (los retirados no se miran nunca, aunque estén en lo guardado o los pida una app vieja)
+        self.enabled = tuple(g for g in self.enabled if g not in RETIRED_GESTURES)
+
     @classmethod
     def from_dict(cls, d: dict | None, strict: bool = True) -> "GestureConfig":
         """`strict` (el servidor, al guardar): una clave o un gesto desconocidos son error. Los agentes leen con
@@ -72,7 +83,7 @@ class GestureConfig:
             bad = [g for g in en if g not in GESTURE_TYPES]
             if bad and strict:
                 raise ValueError(f"gestures.enabled: gestos desconocidos {bad}")
-            cfg.enabled = tuple(g for g in GESTURE_TYPES if g in en)
+            cfg.enabled = tuple(g for g in ACTIVE_GESTURES if g in en)  # (un retirado no es error: se saca)
         for k in _NUM_KEYS:
             if k in d:
                 v = float(d.pop(k))

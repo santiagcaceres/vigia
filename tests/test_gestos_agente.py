@@ -200,11 +200,20 @@ def test_prender_cambiar_y_apagar_los_gestos_sin_cortar_el_video(tmp_path, monke
     assert w.analyzer.pose is est and w.analyzer.gestures
     assert w.analyzer.engine.gestures.cfg.enabled == (MANO_BOLSILLO,) and w.fingerprint == fp
 
-    # otros tiempos: rigen enseguida, con la misma postura
+    # otros tiempos: rigen enseguida, con la misma postura. «Mano en la bolsa» (retirado el 30 nov) no se prende
+    # aunque venga en la lista (lo guardado de antes, una app vieja): siguen los otros dos, sin error
     w.update_analysis({"zones": [], "gestures": {"enabled": ALL, "pocket_seconds": 1.5}})
     run(w, clock, 0.4)
     assert w.analyzer.engine.cfg.gestures.pocket_seconds == 1.5 and w.analyzer.pose is est
-    assert w.analyzer.engine.gestures.cfg.enabled == tuple(ALL)
+    assert w.analyzer.engine.gestures.cfg.enabled == (MANO_BOLSILLO, MANO_ROPA)
+    assert MANO_BOLSA not in w.analyzer.engine.cfg.gestures.enabled
+
+    # solo «mano en la bolsa»: es como tenerlos apagados (no hay motor de gestos ni se mira la postura para eso)
+    calls = est.calls
+    w.update_analysis({"zones": [], "gestures": {"enabled": [MANO_BOLSA]}})
+    run(w, clock, 0.4)
+    assert w.analyzer.engine.cfg.gestures.enabled == () and w.analyzer.engine.gestures is None
+    assert not w.analyzer.gestures and est.calls == calls and w._pending_analysis is None
 
     # un gesto o una clave que esta versión no conoce (de un servidor más nuevo): se ignoran, sigue con lo demás
     w.update_analysis({"zones": [], "gestures": {"enabled": ["mano_magica", MANO_ROPA], "pocket_seconds": 1.5,

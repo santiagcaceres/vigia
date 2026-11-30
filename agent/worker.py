@@ -18,7 +18,7 @@ import cv2
 from core.analyzer import Analyzer, ClipReady, Finding
 from core.clips import video_offset, write_mp4
 from core.detectors import DetectionConfig, Detector, tuned
-from core.gestos import GESTURE_NAMES
+from core.gestos import GESTURE_NAMES, RETIRED_GESTURES
 from core.imagen import pixel_aspect, square_pixels
 from core.metrics import MetricsCollector
 from core.motion import MotionGate
@@ -100,7 +100,9 @@ def wants_gestures(analysis: dict | None, metrics_only: bool = False) -> bool:
     """La cámara tiene algún gesto de ocultamiento activado (`analysis["gestures"]`, aparte de `rules`). Nunca en
     una cámara de solo métricas: ahí no hay alertas ni clips."""
     g = (analysis or {}).get("gestures")
-    return not metrics_only and isinstance(g, dict) and bool(g.get("enabled"))
+    # (un servidor viejo puede mandar solo «mano en la bolsa», que ya no se mira: eso es no tener gestos)
+    return (not metrics_only and isinstance(g, dict) and isinstance(g.get("enabled"), (list, tuple))
+            and any(x not in RETIRED_GESTURES for x in g["enabled"]))
 
 
 _bad_specs: set[str] = set()  # modelos de la IA de hurtos que esta versión no puede usar (ya dichos en el registro)
