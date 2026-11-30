@@ -6,6 +6,7 @@ Lo usan el agente (video en vivo) y el servidor (videos importados para entrenar
 from __future__ import annotations
 
 import logging
+import os
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -199,6 +200,16 @@ def theft_events(detector: OnlineTheftDetector, ts: float, frame_size: tuple[int
     return out
 
 
+def clip_interpolation(width: int, target: int) -> int:
+    """Cómo se achica cada cuadro que se guarda para el clip. De fábrica, «por área» (lo más fiel). Con
+    `VIGIA_CLIP_ACHIQUE=rapido`, «lineal» si se achica a lo sumo a la mitad (de 960 a 640: 0,7 ms en vez de 2,8 por
+    cuadro; la imagen difiere menos de lo que ya cambia al pasarla a JPEG, medido el 30 nov); achicando más, por área
+    igual (lineal haría dientes)."""
+    if os.environ.get("VIGIA_CLIP_ACHIQUE", "").strip().lower() in ("rapido", "rápido") and width <= 2 * target:
+        return cv2.INTER_LINEAR
+    return cv2.INTER_AREA
+
+
 class Analyzer:
     """Detecta, sigue, aplica reglas y arma los clips.
 
@@ -389,4 +400,5 @@ class Analyzer:
         h, w = frame.shape[:2]
         if w <= self.clip_width:
             return frame.copy()
-        return cv2.resize(frame, (self.clip_width, int(h * self.clip_width / w)), interpolation=cv2.INTER_AREA)
+        return cv2.resize(frame, (self.clip_width, int(h * self.clip_width / w)),
+                          interpolation=clip_interpolation(w, self.clip_width))
