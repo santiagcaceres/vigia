@@ -241,7 +241,7 @@ mide cuánto procesador gasta cada forma de bajar los clips del grabador. Al fin
 sumo un procesador para su Python: con 4 partes no se llega a las 8 vCPU):
 
 ```bash
-sudo rm -f /etc/systemd/system/vigia-maquina@4.service.d/placa-video.conf && printf '[Service]\nEnvironment=VIGIA_VIDEO_PLACA=proceso\n' | sudo tee /etc/systemd/system/vigia-maquina@.service.d/placa-video.conf && sudo systemctl daemon-reload && sudo systemctl enable vigia-maquina@5 vigia-maquina@6 vigia-maquina@7 vigia-maquina@8 && sudo systemctl start 'vigia-maquina@1' 'vigia-maquina@2' 'vigia-maquina@3' 'vigia-maquina@4' 'vigia-maquina@5' 'vigia-maquina@6' 'vigia-maquina@7' 'vigia-maquina@8'
+sudo rm -f /etc/systemd/system/vigia-maquina@4.service.d/placa-video.conf && printf '[Service]\nEnvironment=VIGIA_VIDEO_PLACA=proceso\n' | sudo tee /etc/systemd/system/vigia-maquina@.service.d/placa-video.conf && sudo systemctl daemon-reload && sudo systemctl enable vigia-maquina@5 vigia-maquina@6 vigia-maquina@7 vigia-maquina@8 && sudo systemctl restart vigia-maquina@1 vigia-maquina@2 vigia-maquina@3 vigia-maquina@4 vigia-maquina@5 vigia-maquina@6 vigia-maquina@7 vigia-maquina@8
 ```
 
 Las partes 5 a 8 se dan de alta solas con la clave de máquinas de `/etc/vigia/maquina.env`. Si el registro
