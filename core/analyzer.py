@@ -69,17 +69,21 @@ class _PendingClip:
     frames: list[tuple[float, bytes]]  # (ts, JPEG)
     start_ts: float
     end_ts: float
-    track_id: int
+    track_ids: set[int]  # el clip sigue mientras se vea a alguna de estas personas
     max_end_ts: float
+    also: list[str] = field(default_factory=list)  # otras alertas que caen en este mismo clip (`merge_clips`)
 
 
 @dataclass
 class ClipReady:
-    """Clip listo: cuadros JPEG (ts, bytes) y el tramo que cubre, en segundos del stream."""
+    """Clip listo: cuadros JPEG (ts, bytes) y el tramo que cubre, en segundos del stream. `also`: las otras alertas de
+    la misma cámara que caen adentro de este clip (`Analyzer(merge_clips=True)`): llevan el mismo video, cada una con
+    su segundo."""
     uuid: str
     frames: list[tuple[float, bytes]] = field(repr=False)
     start_ts: float = 0.0
     end_ts: float = 0.0
+    also: list[str] = field(default_factory=list)
 
     def decoded(self):
         """Cuadros decodificados de a uno (para no tener 3 minutos de video en memoria)."""
@@ -210,9 +214,13 @@ class Analyzer:
 
     def __init__(self, config: dict, detector: Detector, scorer: Scorer | None = None,
                  clip_pre: float = 6.0, clip_post: float = 6.0, clip_width: int = 640, clip_max: float = 180.0,
-                 lead_seconds: float = 3.0, clips: bool = True, pose=None):
+                 lead_seconds: float = 3.0, clips: bool = True, pose=None, merge_clips: bool = False):
         self.zones, rule_cfg = parse_config(config)
         self.clips = clips  # False = solo métricas: sin buffer de cuadros (no comprime JPEG ni gasta memoria)
+        # una alerta que cae adentro de un clip que ya está abierto en esta cámara usa ese mismo clip (30 nov: en una
+        # caja de Mayorista, ~50 alertas por hora, casi todas de las mismas personas; cada una bajaba del grabador el
+        # mismo tramo y lo volvía a comprimir: era lo que más procesador gastaba la máquina)
+        self.merge_clips = merge_clips
         self.detector = detector
         self.pose = pose  # core/pose.PoseEstimator: postura para los gestos (None = sin gestos)
         self.tracker = CentroidTracker()
@@ -289,13 +297,13 @@ class Analyzer:
         still = []
         for p in self._pending:
             back = bool(p.frames) and ts < p.frames[-1][0]  # el reloj volvió atrás: el clip se cierra como está
-            if not back and p.track_id in visible_ids and ts + self.clip_post <= p.max_end_ts:
+            if not back and p.track_ids & visible_ids and ts + self.clip_post <= p.max_end_ts:
                 p.end_ts = ts + self.clip_post  # la persona sigue ahí: el clip sigue
             if not back and ts <= p.end_ts:
                 p.frames.append((ts, jpg_small))
                 still.append(p)
             else:
-                self._ready.append(ClipReady(p.uuid, p.frames, p.start_ts, p.frames[-1][0] if p.frames else ts))
+                self._ready.append(self._ready_of(p, p.frames[-1][0] if p.frames else ts))
         self._pending = still
 
         events = self.engine.update(tracks, ts, (w, h), wall, objects)
@@ -317,8 +325,14 @@ class Analyzer:
             # desde que la persona apareció (con un margen), nunca menos que clip_pre ni más que el tope
             back = max(self.clip_pre, ts - ev.track_start_ts + self.lead_seconds)
             start = ts - min(back, self.clip_max - self.clip_post)
-            self._pending.append(_PendingClip(f.uuid, [fr for fr in self._buffer if fr[0] >= start], start,
-                                              ts + self.clip_post, ev.track_id, start + self.clip_max))
+            host = self._host_clip(start, ts) if self.merge_clips else None
+            if host is not None:  # cae adentro de un clip abierto: el mismo video, y sigue mientras se la vea
+                host.also.append(f.uuid)
+                host.track_ids.add(ev.track_id)
+                host.end_ts = max(host.end_ts, ts + self.clip_post)
+            else:
+                self._pending.append(_PendingClip(f.uuid, [fr for fr in self._buffer if fr[0] >= start], start,
+                                                  ts + self.clip_post, {ev.track_id}, start + self.clip_max))
             findings.append(f)
         self.frames += 1
         return findings
@@ -342,14 +356,28 @@ class Analyzer:
         while self._buffer and ts - self._buffer[0][0] > self.clip_max:
             self._buffer.popleft()
 
+    # una alerta usa un clip abierto si ese clip ya arranca a lo sumo esto después de lo que ella pide (así tiene sus
+    # segundos de antes) y le alcanza el tope para sus segundos de después
+    MERGE_SLACK_S = 2.0
+
+    def _host_clip(self, start: float, ts: float) -> _PendingClip | None:
+        """El clip abierto que cubre lo que pide una alerta nueva (desde `start`, hasta `clip_post` después de `ts`)."""
+        for p in self._pending:
+            if p.start_ts <= start + self.MERGE_SLACK_S and ts + self.clip_post <= p.max_end_ts:
+                return p
+        return None
+
+    @staticmethod
+    def _ready_of(p: _PendingClip, end_ts: float) -> ClipReady:
+        return ClipReady(p.uuid, p.frames, p.start_ts, end_ts, list(p.also))
+
     def take_ready_clips(self) -> list[ClipReady]:
         ready, self._ready = self._ready, []
         return ready
 
     def flush(self) -> list[ClipReady]:
         """Al terminar el video: entrega también los clips que no llegaron a completarse."""
-        self._ready += [ClipReady(p.uuid, p.frames, p.start_ts, p.frames[-1][0] if p.frames else p.start_ts)
-                        for p in self._pending]
+        self._ready += [self._ready_of(p, p.frames[-1][0] if p.frames else p.start_ts) for p in self._pending]
         self._pending = []
         return self.take_ready_clips()
 

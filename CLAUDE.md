@@ -1679,6 +1679,46 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
         sigue con el procesador y lo dice.
       - Pruebas: `tests/test_video_av.py` (con `MEDIAMTX`, de punta a punta con una cámara RTSP simulada, sin placa),
         las de clips y de la espera en `tests/test_mas_camaras.py` y las de TensorRT en `tests/test_postura_lotes.py`.
+    - **2xlarge aprobada y prueba de llenado de verdad (30 nov, el dueño: «quiero que pruebes realmente cuántas cámaras
+      nos entran, cuánto consume de placa y de procesador, cuando uno llegue a su máximo cuánto le falta al otro»).**
+      Cómo estaba ese día a las 9:57 (xlarge, 4 partes): 31 cámaras en línea, procesador 3,3 de 4 con el **51 % del
+      tiempo con trabajo esperando** (`wait_pct`), placa 26-32 %, 2,95 GB. La parte 4 (video dentro del proceso)
+      gastaba 0,013 procesadores por cámara en leer el video contra ~0,05 de las otras: pasarlo a las 4 ahorra ~0,8
+      procesadores. Lo que más pesaba: **las alertas de Mayorista** (Frente Caja 95 en 2 h, Caja 82, camara 15 38; casi
+      todas «mano en la bolsa»; ~350 en 2 h) con clip bajado del grabador cada una (`externos` 0,7 en una parte). Arreglos
+      (las máquinas los toman al actualizarse):
+      - **Alertas que caen adentro de un clip abierto comparten ese clip** (`Analyzer(merge_clips=True)`, en las
+        máquinas de fábrica; `VIGIA_CLIPS_JUNTOS=no` = cada una con el suyo): si el clip abierto ya arranca a lo sumo 2 s
+        después de lo que pide la nueva (`MERGE_SLACK_S`) y el tope (`clip_max`) le alcanza para sus segundos de después,
+        la alerta se suma (`ClipReady.also`), el clip sigue mientras se vea a cualquiera de sus personas, se baja del
+        grabador **una vez** (desde el comienzo hasta la última alerta + `clip_post`) y cada alerta recibe el mismo
+        archivo (un enlace en la cola, `_clips_done`) con su segundo (`offset_s`). Se suben igual uno por alerta.
+      - `VIGIA_CLIPS_ESCALA=placa` (apagado hasta medirlo): el clip del grabador sin sacar los cuadros de la placa
+        (`-hwaccel_output_format cuda` + `scale_cuda`, `core.clips.transcode_args`); si falla, como siempre y por una
+        hora no se prueba. `VIGIA_LOTE_ESPERA_MS` (`detectors.batch_wait`, 8 de fábrica): cuánto espera el detector por
+        lotes a juntar cuadros.
+      - **`tools/llenado.py`** (en la máquina): cámaras **simuladas** con mediamtx `v1.9.3` (se baja de GitHub y se
+        comprueba la huella) y un ffmpeg `-re -c copy` por cámara, videos armados ahí con recortes de personas de las
+        fotos de Ultralytics sobre un fondo de local inventado (sin gente: si no, la imagen nunca queda vacía), la
+        mezcla de producción (H.265 960x576 a 12, H.265 960x1088 «lite» a 15, H.264 640x480 a 25), cada una desde otro
+        segundo, GOP cerrado; el **`CameraWorker` de producción** en `--procesos` procesos (como las partes) con el
+        detector y la postura compartidos, TensorRT, el video por la placa, gestos y reglas; un 3 % de las cámaras con
+        zona restringida da alertas y baja el clip «del grabador» (1080p a 25 por el mismo mediamtx: la consulta
+        `?starttime=` no molesta). Nada sale de la máquina (la cola sin cliente, se borra sola). Rampa de a `--paso` (8)
+        cámaras: 45 s para calentar y 60 s de medición; cada tanda dice cuadros/s (mediana y el 10 % peor), saltea,
+        procesador de toda la máquina repartido en producción (cgroup `vigia-maquina@`), prueba, cámaras simuladas y
+        resto, espera por procesador, placa (uso, decodificador, compresor, memoria), lotes, alertas por hora, memoria y
+        red. Deja de dar abasto si el análisis baja del 88 % de lo de la primera tanda (o el 10 % peor del 70 %), saltea
+        8 % o más, no andan el 90 %, o falta memoria; se mide dos veces antes de cortar. Al final: cuántas entraron, qué
+        se llenó (procesador, placa, decodificador o el Python de un proceso, ~1 procesador por proceso) y cuánto le
+        sobraba al otro, y lo que suma cada cámara. Escenas «tipica» (gente el 60 % del tiempo, como producción a media
+        mañana: `idle_pct` promedio 38 %) y «peor» (siempre), las dos de fábrica. Antes, cuánto procesador gasta cada
+        forma de pasar a H.264 un clip del grabador. Con producción andando va con `nice` (mide lo que sobra); para la
+        máquina entera, parar el análisis antes. Mide también cuánto video entra hoy y lo que costaría por el NAT de
+        Tigo (cobra cada GB). Probada acá en chico (procesador, 2 procesos): de punta a punta. Pasos en
+        `deploy/aws/TIGO.md` («Pasar a g4dn.2xlarge…»). **Falta correrla en la máquina.**
+      - En la 2xlarge: **8 partes** (cada parte usa a lo sumo un procesador para su Python: 4 partes no llegan a las 8
+        vCPU) y el video por la placa dentro del proceso en todas.
     - Pruebas: `tests/test_postura_lotes.py` (con `VIGIA_TEST_FOTO=<bus.jpg>` compara la postura de las 4 personas),
       `tests/test_mas_camaras.py`. La carga y el humo locales: `carga.py` y `humo.py` de la sesión (no están en el
       repo).

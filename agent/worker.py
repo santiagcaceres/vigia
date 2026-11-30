@@ -5,10 +5,12 @@ import logging
 import math
 import os
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from pathlib import Path
 from time import thread_time  # (aparte de `time`: las pruebas cambian ese reloj por uno de mentira)
 
 import cv2
@@ -223,6 +225,12 @@ ONE_THREAD_MAX_PX_S = 1920 * 1080 * 30  # hasta acá un hilo sobra (1080p H.265 
 DECODE_BUSY = 0.6  # si leer el video se lleva más de esto de un procesador durante un minuto, un hilo no alcanza
 
 
+def merge_clips() -> bool:
+    """¿Las alertas que caen adentro de un clip abierto de la misma cámara comparten ese clip? (`Analyzer.merge_clips`;
+    de fábrica sí; `VIGIA_CLIPS_JUNTOS=no`, cada alerta con el suyo, como antes del 30 nov)."""
+    return (os.getenv("VIGIA_CLIPS_JUNTOS") or "si").strip().lower() not in ("no", "0", "false", "off")
+
+
 def lean_opencv() -> None:
     """Máquina de análisis: OpenCV sin su grupo de hilos propio (25 nov). Achicar una imagen o pasarla a gris la
     reparte entre todos los procesadores y deja esos hilos dando vueltas un rato por si llega más trabajo; con muchas
@@ -340,7 +348,7 @@ class CameraWorker:
         # demás cámaras. Con lo de siempre (o un agente que no lo conoce) es el detector tal cual
         self.detection = DetectionConfig.from_dict(self._analysis.get("detection"))
         self.analyzer = Analyzer(self._analysis, tuned(detector, self.detection), scorer, self.clip_pre, self.clip_post,
-                                 clip_max=self.clip_max, clips=not self.metrics_only)
+                                 clip_max=self.clip_max, clips=not self.metrics_only, merge_clips=merge_clips())
         # la IA de movimientos de hurto (`analysis["ia_hurto"]`): la arma el analizador con el análisis; acá solo se
         # avisa en el registro si el modelo no sirve para esta versión (`theft_spec`)
         self.analyzer.set_theft(theft_spec(self._analysis, self.metrics_only))
@@ -837,30 +845,53 @@ class CameraWorker:
     def _finish_clips(self, ready: list[ClipReady]) -> None:
         for c in ready:
             f = self._findings.pop(c.uuid, None)
-            self.clip_pool.submit(self._make_clip, c, f)
+            others = [(u, self._findings.pop(u, None)) for u in c.also]
+            self.clip_pool.submit(self._make_clip, c, f, others)
 
-    def _make_clip(self, c: ClipReady, f: Finding | None) -> None:
+    def _make_clip(self, c: ClipReady, f: Finding | None, others: list | None = None) -> None:
+        """Arma el clip de la alerta `c.uuid` y lo comparte con las otras alertas que cayeron adentro (`c.also`): un
+        solo video (bajado del grabador una vez), cada alerta con su segundo."""
         out = self.outbox.clip_path(c.uuid)
+        alerts = [(c.uuid, f)] + list(others or [])
         try:
-            if self.hik.nvr_clips and f is not None and f.wall_time is not None and not self.hik.source_url:
+            ref = next((x for _u, x in alerts if x is not None and x.wall_time is not None), None)
+            if self.hik.nvr_clips and ref is not None and not self.hik.source_url:
                 # el mismo tramo que cubre el clip del buffer: desde que apareció la persona hasta que se fue
-                start = f.wall_time - timedelta(seconds=max(0.0, f.ts - c.start_ts))
-                end = f.wall_time + timedelta(seconds=max(self.clip_post, c.end_ts - f.ts))
+                start = ref.wall_time - timedelta(seconds=ref.ts - c.start_ts)
+                last = max(x.ts for _u, x in alerts if x is not None)
+                end = ref.wall_time + timedelta(seconds=max(last + self.clip_post, c.end_ts) - ref.ts)
                 wait = (end - datetime.now(self.hik.tz)).total_seconds() + NVR_WRITE_DELAY_SECONDS
                 if wait > 0:
                     self._stop.wait(wait)
                 if download_nvr_clip(self.hik, start, end, out):
-                    # (el tramo del grabador arranca en `start`: la alerta, tantos segundos después)
-                    self.outbox.clip_done(c.uuid, "nvr", round(max(0.0, f.ts - c.start_ts), 2))
+                    # (el tramo del grabador arranca en `start`: cada alerta, tantos segundos después)
+                    self._clips_done(alerts, out, "nvr", lambda x: round(max(0.0, x.ts - c.start_ts), 2))
                     return
             if write_mp4(c.frames, out):
-                # en qué segundo del clip está la alerta: la app lo marca en la barra del reproductor
-                self.outbox.clip_done(c.uuid, "buffer", video_offset(c.frames, f.ts) if f is not None else None)
+                # en qué segundo del clip está cada alerta: la app lo marca en la barra del reproductor
+                self._clips_done(alerts, out, "buffer", lambda x: video_offset(c.frames, x.ts))
             else:
-                self.outbox.clip_done(c.uuid, None)
+                for u, _x in alerts:
+                    self.outbox.clip_done(u, None)
         except Exception:
             log.exception("[%s] no se pudo generar el clip %s", self.name, c.uuid)
-            self.outbox.clip_done(c.uuid, None)
+            for u, _x in alerts:
+                self.outbox.clip_done(u, None)
+
+    def _clips_done(self, alerts: list, out: Path, source: str, offset_of) -> None:
+        """El clip `out` (de la primera alerta) también para las demás: cada una con una copia en su lugar de la cola
+        (un enlace al mismo archivo: no ocupa más disco) y su segundo."""
+        for i, (u, x) in enumerate(alerts):
+            if i:
+                dst = self.outbox.clip_path(u)
+                if not dst.parent.exists():  # (esa alerta ya no está en la cola)
+                    continue
+                try:
+                    dst.unlink(missing_ok=True)
+                    os.link(out, dst)
+                except OSError:
+                    shutil.copyfile(out, dst)
+            self.outbox.clip_done(u, source, offset_of(x) if x is not None else None)
 
     def _gesture_engine(self):
         """El motor de gestos, si la cámara los está mirando (para escribir el gesto en curso sobre la imagen)."""

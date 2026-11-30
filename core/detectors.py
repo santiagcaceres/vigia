@@ -670,6 +670,17 @@ def session_stats() -> tuple[int, float]:
     return frames, (frames / batches if batches else 0.0)
 
 
+def batch_wait() -> float:
+    """Cuánto espera el detector por lotes a que lleguen cuadros de otras cámaras antes de mandar el lote a la placa
+    (segundos). De fábrica 8 ms; `VIGIA_LOTE_ESPERA_MS` lo cambia (con muchas cámaras por proceso, esperar un poco más
+    junta lotes más grandes: menos llamadas a la placa y menos procesador por cuadro, con un poco más de demora)."""
+    try:
+        ms = float(os.getenv("VIGIA_LOTE_ESPERA_MS") or 8.0)
+    except ValueError:
+        ms = 8.0
+    return min(max(ms, 0.0), 100.0) / 1000.0
+
+
 def build_detector(name: str, model_path: str | Path | None = None, vehicles: bool = False,
                    shared: bool = False) -> Detector:
     """`vehicles=True`: además de personas detecta autos, motos, ómnibus y camiones (estaciones de servicio).
@@ -693,7 +704,7 @@ def build_detector(name: str, model_path: str | Path | None = None, vehicles: bo
                 # la app: una sola sesión con más hilos, en vez de una de 2 hilos por cámara
                 threads = hilos or (min(4, max(2, os.cpu_count() or 2)) if shared else 2)
                 sess = (SessionPool(model_path, hilos) if hilos > 1 else
-                        OnnxSession(model_path, threads=threads, max_batch=None, trt=True))
+                        OnnxSession(model_path, threads=threads, max_batch=None, trt=True, max_wait=batch_wait()))
             det = OnnxYoloDetector(classes=classes, session=sess)
             if det.on_gpu or sess.max_batch > 1 or os.getenv("VIGIA_HILOS") or shared:  # una sola sesión para todas
                 _sessions[str(model_path)] = sess

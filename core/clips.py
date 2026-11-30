@@ -288,20 +288,46 @@ def _feed(cmd: list[str], frames: list, order: list[int], size: tuple[int, int],
         return ok and proc.returncode == 0, (err if _GPU_ERROR.search(err) else last)
 
 
+# Los clips que se bajan del grabador (calidad principal: 1080p o más, a 15-25 cuadros/s) con la placa ENTERA: con
+# `-hwaccel cuda` solo, la placa decodifica pero cada cuadro baja a la memoria, se achica con el procesador y vuelve a la
+# placa para comprimirse (30 nov: con una tanda de alertas, esos ffmpeg se llevaban 0,7 procesadores de una parte de la
+# máquina de AWS). Con `VIGIA_CLIPS_ESCALA=placa` los cuadros no salen de la placa (`-hwaccel_output_format cuda` y
+# `scale_cuda`). Si eso falla (un video de 10 bits, un ffmpeg sin `scale_cuda`), ese clip se hace como siempre y por una
+# hora no se prueba. Apagado de fábrica hasta medirlo en la máquina (`tools/llenado.py` lo compara).
+_whole = {"off_until": 0.0}
+
+
+def _whole_gpu() -> bool:
+    mode = (os.getenv("VIGIA_CLIPS_ESCALA") or "").strip().lower()
+    return mode in ("placa", "gpu", "si", "sí") and time.monotonic() >= _whole["off_until"]
+
+
+def transcode_args(src: str, dst: str, mode: str, max_width: int = 1280, extra_input: list[str] | None = None,
+                   duration: float | None = None) -> list[str]:
+    """Los argumentos de ffmpeg para pasar `src` a un MP4 H.264 de a lo sumo `max_width` de ancho. `mode`: «entera»
+    (la placa decodifica, achica y comprime: los cuadros no bajan a la memoria), «placa» (la placa decodifica y
+    comprime; achica el procesador) o «procesador» (libx264)."""
+    gpu = mode in ("entera", "placa")
+    args = ["-y", "-loglevel", "error"] + (["-hwaccel", "cuda"] if gpu else []) + \
+        (["-hwaccel_output_format", "cuda"] if mode == "entera" else []) + (extra_input or []) + ["-i", str(src)]
+    if duration:
+        args += ["-t", f"{duration:.2f}"]
+    threads = ["-threads", str(FFMPEG_THREADS), "-filter_threads", str(FFMPEG_THREADS)] if FFMPEG_THREADS > 0 else []
+    if mode == "entera":  # (sin «-pix_fmt»: los cuadros siguen en la placa y NVENC los toma así)
+        return args + ["-an", "-vf", f"scale_cuda=w='min({max_width},iw)':h=-2"] + threads + NVENC_ARGS + [
+            "-movflags", "+faststart", str(dst)]
+    return args + ["-an", "-vf", f"scale='min({max_width},iw)':-2"] + threads + (NVENC_ARGS if gpu else X264_ARGS) + [
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst)]
+
+
 def transcode_h264(src: str | Path, dst: str | Path, max_width: int = 1280, timeout: int = 180,
                    extra_input: list[str] | None = None, duration: float | None = None) -> bool:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return False
-    for gpu in ([True, False] if use_gpu(ffmpeg) else [False]):
-        args = ["-y", "-loglevel", "error"] + (["-hwaccel", "cuda"] if gpu else []) + (extra_input or []) + \
-            ["-i", str(src)]
-        if duration:
-            args += ["-t", f"{duration:.2f}"]
-        threads = ["-threads", str(FFMPEG_THREADS), "-filter_threads", str(FFMPEG_THREADS)] if FFMPEG_THREADS > 0 \
-            else []
-        args += ["-an", "-vf", f"scale='min({max_width},iw)':-2"] + threads + (NVENC_ARGS if gpu else X264_ARGS) + [
-            "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst)]
+    modes = (["entera"] if _whole_gpu() else []) + ["placa"] if use_gpu(ffmpeg) else []
+    for mode in modes + ["procesador"]:
+        args = transcode_args(str(src), str(dst), mode, max_width, extra_input, duration)
         cmd = ffmpeg_command(ffmpeg, args)  # (el primer «-threads», antes de «-i», es para decodificar)
         try:
             r = subprocess.run(cmd, timeout=timeout, capture_output=True, check=False)
@@ -310,7 +336,13 @@ def transcode_h264(src: str | Path, dst: str | Path, max_width: int = 1280, time
             return False
         if r.returncode != 0:
             text = r.stderr.decode(errors="replace").strip() if r.stderr else ""
-            if gpu and _GPU_ERROR.search(text):
+            if mode == "entera":  # (lo que sea: se prueba como siempre, y por una hora no se vuelve a intentar así)
+                _whole["off_until"] = time.monotonic() + NVENC_RETRY_S
+                log.warning("Clips: no se pudo bajar el clip con la placa entera (%s); sigue como siempre por una "
+                            "hora", redact(text.splitlines()[-1] if text else "")[:200])
+                Path(dst).unlink(missing_ok=True)
+                continue
+            if mode == "placa" and _GPU_ERROR.search(text):
                 _gpu_failed(text.splitlines()[-1] if text else "")
                 continue
             err = redact(text.splitlines()[-1] if text else "")

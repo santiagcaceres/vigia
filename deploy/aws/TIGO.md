@@ -206,6 +206,50 @@ partes solo en esa. Para las 4: el mismo contenido en `/etc/systemd/system/vigia
 && sudo systemctl daemon-reload && sudo systemctl restart vigia-maquina@4`. El registro dice «Postura con TensorRT
 (diferencia con CUDA …)» y «El video de las cámaras por RTSP se lee con la placa dentro del proceso».
 
+### Pasar a g4dn.2xlarge y medir cuántas cámaras entran de verdad (30 nov 2026)
+
+AWS aprobó la 2xlarge (8 vCPU, 32 GB, la misma placa T4). La reserva de la familia g4dn cubre cualquier tamaño, pero
+la 2xlarge cuesta más por hora: confirmar con Tigo cuánto de la diferencia cubre la reserva. Hacerlo **de noche**: no hay
+máquina de respaldo, así que mientras está apagada (unos 5 minutos) y mientras dura la prueba (~1 hora) las cámaras no
+se analizan.
+
+**1. Cambiar el tamaño** (consola de AWS, Norte de Virginia): EC2 → Instancias → la máquina → Estado de la instancia →
+**Detener** (esperar «Detenida») → Acciones → Configuración de la instancia → **Cambiar el tipo de instancia** →
+`g4dn.2xlarge` → Aplicar → Estado de la instancia → **Iniciar**. La IP de salida no cambia (es la del NAT). Al prender,
+la máquina baja la última versión del programa y arranca el análisis sola. El disco local de la 2xlarge (NVMe) no se
+usa: lo nuestro está en el disco de siempre y no se pierde al detenerla.
+
+**2. La prueba de llenado** (`tools/llenado.py`): cámaras simuladas en la misma máquina con el análisis de verdad
+(TensorRT, video por la placa, postura, gestos, clips), sumando de a 8 hasta que dejan de dar abasto. Dice cuántas
+entraron, qué se llenó primero (procesador, placa, o Python de un proceso) y cuánto le faltaba al otro. Se corre con el
+análisis de producción parado, así mide la máquina entera:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/santiagcaceres/vigia/main/tools/llenado.py -o /tmp/llenado.py
+sudo -u vigia python3 /tmp/llenado.py --solo-red    # antes de parar: cuánto video entra hoy (y lo que cobra el NAT)
+sudo systemctl stop 'vigia-maquina@*'
+sudo -u vigia -H bash -c 'cd /opt/vigia && nohup .venv/bin/python /tmp/llenado.py > /var/tmp/llenado.log 2>&1 &'
+tail -f /var/tmp/llenado.log      # Ctrl+C deja de mirar; la prueba sigue sola
+```
+
+Hace dos rampas: la escena «típica» (gente el 60 % del tiempo) y la «peor» (gente siempre en todas las cámaras). Antes
+mide cuánto procesador gasta cada forma de bajar los clips del grabador. Al final: `cat
+/var/tmp/vigia-llenado/resultado.txt` (eso es lo que hay que pasar). Si se la corta antes: `pkill -f llenado.py`
+(limpia sola). Con el análisis de producción andando también se puede: va con prioridad baja y mide lo que sobra.
+
+**3. Volver a prender el análisis, con 8 partes y el video por la placa en todas** (en la 2xlarge, cada parte usa a lo
+sumo un procesador para su Python: con 4 partes no se llega a las 8 vCPU):
+
+```bash
+sudo rm -f /etc/systemd/system/vigia-maquina@4.service.d/placa-video.conf && printf '[Service]\nEnvironment=VIGIA_VIDEO_PLACA=proceso\n' | sudo tee /etc/systemd/system/vigia-maquina@.service.d/placa-video.conf && sudo systemctl daemon-reload && sudo systemctl enable vigia-maquina@5 vigia-maquina@6 vigia-maquina@7 vigia-maquina@8 && sudo systemctl start 'vigia-maquina@1' 'vigia-maquina@2' 'vigia-maquina@3' 'vigia-maquina@4' 'vigia-maquina@5' 'vigia-maquina@6' 'vigia-maquina@7' 'vigia-maquina@8'
+```
+
+Las partes 5 a 8 se dan de alta solas con la clave de máquinas de `/etc/vigia/maquina.env`. Si el registro
+(`sudo journalctl -u vigia-maquina@5 -n 30 --no-pager`) dice «No se pudo dar de alta», la clave se cambió en la app: poner
+la nueva en ese archivo (`VIGIA_POOL_KEY=`, sin pegarla en ningún chat) y `sudo systemctl restart vigia-maquina@5 …`.
+Deshacer las partes nuevas: `sudo systemctl disable --now vigia-maquina@5 vigia-maquina@6 vigia-maquina@7
+vigia-maquina@8` (y en la app, Máquinas → quitarlas).
+
 ## 1. Antes de crear nada (con Tigo)
 
 1. Cuenta de AWS con nosotros como administradores, en **N. Virginia (`us-east-1`)**.
