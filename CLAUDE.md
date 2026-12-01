@@ -732,6 +732,14 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   antes de pedir la clave ya no afirma que el puerto está mal: dice que también puede ser un corte solo para esa PC
   (bloqueada o dentro de la red del local) si el link anda desde el celular con datos u otra PC. Sin probar con el
   grabador real. Prueba: `tests/test_diagnostico_rtsp.py`.
+- **Clave con «#» en el link (1 dic, el dueño: un link con la clave adentro «ni me levanta»; app 1.53.1).** En un link
+  RTSP, lo que sigue a un «#» se pierde: con una clave como `Clave.12#` VLC no lo abre y la app decía «el puerto del link
+  no es un número». `agent.cameras.fix_rtsp_link` codifica solo el usuario y la clave (`#`→`%23`, también `?`, `/`, `@`
+  y espacios; un link ya codificado no cambia); lo usan `parse_rtsp`, el campo «Link RTSP» de la cámara (`links()` en
+  oficina.py, así se guarda arreglado) y `live_url` de Hikvision/Dahua con el link guardado. Probado con un servidor RTSP
+  (mediamtx) con esa clave: tal cual no abre, arreglado abre, otra clave da 401. En VLC: escribir `%23` en vez de `#`, o
+  pegar el link sin usuario ni clave y escribirlos cuando los pide. Prueba:
+  `tests/test_cliente_por_ip.py::test_link_con_numeral_en_la_clave_se_arma_bien`.
 - **Usuarios con cámaras asignadas, sin elegir PC (24 oct, decisión del dueño; app 1.13.0):** el admin crea usuarios
   (admin o empleado) y **les asigna cámaras** (Administración → «Editar y asignar cámaras», o «Asignada a» en la
   cámara). Cada usuario entra a la app con su usuario y clave y su PC **analiza y muestra solo sus cámaras**; ya no

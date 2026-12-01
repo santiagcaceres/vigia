@@ -34,7 +34,8 @@ class HikCamera(BaseCamera):
 
     def live_url(self, stream: str | None = None) -> str:
         if self.source_url:
-            return self.source_url
+            from .cameras import fix_rtsp_link
+            return fix_rtsp_link(self.source_url)
         suffix = "01" if (stream or self.detect_stream) == "main" else "02"
         return f"{self._base()}/Streaming/Channels/{self.channel}{suffix}"
 

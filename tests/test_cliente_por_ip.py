@@ -139,3 +139,31 @@ def test_clave_de_hik_connect_desde_la_camara(app):
     assert (r["timezone"], r["plans"], r["hours"]["lun"]) == ("America/Montevideo", ["comercio"], "08:00-19:00")
     r = a.put(f"/api/clients/{cl['id']}/hikconnect", json={"hc_app_key": "k2"}).json()  # sin secreto: queda el que estaba
     assert r["hc_app_key"] == "k2" and r["hc_has_secret"]
+
+
+def test_link_con_numeral_en_la_clave_se_arma_bien():
+    """1 dic: un técnico pegó un link con «#» en la clave: VLC no lo abría y la app decía «el puerto no es un número»
+    (todo lo que sigue a «#» se pierde). Se codifica solo el usuario y la clave; un link ya codificado no cambia."""
+    from urllib.parse import unquote
+
+    from agent.cameras import fix_rtsp_link, parse_rtsp
+    from agent.hikvision import HikCamera
+
+    raw = "rtsp://usuario1:Clave.12#@ejemplo.dyndns.org:2003/Streaming/Channels/102"
+    fixed = fix_rtsp_link(raw)
+    assert fixed == "rtsp://usuario1:Clave.12%23@ejemplo.dyndns.org:2003/Streaming/Channels/102"
+    assert fix_rtsp_link(fixed) == fixed  # (ya codificado: igual)
+    d = parse_rtsp(raw)
+    assert (d["host"], d["rtsp_port"], d["username"], d["password"], d["channel"], d["stream"]) == (
+        "ejemplo.dyndns.org", 2003, "usuario1", "Clave.12#", 1, "sub")
+    # otros caracteres que cortan el link, y una «@» en la clave
+    d = parse_rtsp("rtsp://admin:a@b/c?d e@10.0.0.5:554/cam/realmonitor?channel=3&subtype=1")
+    assert (d["host"], d["password"], d["channel"], d["brand"]) == ("10.0.0.5", "a@b/c?d e", 3, "dahua")
+    # sin clave, o sin nada raro: el link queda tal cual
+    for same in ("rtsp://ejemplo.dyndns.org:2003/Streaming/Channels/102",
+                 "rtsp://admin:Clave123@ejemplo.dyndns.org:554/Streaming/Channels/101"):
+        assert fix_rtsp_link(same) == same
+    # la cámara con el link guardado tal cual lo abre ya arreglado (y la clave que llega al grabador es la de siempre)
+    cam = HikCamera(host="ejemplo.dyndns.org", source_url=raw)
+    url = cam.live_url()
+    assert "%23@" in url and unquote(url.split("@")[0].split(":")[-1]) == "Clave.12#"

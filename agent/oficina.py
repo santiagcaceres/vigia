@@ -61,7 +61,7 @@ from core.rules import NO_WAIT_TYPES, snap_edge
 from core.schedule import DAY_NAMES, DAYS, open_hours_per_week
 
 from . import actualizar
-from .cameras import parse_rtsp
+from .cameras import fix_rtsp_link, parse_rtsp
 from .marca import NOMBRE
 from .version import VERSION
 
@@ -2711,7 +2711,8 @@ class Oficina:
         filled: dict = {"line": None}
 
         def links() -> list[str]:
-            return [line.strip() for line in link_txt.get("1.0", "end").splitlines() if line.strip()]
+            # una clave con «#» u otros caracteres que cortan el link se codifica acá (si no, VLC y la app no lo abren)
+            return [fix_rtsp_link(line) for line in link_txt.get("1.0", "end").splitlines() if line.strip()]
 
         def fill_from_link(*_) -> None:
             """El primer link completa los campos (una sola vez por link: después se pueden corregir a mano)."""

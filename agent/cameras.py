@@ -233,6 +233,34 @@ def probe(cam: BaseCamera) -> dict:
     return _probe(cam)
 
 
+_HOST_RE = None
+
+
+def fix_rtsp_link(url: str) -> str:
+    """Un link RTSP con la clave escrita tal cual se arma bien. Si la clave (o el usuario) tiene «#», «?», «/», «@» o
+    espacios, el link se corta ahí: todo lo que sigue a un «#» se pierde, VLC no lo abre y la app decía «el puerto no
+    es un número». Esos caracteres se codifican (#→%23…) solo en el usuario y la clave; lo demás queda igual, y un
+    link ya codificado no cambia. El grabador recibe la clave de siempre (VLC y FFmpeg la decodifican)."""
+    import re
+    from urllib.parse import quote, unquote
+
+    global _HOST_RE
+    if _HOST_RE is None:
+        _HOST_RE = re.compile(r"^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.\-]+)(:\d+)?$")
+    s = (url or "").strip()
+    head, sep, rest = s.partition("://")
+    if not sep or head.lower() != "rtsp" or "@" not in rest:
+        return s
+    userinfo, _, tail = rest.rpartition("@")  # el último «@» es el que separa la clave del grabador
+    host = re.split(r"[/?#]", tail, maxsplit=1)[0]
+    if not _HOST_RE.match(host):
+        return s
+    user, colon, password = userinfo.partition(":")
+    safe = "!$&'()*+,;="
+    fixed = quote(unquote(user), safe=safe) + (colon + quote(unquote(password), safe=safe) if colon else "")
+    return f"{head}://{fixed}@{tail}"
+
+
 def parse_rtsp(url: str) -> dict:
     """Los datos de un link RTSP como los que pasan los técnicos, para no copiarlos a mano:
     rtsp://usuario:clave@host:puerto/Streaming/Channels/401 (Hikvision: canal 4, calidad principal; 402 secundaria) o
@@ -240,7 +268,7 @@ def parse_rtsp(url: str) -> dict:
     import re
     from urllib.parse import parse_qs, unquote, urlsplit
 
-    u = urlsplit((url or "").strip())
+    u = urlsplit(fix_rtsp_link(url))
     if u.scheme.lower() != "rtsp" or not u.hostname:
         raise ValueError("No parece un link RTSP (tiene que empezar con rtsp://)")
     try:
