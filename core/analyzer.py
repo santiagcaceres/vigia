@@ -201,13 +201,14 @@ def theft_events(detector: OnlineTheftDetector, ts: float, frame_size: tuple[int
 
 
 def clip_interpolation(width: int, target: int) -> int:
-    """Cómo se achica cada cuadro que se guarda para el clip. De fábrica, «por área» (lo más fiel). Con
-    `VIGIA_CLIP_ACHIQUE=rapido`, «lineal» si se achica a lo sumo a la mitad (de 960 a 640: 0,7 ms en vez de 2,8 por
-    cuadro; la imagen difiere menos de lo que ya cambia al pasarla a JPEG, medido el 30 nov); achicando más, por área
-    igual (lineal haría dientes)."""
-    if os.environ.get("VIGIA_CLIP_ACHIQUE", "").strip().lower() in ("rapido", "rápido") and width <= 2 * target:
-        return cv2.INTER_LINEAR
-    return cv2.INTER_AREA
+    """Cómo se achica cada cuadro que se guarda para el clip. De fábrica (desde el 1 dic, probado en producción el 30
+    nov: ~25-30 % menos procesador al analizar una cámara con gente y los clips se ven bien), «lineal» si se achica a
+    lo sumo a la mitad (de 960 a 640: 0,7 ms en vez de 2,8 por cuadro; la imagen difiere menos de lo que ya cambia al
+    pasarla a JPEG); achicando más, por área (lineal haría dientes). `VIGIA_CLIP_ACHIQUE=area` vuelve a «por área»
+    siempre (lo más fiel)."""
+    if os.environ.get("VIGIA_CLIP_ACHIQUE", "").strip().lower() in ("area", "área", "calidad"):
+        return cv2.INTER_AREA
+    return cv2.INTER_LINEAR if width <= 2 * target else cv2.INTER_AREA
 
 
 class Analyzer:

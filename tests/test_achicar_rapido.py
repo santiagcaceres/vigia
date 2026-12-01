@@ -1,6 +1,6 @@
 """Achicar más barato las imágenes que se analizan y las del clip (30 nov, para que entren más cámaras por máquina sin
-perder calidad): cuadrar los «1080p lite» a la mitad justa con «lineal» da lo mismo que «por área»; el clip, solo con
-`VIGIA_CLIP_ACHIQUE=rapido`."""
+perder calidad): cuadrar los «1080p lite» a la mitad justa con «lineal» da lo mismo que «por área»; el cuadro del clip,
+«lineal» de fábrica desde el 1 dic (`VIGIA_CLIP_ACHIQUE=area` vuelve a «por área»)."""
 
 from __future__ import annotations
 
@@ -41,13 +41,17 @@ def test_otra_proporcion_sigue_por_area():
     assert np.array_equal(out, cv2.resize(img, (960, 600), interpolation=cv2.INTER_AREA))
 
 
-def test_el_clip_de_fabrica_sigue_por_area_y_rapido_solo_si_se_pide(monkeypatch):
-    monkeypatch.delenv("VIGIA_CLIP_ACHIQUE", raising=False)
+def test_el_clip_de_fabrica_va_rapido_y_por_area_solo_si_se_pide(monkeypatch):
+    for value in (None, "rapido"):  # (de fábrica, y con el ajuste viejo que quedó en la máquina)
+        if value is None:
+            monkeypatch.delenv("VIGIA_CLIP_ACHIQUE", raising=False)
+        else:
+            monkeypatch.setenv("VIGIA_CLIP_ACHIQUE", value)
+        assert clip_interpolation(960, 640) == cv2.INTER_LINEAR
+        assert clip_interpolation(1280, 640) == cv2.INTER_LINEAR  # (a la mitad justa)
+        assert clip_interpolation(1920, 640) == cv2.INTER_AREA  # (achicando más: lineal haría dientes)
+    monkeypatch.setenv("VIGIA_CLIP_ACHIQUE", "area")
     assert clip_interpolation(960, 640) == cv2.INTER_AREA
-    monkeypatch.setenv("VIGIA_CLIP_ACHIQUE", "rapido")
-    assert clip_interpolation(960, 640) == cv2.INTER_LINEAR
-    assert clip_interpolation(1280, 640) == cv2.INTER_LINEAR  # (a la mitad justa)
-    assert clip_interpolation(1920, 640) == cv2.INTER_AREA  # (achicando más: lineal haría dientes)
 
 
 class _Nobody:
@@ -58,9 +62,9 @@ class _Nobody:
 def test_el_cuadro_del_clip_rapido_se_parece_al_de_siempre(monkeypatch):
     frame = _photo(960, 576)
     a = Analyzer({}, _Nobody())
-    monkeypatch.delenv("VIGIA_CLIP_ACHIQUE", raising=False)
+    monkeypatch.setenv("VIGIA_CLIP_ACHIQUE", "area")
     slow = a._small(frame)
-    monkeypatch.setenv("VIGIA_CLIP_ACHIQUE", "rapido")
+    monkeypatch.delenv("VIGIA_CLIP_ACHIQUE", raising=False)
     fast = a._small(frame)
     assert fast.shape == slow.shape == (384, 640, 3)
     mse = np.mean((fast.astype(float) - slow.astype(float)) ** 2)

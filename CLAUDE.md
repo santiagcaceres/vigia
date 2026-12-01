@@ -1767,18 +1767,18 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
         aprobar por el dueño) o bajar lo que gasta cada cámara (segunda calidad en Cristino). El clip del grabador
         entero por la placa (`VIGIA_CLIPS_ESCALA=placa`) dio 0,8 s de procesador contra 2,8 s como hoy en esta vuelta
         (8,2 s en la primera, en frío): falta confirmarlo antes de prenderlo.
-      - **Achicar más barato (30 nov, a prueba):** lo que más gasta cada cámara en el procesador es achicar sus imágenes.
+      - **Achicar más barato (30 nov; de fábrica desde el 1 dic):** lo que más gasta cada cámara en el procesador es achicar sus imágenes.
         (1) Cuadrar los «1080p lite» (960x1088 → 960x544, 8 de las 32 cámaras) pasó de «por área» a «lineal» cuando es
         a la mitad justa (`core.imagen.halving`): da lo mismo (a lo sumo 1 de 255) y cuesta la cuarta parte (5,4 → 1,5
-        ms por cuadro medido acá); va para todas. (2) El cuadro que se guarda para el clip (960 → 640) con «lineal» solo
-        con `VIGIA_CLIP_ACHIQUE=rapido` (`core.analyzer.clip_interpolation`; 2,8 → 0,7 ms; la imagen difiere menos de lo
+        ms por cuadro medido acá); va para todas. (2) El cuadro que se guarda para el clip (960 → 640) con «lineal»
+        (`core.analyzer.clip_interpolation`; 2,8 → 0,7 ms; la imagen difiere menos de lo
         que ya cambia al pasarla a JPEG; achicando a menos de la mitad sigue por área). Se prende en una parte de la
         máquina para comparar. Estimado: ~10-15 % menos procesador por cámara. **Medido en producción (30 nov,
         16:10-17:50, parte 2 con `rapido`, las otras sin):** lo que gasta en analizar una cámara con gente (el grupo
         `camaras`, descontado lo fijo de las quietas) bajó en la parte 2 de ~0,040 a ~0,028 procesadores (−25-30 %); en
         las otras partes quedó igual (0,033-0,060). Es ruidoso (cada parte tiene otras cámaras y otra gente), pero va en
         el sentido de lo medido acá (~0,8 % de un procesador menos por cámara con gente). Los clips de la parte 2 salen
-        bien (5 del buffer en esa hora). Prenderlo en todas: `deploy/aws/TIGO.md`. **Descartado:** no guardar las imágenes
+        bien (29 del buffer hasta el 1 dic a las 9:30, el dueño los miró). **De fábrica desde el 1 dic** (`VIGIA_CLIP_ACHIQUE=area` vuelve a lo de antes); cómo tenerlo ya en la máquina: `deploy/aws/TIGO.md`. **Descartado:** no guardar las imágenes
         en las cámaras que bajan el clip del grabador: en las últimas 24 h, de 830 clips de esas cámaras solo 113
         salieron del grabador (Farmacia, ninguno; Mayorista 90 de 656): el resto salió de lo guardado. Por qué el
         grabador no entrega la grabación casi nunca está sin mirar. Pruebas: `tests/test_achicar_rapido.py`.

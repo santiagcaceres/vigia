@@ -190,16 +190,18 @@ sudo mkdir -p /etc/systemd/system/vigia-maquina@.service.d && printf '[Service]\
 
 Deshacer en las 4: `sudo rm /etc/systemd/system/vigia-maquina@.service.d/tensorrt.conf && sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'`.
 
-**Achicar el cuadro del clip más barato en todas las partes** (`VIGIA_CLIP_ACHIQUE=rapido`, probado en la parte 2 el
-30 nov: ~25-30 % menos procesador al analizar una cámara con gente; la imagen del clip cambia menos que lo que ya la
-cambia el JPEG). Corta el análisis unos segundos:
+**Achicar el cuadro del clip más barato** (probado en la parte 2 el 30 nov: ~25-30 % menos procesador al analizar una
+cámara con gente; los clips se ven bien). **De fábrica desde el 1 dic**: las máquinas lo toman en la actualización de
+la noche. Para tenerlo ya (saca el ajuste de prueba de la parte 2, trae el código y reinicia el análisis unos
+segundos):
 
 ```
-sudo mkdir -p /etc/systemd/system/vigia-maquina@.service.d && printf '[Service]\nEnvironment=VIGIA_CLIP_ACHIQUE=rapido\n' | sudo tee /etc/systemd/system/vigia-maquina@.service.d/clip-rapido.conf && sudo rm -f /etc/systemd/system/vigia-maquina@2.service.d/clip-rapido.conf && sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'
+sudo rm -f /etc/systemd/system/vigia-maquina@2.service.d/clip-rapido.conf && sudo systemctl daemon-reload && sudo systemctl start vigia-actualizar-diario.service && sudo -u vigia git -C /opt/vigia log --oneline -1
 ```
 
-Deshacer: `sudo rm /etc/systemd/system/vigia-maquina@.service.d/clip-rapido.conf && sudo systemctl daemon-reload &&
-sudo systemctl restart 'vigia-maquina@*'`.
+Volver a «por área» (lo de antes) en todas: `sudo mkdir -p /etc/systemd/system/vigia-maquina@.service.d && printf
+'[Service]\nEnvironment=VIGIA_CLIP_ACHIQUE=area\n' | sudo tee /etc/systemd/system/vigia-maquina@.service.d/clip-area.conf
+&& sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'`.
 
 ### Más trabajo a la placa: clips, postura y video dentro del proceso (27 nov 2026)
 
