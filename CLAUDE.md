@@ -1300,6 +1300,9 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   bebidas de Minas, la señora que mete un producto en una bolsa) lo veía este gesto; ahora solo lo verían salida sin
   pago (con zonas Góndola y Salida) o la IA de movimientos entrenada. En «Entrenar IA hurtos», «Cómo: bolsa» sigue: dice
   cómo fue un hurto marcado, no es una alerta.
+  **1 dic:** en Mayorista Alberto se apagaron los gestos de las cámaras de caja (Caja ×2, camara 15, Frente Caja, caja
+  F; ids 181, 183, 184, 185, 192; `gestures = {"enabled": []}` por SQL + `config_rev`): de 160 alertas de gestos esa
+  mañana, 107 eran de esas cajas y el operador las marcó «normal» (pagar, guardar el vuelto). Siguen en góndolas.
 - **Pestaña «Máquinas»: ver y prender las máquinas virtuales desde la app (29 oct, pedido del dueño; app 1.31.0).**
   Solo admin. Una sola lista: cada máquina con lo que dice **Google Cloud** (prendida / apagada / arrancando, tipo,
   Spot, desde cuándo) y lo que dice **el sistema** (en línea, sin conexión desde HH:MM, qué analiza: máquina → cliente →
