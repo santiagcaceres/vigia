@@ -122,6 +122,18 @@ ALERT_SHORT = {"salida_sin_pago": "Salida sin pagar", "zona_restringida": "Zona 
                "fuera_de_horario": "Fuera de horario"}
 
 
+def alert_video_name(e: dict, with_ai: bool) -> str:
+    """«alerta_Mayorista_Alberto_Caja_2026-12-01_09.34_Mano_en_la_ropa_con_IA.mp4» (la hora de esta PC)."""
+    try:
+        at = datetime.fromisoformat(str(e.get("occurred_at") or "").replace("Z", "+00:00")).astimezone()
+        when = at.strftime("%Y-%m-%d_%H.%M")
+    except ValueError:
+        when = ""
+    parts = ["alerta", e.get("client_name") or "", e.get("camera_name") or "", when,
+             TYPE_NAMES.get(e.get("type"), e.get("type") or ""), "con IA" if with_ai else ""]
+    return safe_name(" ".join(p for p in parts if p)) + ".mp4"
+
+
 def safe_name(name: str) -> str:
     """Para un nombre de archivo: sin barras ni caracteres que Windows no acepta."""
     import re
@@ -3576,6 +3588,15 @@ class Oficina:
         # (arriba a la derecha: abajo, con los botones de «¿Qué fue?», no entraba en 1366 de ancho)
         ttk.Button(head, text="Avisar al cliente…", style="Primario.TButton", takefocus=False,
                    command=self.report_dialog).pack(side="right")
+        # el clip a un archivo de esta PC, con lo que vio la IA o tal cual (1 dic, el dueño: «quiero poder descargar los
+        # clips de alertas como video, en mi PC, con los recuadros y seguimiento de IA»)
+        save = ttk.Menubutton(head, text="⬇ Guardar video", takefocus=False)
+        save_menu = tk.Menu(save, tearoff=False)
+        save_menu.add_command(label="Con la IA (recuadros, números, esqueletos y zonas)",
+                              command=lambda: self.save_alert_video(True))
+        save_menu.add_command(label="Original (como lo mandó la máquina)", command=lambda: self.save_alert_video(False))
+        save["menu"] = save_menu
+        save.pack(side="right", padx=(0, 6))
         self.al_title = ttk.Label(head, text="Elegí una alerta", style="Subtitulo.TLabel")
         self.al_title.pack(side="left", anchor="w")
         self.al_desc = ttk.Label(right, text="", style="Suave.TLabel", wraplength=640, justify="left")
@@ -3708,6 +3729,45 @@ class Oficina:
             tmp.replace(path)
             return str(path)
         self.bg.run(fetch, ready, fail)
+
+    def save_alert_video(self, with_ai: bool) -> None:
+        """«⬇ Guardar video»: el clip de la alerta elegida en un MP4 de esta PC, con lo que vio la IA (lo mismo que el
+        reproductor, más cliente, cámara, fecha y hora abajo) o tal cual lo mandó la máquina."""
+        e = self._sel_alert()
+        if e is None:
+            return self.mb.showinfo(NOMBRE, "Elegí una alerta.")
+        if not e.get("clip_url"):
+            return self.mb.showinfo(NOMBRE, "Esta alerta todavía no tiene clip.")
+        if self.player.path is None or self.player.event is None or self.player.event.get("id") != e["id"]:
+            return self.mb.showinfo(NOMBRE, "El clip se está bajando: probá de nuevo en unos segundos.")
+        from tkinter import filedialog
+        downloads = Path.home() / "Downloads"
+        path = filedialog.asksaveasfilename(
+            parent=self.v.root, defaultextension=".mp4", filetypes=[("Video MP4", "*.mp4")],
+            initialdir=str(downloads) if downloads.is_dir() else None, initialfile=alert_video_name(e, with_ai))
+        if not path:
+            return
+
+        def ok(_info=None) -> None:
+            if self.toasts is not None:
+                self.toasts.show("Video guardado")
+            if self.mb.askyesno(NOMBRE, f"Listo: {path}\n\n¿Abrirlo ahora?"):
+                open_file(path)
+
+        def fail(why: str) -> None:
+            self.mb.showerror(NOMBRE, f"No se pudo guardar el video: {why}")
+        if not with_ai:
+            import shutil
+
+            def copy() -> None:
+                shutil.copyfile(self.player.path, path)
+            return self.bg.run(copy, lambda _r: ok(), lambda exc: fail(str(exc)))
+        state = self.player.save_video(path, ok, fail)
+        if state == "esperando":
+            self.mb.showinfo(NOMBRE, "La IA todavía está analizando el clip. El video se guarda solo cuando termine "
+                                     "(no cambies de alerta mientras tanto).")
+        elif state == "sin_clip":
+            self.mb.showinfo(NOMBRE, "El clip se está bajando: probá de nuevo en unos segundos.")
 
     def play_clip(self) -> None:
         """«▶ Reproducir» / «❚❚ Pausa» (y la barra espaciadora)."""

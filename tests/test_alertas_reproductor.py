@@ -295,3 +295,158 @@ def test_la_maquina_manda_el_segundo_de_la_alerta(tmp_path):
         assert c.get("/api/events").json()["items"][0]["clip_offset_s"] == 12.4  # (no lo borra)
         assert c.post(f"/api/agent/events/{'a' * 32}/clip-done", headers={"X-Agent-Token": ag["token"]},
                       json={"source": "buffer", "offset_s": -3}).status_code == 422
+
+
+# ---------------------------------------------------------------- guardar el video (1 dic)
+def _frames(path: Path):
+    cap = cv2.VideoCapture(str(path))
+    out = []
+    while True:
+        ok, img = cap.read()
+        if not ok:
+            break
+        out.append(img)
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    cap.release()
+    return out, fps
+
+
+def test_guardar_el_video_con_la_ia(tmp_path):
+    """El dueño (1 dic): «quiero poder descargar los clips de alertas como video, en mi PC, con los recuadros y
+    seguimiento de IA». Todo el clip, con lo mismo que el reproductor y abajo cliente, cámara, fecha y hora."""
+    src = tmp_path / "c.mp4"
+    _video(src)  # 10 s a 10 cuadros/s: un rectángulo blanco que avanza 40 px por segundo
+    recs = []
+    for i in range(50):
+        t = round(i * 0.2, 1)
+        x = 20 + int(t * 40)
+        recs.append(_rec(t, [x, 100, x + 60, 300], pid=7))
+    e = {"id": 1, "client_name": "Minas", "camera_name": "Entrada", "occurred_at": "2026-11-10T18:57:00Z",
+         "bbox": [300, 100, 360, 300], "frame_size": [640, 360]}
+    out = tmp_path / "salida.mp4"
+    seen = []
+    info = av.export_video(str(src), str(out), recs, [], "Mano al bolsillo", 7.0, True, e, on_progress=seen.append)
+    assert out.exists() and not list(tmp_path.glob("*.guardando*"))
+    frames, fps = _frames(out)
+    assert info["frames"] == len(frames) == 100 and info["size"] == (640, 360)
+    assert fps == pytest.approx(10.0, abs=0.01) and seen and seen[-1] <= 1.0
+    # a los 7 s: el cartel rojo arriba y la persona de la alerta en rojo, sobre su lugar del cuadro
+    alert = frames[70]
+    assert alert[5, 320, 2] > 120 and alert[5, 320, 0] < 60
+    x = 20 + 280
+    assert alert[200, x - 1, 2] > 150 and alert[200, x - 1, 1] < 120  # el borde izquierdo del recuadro, rojo
+    # a los 2 s: sin cartel, la persona en verde
+    calm = frames[20]
+    assert calm[5, 320].max() < 90
+    x = 20 + 80
+    assert calm[200, x - 1, 1] > 150 and calm[200, x - 1, 2] < 120
+    # abajo a la izquierda, el renglón con cliente, cámara, fecha y hora (fondo negro)
+    assert calm[355, 3].max() < 40 and av.when_text(e, 7.0, 7.0, True).endswith(":00")
+    assert av.when_text(e, 9.0, 7.0, False).startswith("~")
+    # sin clip legible: error y nada a medias
+    bad = tmp_path / "roto.mp4"
+    bad.write_bytes(b"no es un video")
+    with pytest.raises(av.ExportError):
+        av.export_video(str(bad), str(tmp_path / "x.mp4"), [], [], None, None, True, None)
+    assert not (tmp_path / "x.mp4").exists() and not list(tmp_path.glob("*.guardando*"))
+    # frenado a mitad: tampoco queda nada
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(av.ExportError):
+        av.export_video(str(src), str(tmp_path / "y.mp4"), recs, [], None, None, True, e, stop=stop)
+    assert not (tmp_path / "y.mp4").exists() and not list(tmp_path.glob("*.guardando*"))
+
+
+def test_el_nombre_del_video_guardado():
+    import agent.oficina as of
+    e = {"client_name": "Mayorista Alberto", "camera_name": "Caja", "occurred_at": "2026-12-01T12:34:00Z",
+         "type": "mano_ropa"}
+    name = of.alert_video_name(e, True)
+    assert name.startswith("alerta_Mayorista_Alberto_Caja_2026-12-01_") and name.endswith("_con_IA.mp4")
+    assert "/" not in name and ":" not in name
+    assert not of.alert_video_name(e, False).endswith("_con_IA.mp4")
+
+
+def test_guardar_video_desde_la_pestana(tmp_path, monkeypatch):
+    """«⬇ Guardar video» en «Alertas»: con la IA (si todavía analiza, se guarda solo al terminar) y el original."""
+    tk, root = _tk()
+    from tkinter import filedialog, ttk
+
+    import agent.oficina as of
+    from agent import estilo
+    eid = 800000 + os.getpid() % 90000
+    cached = Path(tempfile.gettempdir()) / f"vigia_clip_{eid}.mp4"
+    cached.unlink(missing_ok=True)
+    try:
+        root.geometry("1366x698+0+0")
+        estilo.aplicar(root)
+        nb = ttk.Notebook(root)
+        nb.pack(fill="both", expand=True)
+        clip = _video(tmp_path / "c.mp4")
+        o = of.Oficina.__new__(of.Oficina)
+        o.tk, o.ttk = tk, ttk
+        o.v = types.SimpleNamespace(root=root, notebook=nb)
+        o.clients, o.cameras = [], [{"id": 3, "zones": []}]
+        o.api = types.SimpleNamespace(download=lambda url: clip)
+        o.bg = types.SimpleNamespace(run=lambda fn, done=None, fail=None: done(fn()) if done else fn())
+        o.load_alerts = lambda *a, **k: None
+        o.agent_of = None
+        o.toasts = None
+        said = []
+        o.mb = types.SimpleNamespace(showinfo=lambda *a, **k: said.append(a[1]),
+                                     showerror=lambda *a, **k: said.append("ERROR " + a[1]),
+                                     askyesno=lambda *a, **k: False)
+        o.tab_alerts = ttk.Frame(nb, padding=8)
+        nb.add(o.tab_alerts, text="Alertas")
+        o._build_alerts()
+        root.update()
+        p = o.player
+        gate = threading.Event()
+
+        def analyze(path, detector, pose, fps=5.0, detection=None, stop=None, on_frame=None, **kw):
+            recs = []
+            for i in range(50):
+                t = round(i * 0.2, 1)
+                x = 20 + int(t * 40)
+                rec = _rec(t, [x, 100, x + 60, 300], pid=7)
+                recs.append(rec)
+                on_frame(rec)
+                if i == 10:
+                    gate.wait(5)  # (la IA «tarda»: se pide guardar mientras analiza)
+            return {"frames": recs, "duration_s": 10.0}
+        p.analyze_fn, p.ai_setup = analyze, lambda: (None, None)
+        # el botón está, arriba, con sus dos opciones
+        mb = [w for w in _walk(o.tab_alerts) if w.winfo_class() == "TMenubutton"]
+        assert [str(m.cget("text")) for m in mb] == ["⬇ Guardar video"]
+        e = {"id": eid, "type": "mano_bolsillo", "client_name": "Minas", "camera_name": "Entrada", "camera_id": 3,
+             "occurred_at": "2026-11-10T18:57:00Z", "source": "vivo", "clip_offset_s": 7.0,
+             "bbox": [300, 100, 360, 300], "frame_size": [640, 360], "clip_url": "/api/events/1/clip",
+             "snapshot_url": None, "label": None}
+        o.alerts = [e]
+        o.al_tree.insert("", "end", iid=str(eid), values=("", "", "", "", ""))
+        o.al_tree.selection_set(str(eid))
+        assert _pump(root, lambda: p.reader is not None)
+        with_ai, plain = tmp_path / "con_ia.mp4", tmp_path / "original.mp4"
+        monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **k: str(with_ai))
+        o.save_alert_video(True)  # la IA todavía analiza: queda esperando y lo dice
+        assert p.pending_save is not None and not with_ai.exists()
+        assert "se guarda solo cuando termine" in said[-1]
+        assert "se guarda cuando termine" in str(p.status.cget("text"))
+        gate.set()
+        assert _pump(root, lambda: with_ai.exists())
+        frames, _fps = _frames(with_ai)
+        assert len(frames) == 100 and frames[70][5, 320, 2] > 120  # con la IA (el cartel a los 7 s)
+        assert p.pending_save is None and "Guardando" not in str(p.status.cget("text"))
+        # el original, tal cual
+        monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **k: str(plain))
+        o.save_alert_video(False)
+        assert plain.read_bytes() == clip
+        # ya analizado: se guarda enseguida
+        again = tmp_path / "otra.mp4"
+        monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **k: str(again))
+        o.save_alert_video(True)
+        assert again.exists()
+        assert not any(s.startswith("ERROR") for s in said)
+    finally:
+        cached.unlink(missing_ok=True)
+        root.destroy()

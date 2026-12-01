@@ -13,6 +13,11 @@ la opción de ver en el reproductor»).
   máquinas se actualizan); en las alarmas e importados, `video_ts` (ya es el segundo del clip); si no, se estima con
   cuánto llevaba la persona a la vista (`track_age_s`: el clip arranca cuando apareció, con 3 s de margen) y, cuando la
   IA analizó ese rato, se ajusta buscando el recuadro de la persona de la alerta (`refine_offset`).
+- «⬇ Guardar video» (1 dic, el dueño: «quiero poder descargar los clips de alertas como video, en mi PC, con los
+  recuadros y seguimiento de IA»): `export_video` escribe un MP4 con todo el clip y lo mismo que se ve en el reproductor
+  (zonas, personas con número y esqueleto, bolsos, la persona de la alerta en rojo con el cartel) más, abajo, el cliente,
+  la cámara y la fecha y hora de cada momento. Usa lo que ya analizó la IA de esta PC: si todavía está analizando, se
+  guarda solo cuando termina. También el clip original, tal cual lo mandó la máquina.
 """
 
 from __future__ import annotations
@@ -182,6 +187,141 @@ def draw_overlay(img: np.ndarray, rec: dict | None, zones: list[dict], alert: st
     return img
 
 
+def rec_near(records: list[dict], times: list[float], t: float | None, tol: float = 0.35) -> dict | None:
+    """Lo que vio la IA en el cuadro analizado más cercano a `t` (la IA mira 5 por segundo: a lo sumo a 0,35 s)."""
+    if t is None or not times:
+        return None
+    i = bisect.bisect_left(times, t)
+    best = None
+    for j in (i - 1, i):
+        if 0 <= j < len(times) and (best is None or abs(times[j] - t) < abs(times[best] - t)):
+            best = j
+    return records[best] if best is not None and abs(times[best] - t) <= tol else None
+
+
+def annotate(img: np.ndarray, t: float, records: list[dict], times: list[float], zones: list[dict],
+             alert_text: str | None, offset: float | None, exact: bool, event: dict | None) -> np.ndarray:
+    """El cuadro del segundo `t` del clip con lo que vio la IA (lo mismo en el reproductor y en el video guardado)."""
+    rec = rec_near(records, times, t)
+    near = offset is not None and abs(t - offset) <= ALERT_SHOW
+    pid, box = None, None
+    if near and event is not None:
+        if rec is not None:
+            pid, v = match_person(rec, event.get("bbox"), event.get("frame_size"))
+            pid = pid if v >= 0.2 else None
+        fake = {"w": img.shape[1], "h": img.shape[0]}
+        box = _scaled_bbox(event.get("bbox"), event.get("frame_size"), fake) if exact else None
+    return draw_overlay(img, rec, zones, alert_text if near else None, pid, box)
+
+
+def when_text(event: dict | None, t: float, offset: float | None, exact: bool) -> str:
+    """La fecha y hora (de esta PC) del segundo `t` del clip: la de la alerta, corrida lo que falte o sobre. «~» si
+    el momento de la alerta en el clip es una estimación."""
+    from datetime import datetime, timedelta
+    try:
+        at = datetime.fromisoformat(str((event or {}).get("occurred_at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if at.tzinfo is None:
+        from datetime import timezone
+        at = at.replace(tzinfo=timezone.utc)
+    at = at + timedelta(seconds=t - (offset or 0.0))
+    return ("" if exact else "~") + at.astimezone().strftime("%d/%m/%Y %H:%M:%S")
+
+
+def stamp(img: np.ndarray, text: str) -> np.ndarray:
+    """Un renglón abajo a la izquierda (cliente, cámara, fecha y hora), legible sobre cualquier imagen."""
+    if not text:
+        return img
+    h = img.shape[0]
+    text = ascii_text(text)
+    (tw, th), _b = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+    cv2.rectangle(img, (0, h - th - 12), (tw + 12, h), (0, 0, 0), -1)
+    cv2.putText(img, text, (6, h - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, WHITE, 1, cv2.LINE_AA)
+    return img
+
+
+EXPORT_MAX_W = 1280  # el video guardado: a lo sumo este ancho (un clip bajado del grabador en 1080p pesaría mucho)
+
+
+class ExportError(Exception):
+    pass
+
+
+def export_video(src: str, out: str, records: list[dict], zones: list[dict], alert_text: str | None,
+                 offset: float | None, exact: bool, event: dict | None, stop: threading.Event | None = None,
+                 on_progress: Callable[[float], None] | None = None) -> dict:
+    """Escribe en `out` (MP4) el clip `src` entero con lo que vio la IA en cada momento (`records`, de
+    ia_clips.analyze) y abajo cliente, cámara, fecha y hora. Mismo reloj y mismos píxeles cuadrados que la IA, así cada
+    recuadro cae sobre su cuadro. Se escribe aparte y se renombra al final: si falla o se frena no queda un video a
+    medias. Devuelve {"frames", "seconds", "codec", "size"}."""
+    from pathlib import Path
+
+    from core.imagen import pixel_aspect, square_pixels
+
+    from .grabacion import open_writer
+    from .worker import MediaClock
+    stop = stop or threading.Event()
+    cap = cv2.VideoCapture(str(src))
+    if not cap.isOpened():
+        cap.release()
+        raise ExportError("no se pudo abrir el clip")
+    dest = Path(out)
+    tmp = dest.with_name(dest.stem + ".guardando" + dest.suffix)
+    writer, codec, written, ts, size = None, "", 0, 0.0, (0, 0)
+    times = [float(r.get("t", 0.0)) for r in records]
+    head = " - ".join(x for x in ((event or {}).get("client_name"), (event or {}).get("camera_name")) if x)
+    try:
+        n, vfps = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0, cap.get(cv2.CAP_PROP_FPS) or 0
+        fps = vfps if 1 <= vfps <= 60 else 10.0
+        dur = n / vfps if n > 0 and 1 <= vfps <= 120 else None
+        sar = pixel_aspect(cap)
+        clock = MediaClock(cap)
+        while True:
+            if stop.is_set():
+                raise ExportError("se frenó")
+            if not cap.grab():
+                break
+            ts = clock.tick()
+            ok, frame = cap.retrieve()
+            if not ok or frame is None:
+                continue
+            if sar:
+                frame = square_pixels(frame, sar)
+            h, w = frame.shape[:2]
+            if w > EXPORT_MAX_W:
+                frame = cv2.resize(frame, (EXPORT_MAX_W, int(round(h * EXPORT_MAX_W / w)) // 2 * 2),
+                                   interpolation=cv2.INTER_AREA)
+            annotate(frame, ts, records, times, zones, alert_text, offset, exact, event)
+            stamp(frame, " - ".join(x for x in (head, when_text(event, ts, offset, exact)) if x))
+            if writer is None:
+                size = (frame.shape[1], frame.shape[0])
+                writer, codec = open_writer(tmp, fps, size)
+                if writer is None:
+                    raise ExportError("esta PC no puede escribir videos MP4")
+            if (frame.shape[1], frame.shape[0]) != size:
+                frame = cv2.resize(frame, size)
+            writer.write(frame)
+            written += 1
+            if on_progress is not None and written % 15 == 0 and dur:
+                on_progress(min(ts / dur, 1.0))
+    except Exception:
+        if writer is not None:
+            writer.release()
+            writer = None
+        tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        cap.release()
+        if writer is not None:
+            writer.release()
+    if written == 0:
+        tmp.unlink(missing_ok=True)
+        raise ExportError("el clip no tiene cuadros que se puedan leer")
+    tmp.replace(dest)
+    return {"frames": written, "seconds": round(ts, 1), "codec": codec, "size": size}
+
+
 class Timeline:
     """La barra del reproductor, dibujada en un Canvas: el largo del clip, hasta dónde llegó la IA, el momento de la
     alerta en rojo y por dónde va. Clic o arrastrar llama a `on_seek(segundo)`."""
@@ -300,6 +440,9 @@ class AlertPlayer:
         self._last = time.monotonic()
         self._photo = None
         self.shown: np.ndarray | None = None
+        self.saving = False
+        # «⬇ Guardar video» con la IA pedido mientras la IA todavía analiza: (destino, al terminar, si falla)
+        self.pending_save: tuple[str, Callable, Callable] | None = None
 
     def clear(self, text: str = "") -> None:
         """Otra alerta (o ninguna): suelta el video y frena la IA."""
@@ -420,6 +563,37 @@ class AlertPlayer:
     def step(self, delta: float) -> None:
         self.seek(self.pos + delta)
 
+    # ---------- guardar ----------
+    def save_video(self, dest: str, ok: Callable[[dict], None], fail: Callable[[str], None]) -> str:
+        """Guarda el clip con lo que vio la IA en `dest`. Devuelve qué pasó: «guardando», «esperando» (la IA todavía
+        analiza: se guarda solo cuando termina) o «sin_clip». `ok(info)` / `fail(motivo)` vuelven en el hilo de la
+        ventana."""
+        if self.path is None:
+            return "sin_clip"
+        if not self.ai_done:
+            if self.ai_error:
+                fail(f"la IA no pudo analizar el clip ({self.ai_error})")
+                return "fallo"
+            self.pending_save = (dest, ok, fail)
+            self._update_status()
+            return "esperando"
+        args = (self.path, dest, list(self.records), list(self.zones), self.alert_text, self.offset, self.exact,
+                dict(self.event or {}))
+        self.saving = True
+        self._update_status()
+
+        def done(info: dict) -> None:
+            self.saving = False
+            self._update_status()
+            ok(info)
+
+        def failed(exc: Exception) -> None:
+            self.saving = False
+            self._update_status()
+            fail(str(exc))
+        self.app.bg.run(lambda: export_video(*args), done, failed)
+        return "guardando"
+
     # ---------- el ciclo ----------
     def _ensure_poll(self) -> None:
         if self._job is None:
@@ -479,9 +653,17 @@ class AlertPlayer:
                         self._cache.popitem(last=False)
                 self._update_status()
                 changed = True
+                if self.pending_save is not None:
+                    dest, ok, fail = self.pending_save
+                    self.pending_save = None
+                    self.save_video(dest, ok, fail)
             elif kind == "error":
                 self.ai_error = data
                 self._update_status()
+                if self.pending_save is not None:
+                    _dest, _ok, fail = self.pending_save
+                    self.pending_save = None
+                    fail(f"la IA no pudo analizar el clip ({data})")
         if changed:
             self._refine()
         return changed
@@ -502,14 +684,7 @@ class AlertPlayer:
             self._update_status()
 
     def _rec_at(self, t: float | None) -> dict | None:
-        if t is None or not self.times:
-            return None
-        i = bisect.bisect_left(self.times, t)
-        best = None
-        for j in (i - 1, i):
-            if 0 <= j < len(self.times) and (best is None or abs(self.times[j] - t) < abs(self.times[best] - t)):
-                best = j
-        return self.records[best] if best is not None and abs(self.times[best] - t) <= 0.35 else None
+        return rec_near(self.records, self.times, t)
 
     def _show(self) -> None:
         """Dibuja el cuadro (o la foto) con lo que vio la IA, al tamaño del lugar."""
@@ -517,16 +692,8 @@ class AlertPlayer:
             return
         img = self.base.copy()
         if self.base_t is not None:  # (la foto ya viene dibujada por la máquina)
-            rec = self._rec_at(self.base_t)
-            near = self.offset is not None and abs(self.base_t - self.offset) <= ALERT_SHOW
-            pid, box = None, None
-            if near and self.event is not None:
-                if rec is not None:
-                    pid, v = match_person(rec, self.event.get("bbox"), self.event.get("frame_size"))
-                    pid = pid if v >= 0.2 else None
-                fake = {"w": img.shape[1], "h": img.shape[0]}
-                box = _scaled_bbox(self.event.get("bbox"), self.event.get("frame_size"), fake) if self.exact else None
-            draw_overlay(img, rec, self.zones, self.alert_text if near else None, pid, box)
+            annotate(img, self.base_t, self.records, self.times, self.zones, self.alert_text, self.offset, self.exact,
+                     self.event)
         self.shown = img  # (lo que se ve, antes de ajustarlo al lugar: lo miran las pruebas)
         w, h = max(self.view.winfo_width(), 320), max(self.view.winfo_height(), 180)
         ih, iw = img.shape[:2]
@@ -553,4 +720,8 @@ class AlertPlayer:
             text = "Analizando el clip con la IA de esta PC… (lo ya analizado se ve con recuadros)"
         if self.offset is not None:
             text += f"  ·  La alerta, en el {fmt_t(self.offset)}" + ("" if self.exact else " (aproximado)") + "."
+        if self.pending_save is not None:
+            text += "  ·  El video con la IA se guarda cuando termine de analizar."
+        elif self.saving:
+            text += "  ·  Guardando el video con la IA…"
         self.status.configure(text=text)

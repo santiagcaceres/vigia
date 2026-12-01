@@ -392,6 +392,17 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     tanto el video se ve igual y lo no analizado va sin recuadros. Lo que se ve es la IA de esta PC, no exactamente lo
     que vio la máquina (otro seguimiento: los números de persona no coinciden con los de la descripción). Probado con
     clips sintéticos y con la IA de verdad sobre un clip de prueba en Xvfb. Pruebas: `tests/test_alertas_reproductor.py`.
+- **«⬇ Guardar video» de una alerta (1 dic, el dueño: «quiero poder descargar los clips de alertas como video, en mi PC,
+  con los recuadros y seguimiento de IA»; app 1.54.0).** En «Alertas», arriba a la derecha, junto a «Avisar al
+  cliente…»: «Con la IA (recuadros, números, esqueletos y zonas)» u «Original (como lo mandó la máquina)». Con la IA,
+  `alerta_video.export_video` escribe un MP4 (H.264 con Media Foundation en Windows, si no MPEG-4: `grabacion.open_writer`)
+  con todo el clip y lo mismo que el reproductor (`annotate`, compartido con `_show`; el mismo reloj `MediaClock` y los
+  mismos píxeles cuadrados que la IA, así cada recuadro cae en su cuadro), a lo sumo 1280 de ancho, y abajo cliente,
+  cámara, fecha y hora de cada momento (`when_text`: la de la alerta corrida; «~» si el segundo de la alerta es
+  estimado). Usa lo que ya analizó la IA de esta PC: si todavía analiza, queda pendiente (`pending_save`) y se guarda solo
+  al terminar (cambiar de alerta lo cancela). Se escribe como «.guardando.mp4» y se renombra al final. Nombre sugerido
+  `alerta_<cliente>_<cámara>_<fecha>_<hora>_<tipo>_con_IA.mp4` (`oficina.alert_video_name`) en Descargas. Pruebas:
+  `tests/test_alertas_reproductor.py` (las de Tk con el venv de python3.12 y `xvfb-run`).
 - **Qué mide y de qué avisa cada cámara, a la vista (11 nov, el dueño con la app 1.43.1: «en cliente no tengo la opción
   para saber qué se mide, qué alertas salen… y dónde está lo que avisa cuando ve a alguien fuera de hora, ¿cómo lo
   desactivo?»; app 1.46.0).** Solo la app. En «Clientes», la lista de cámaras tiene siempre **«Mide»** y **«Avisa de»**
