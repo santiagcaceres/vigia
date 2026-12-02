@@ -1451,6 +1451,9 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     ACTUALIZAR_DIARIO=si` por Session Manager (pasos en `deploy/aws/TIGO.md`, «Cómo quedó de verdad»). **Midió 17 cámaras
     de hurto** (2 procesos de 8; limita el procesador de 4 vCPU, no la T4) y a los minutos tenía 22 asignadas; la de
     Google quedó con 6 (de respaldo). La consola por defecto abre en Ohio: todo está en Norte de Virginia.
+    **Pedido del dueño (2 dic): cada vez que tenga que correr algo en la máquina, pasarle el link de Session Manager**
+    (`https://us-east-1.console.aws.amazon.com/systems-manager/session-manager/<id de la instancia>?region=us-east-1`;
+    el id es el del nombre de las máquinas en la app, «maquina-i-…»).
     **En qué se va el procesador:** `tools/medir_maquina.py` (se baja con curl y se corre en la máquina con
     `sudo python3`, 30 s, sin instalar nada ni frenar las cámaras): por proceso, cuánto gastan los hilos que
     decodifican el video («av:h264:df…») y cuánto los de Python (leer, achicar, clips, seguimiento), más el sistema
