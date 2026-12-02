@@ -427,6 +427,26 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   medirlo. Pasos: `deploy/aws/TIGO.md` («Prueba: cámaras de Hik-Connect…»). Prueba: `tests/test_ezopen_prueba.py`
   (`VIGIA_PW=<carpeta con playwright>` para la de punta a punta). Si anda y conviene, lo siguiente sería un `CameraWorker`
   que lea así (hoy es solo una prueba).
+  **Resultado en la máquina de AWS (2 dic, 11:15 de Uruguay, Minas 7 y 29, 5 min):** **anda**: el reproductor 9.0.26
+  abrió las dos (que nuestro camino no abría) y la IA vio a la gente (alto medio 50-65 %, confianza 0,71-0,86, postura
+  99-100 %, 18-23 ms por cuadro en la placa). Pero (1) **cuesta ~1 procesador entero por cámara** (0,90 solo
+  reproduciendo, 0,97 con 5 fotos/s; el navegador decodifica en WASM y dibuja con SwiftShader, sin placa): ~20 veces lo
+  de una cámara por RTSP (~0,05 con todo); en la 2xlarge serían ~7 cámaras. (2) Llegó en **352x288** (CIF, H.264 a 25
+  cuadros/s, calidad «sub»): sirve para gente cerca, la lejana se pierde. El contador de «cortes» no distingue un video
+  congelado de una escena quieta (no concluyente). Lo que podría bajarlo (sin probar): que Chromium dibuje con la placa,
+  o leer el EZOPEN sin navegador. **Conclusión del día: no conviene como camino general;** sí como último recurso para
+  una cámara que no se puede leer de otra forma.
+- **Hik-Connect caído por los certificados, no por el H.265 (2 dic, lo destapó la prueba EZOPEN).** En la prueba,
+  nuestro camino (FLV/HLS con OpenCV) dio «certificate verify failed» para las dos cámaras, y el reproductor dijo que
+  mandan **H.264**. El OpenCV que instalan las máquinas desde noviembre (`opencv-python-headless>=4.9` sin tope: 5.x, con
+  FFmpeg 8) **verifica el certificado de todo video por https** y su OpenSSL no encuentra los certificados de Ubuntu
+  (busca donde estaban en la PC donde se compiló): todo el vivo de Hik-Connect falla, y `hikconnect.diagnose` (que baja
+  la lista con httpx, que sí anda) lo atribuía a «la segunda señal no es H.264». Por eso las 4 cámaras de Hik-Connect
+  cayeron el 21 y el 24 nov. Reproducido acá con un HLS por https local: `tls_verify;0` en
+  `OPENCV_FFMPEG_CAPTURE_OPTIONS` **no** lo arregla, `ca_file` tampoco; `SSL_CERT_FILE` sí, aun fijado con el programa
+  andando. **Arreglo:** `agent/__init__.py` → `tls_certs()` al importar el agente: `SSL_CERT_FILE` = los del sistema
+  (`/etc/ssl/certs/ca-certificates.crt`…) o los de certifi (la app de Windows), si no estaba fijado. Las máquinas lo toman
+  al actualizarse; la app, con una versión nueva. Prueba: `tests/test_tls_videos.py`.
 - **Qué mide y de qué avisa cada cámara, a la vista (11 nov, el dueño con la app 1.43.1: «en cliente no tengo la opción
   para saber qué se mide, qué alertas salen… y dónde está lo que avisa cuando ve a alguien fuera de hora, ¿cómo lo
   desactivo?»; app 1.46.0).** Solo la app. En «Clientes», la lista de cámaras tiene siempre **«Mide»** y **«Avisa de»**
