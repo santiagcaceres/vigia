@@ -33,6 +33,7 @@ import numpy as np
 
 from core import objetos as ob
 
+from . import estilo
 from .marca import NOMBRE
 
 log = logging.getLogger("vigia.entrenar_objetos")
@@ -477,7 +478,7 @@ class EntrenarObjetos:
         self.canvas.bind("<ButtonPress-1>", self._press)
         self.canvas.bind("<B1-Motion>", self._motion)
         self.canvas.bind("<ButtonRelease-1>", self._release)
-        self.canvas.bind("<Button-3>", self._right_click)
+        self.canvas.bind(estilo.RIGHT_CLICK, self._right_click)
         self.canvas.bind("<Configure>", lambda _e: self._redraw())
         self.btn_ok = ttk.Button(ab, text="✔ Listo, siguiente (Enter)", style="Primario.TButton",
                                  command=self.save_and_next, takefocus=False)

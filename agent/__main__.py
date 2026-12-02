@@ -825,6 +825,18 @@ def base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def home_dir() -> Path:
+    """Dónde guarda la app su configuración (agente.env) y sus datos (agent_data). En Windows y con Python, junto al
+    programa, como siempre. En Mac (2 dic) la app es una carpeta «Analítica Crítica.app» que no se puede escribir (si se
+    abre desde Descargas, macOS la corre desde un lugar de solo lectura) y al actualizarse se reemplaza entera: lo
+    suyo va en ~/Library/Application Support/Analítica Crítica, que queda entre versiones."""
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        path = Path.home() / "Library" / "Application Support" / NOMBRE
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    return base_dir()
+
+
 def bundled_model() -> Path | None:
     """Modelo ONNX que viene dentro del .exe (PyInstaller lo descomprime en sys._MEIPASS)."""
     meipass = getattr(sys, "_MEIPASS", None)
@@ -990,7 +1002,7 @@ def main() -> None:
     data_dir: Path | None = None
     try:
         data_dir = Path(os.getenv("VIGIA_AGENT_DATA") or read_env_file(Path(os.getenv(
-            "VIGIA_AGENT_CONFIG", base_dir() / ARCHIVO_CONFIG))).get("VIGIA_AGENT_DATA") or base_dir() / "agent_data")
+            "VIGIA_AGENT_CONFIG", home_dir() / ARCHIVO_CONFIG))).get("VIGIA_AGENT_DATA") or home_dir() / "agent_data")
         _main()
     except (KeyboardInterrupt, SystemExit):
         raise
@@ -1001,14 +1013,14 @@ def main() -> None:
 
 
 def _main() -> None:
-    base = base_dir()
-    cfg_path = Path(os.getenv("VIGIA_AGENT_CONFIG", base / ARCHIVO_CONFIG))
+    base, home = base_dir(), home_dir()
+    cfg_path = Path(os.getenv("VIGIA_AGENT_CONFIG", home / ARCHIVO_CONFIG))
     env = {**read_env_file(cfg_path), **{k: v for k, v in os.environ.items() if k.startswith("VIGIA_")}}
     modelo_defecto = env.get("VIGIA_PERSON_MODEL") or str(bundled_model() or base / "models" / "personas.onnx")
     p = argparse.ArgumentParser(description=f"{NOMBRE}: análisis de cámaras Hikvision y Dahua")
     p.add_argument("--server", default=env.get("VIGIA_SERVER"), help="URL del servidor central")
     p.add_argument("--token", default=env.get("VIGIA_AGENT_TOKEN"), help="Token del agente (del panel)")
-    p.add_argument("--data", default=env.get("VIGIA_AGENT_DATA", str(base / "agent_data")))
+    p.add_argument("--data", default=env.get("VIGIA_AGENT_DATA", str(home / "agent_data")))
     p.add_argument("--model", default=modelo_defecto, help="Modelo ONNX de detección de personas")
     p.add_argument("--insecure", action="store_true", help="No verificar HTTPS (solo pruebas)")
     p.add_argument("--no-imports", action="store_true", help="No analizar videos importados en esta PC")
@@ -1180,6 +1192,10 @@ def restart_app(exe: Path | None = None) -> None:
 
     release_instance()  # la copia nueva tiene que poder trabar el archivo
 
+    bundle = actualizar.app_bundle() if exe is None else None
+    if bundle is not None:  # Mac: la app se abre como app (open), así macOS la muestra con su ícono y su menú
+        subprocess.Popen(["open", "-n", str(bundle), "--args", *sys.argv[1:]], close_fds=True)
+        return
     if getattr(sys, "frozen", False):
         cmd = [str(exe or actualizar.current_exe())] + sys.argv[1:]
     else:

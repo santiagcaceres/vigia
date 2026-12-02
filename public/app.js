@@ -44,8 +44,12 @@ function cameraMeasures(cam, own = clientPlans(cam.client_id)) {
 
 const NO_POSTS_TEXT = "Sin datos de los puestos: hace falta marcar (en la app) la zona «Personal (empleados)» en las cámaras (detrás del mostrador, la caja por dentro) y que la máquina que las analiza esté actualizada (se actualiza al reiniciarla). A los empleados se los reconoce por esa zona o porque llegan con el local cerrado.";
 
-// la app de escritorio: ahí se hace todo lo del equipo (el servidor redirige al .zip de la última versión)
-const APP_BUTTON = `<a class="btn primary" href="/api/app/download">Descargar la app para Windows</a>`;
+// la app de escritorio: ahí se hace todo lo del equipo (el servidor redirige al .zip de la última versión). Desde el 2
+// dic también para Mac: primero (en azul) la de la computadora que se está usando
+const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent || "");
+const APP_WIN = (primary) => `<a class="btn${primary ? " primary" : ""}" href="/api/app/download">Descargar la app para Windows</a>`;
+const APP_MAC = (primary) => `<a class="btn${primary ? " primary" : ""}" href="/api/app/download?plataforma=mac">Descargar la app para Mac</a>`;
+const APP_BUTTON = IS_MAC ? `${APP_MAC(true)} ${APP_WIN(false)}` : `${APP_WIN(true)} ${APP_MAC(false)}`;
 /** El aviso arriba de las métricas de los administradores: lo demás va en la app. */
 const appNote = () => `<div class="panel app-note"><span>Lo demás (clientes, cámaras, alertas, entrenamiento) se hace en la <b>app de escritorio</b>. Entrá con este mismo usuario.</span><span class="spacer"></span>${APP_BUTTON}</div>`;
 
@@ -151,7 +155,7 @@ function appOnlyView(v) {
       <h1>Usá la app de escritorio</h1>
       <p>Todo el trabajo del equipo (clientes, cámaras, zonas, revisar y etiquetar alertas, avisos a los clientes y el entrenamiento de la IA) se hace en la <b>app de escritorio de Analítica Crítica</b>. La web quedó para que los clientes vean su local.</p>
       <p>${APP_BUTTON}</p>
-      <p class="muted">Descomprimila y abrí el programa (la primera vez se renombra solo a «Analítica Crítica.exe»). Entrá con este mismo usuario. Después se actualiza sola con «Buscar actualización».</p>
+      <p class="muted">Windows: descomprimila y abrí el programa (la primera vez se renombra solo a «Analítica Crítica.exe»). Mac: descomprimila, arrastrá «Analítica Crítica» a Aplicaciones y la primera vez abrila con clic derecho → «Abrir» (si macOS no la deja, en Configuración del Sistema → Privacidad y seguridad → «Abrir igual»). Entrá con este mismo usuario. Después se actualiza sola con «Buscar actualización».</p>
     </div>`;
 }
 

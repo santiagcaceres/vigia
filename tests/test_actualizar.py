@@ -122,3 +122,125 @@ def test_ultima_version_y_link_de_descarga(app, monkeypatch):
         u = TestClient(app)
         u.post("/api/login", json={"username": "dueno-x", "password": "clave-larga-1"})
         assert cid and u.get("/api/app/update").status_code == 403
+
+
+def test_la_mac_pide_su_zip(app, monkeypatch):
+    """2 dic: la app de Mac pide `plataforma=mac` y recibe el .zip de Mac de la misma versión; si esa versión salió solo
+    para Windows, para la Mac no hay nada nuevo. Sin `plataforma` (las apps de Windows de siempre), el de Windows."""
+    assets = [{"id": 77, "name": "AnaliticaCritica-windows.zip", "size": 90_000_000},
+              {"id": 78, "name": "AnaliticaCritica-mac.zip", "size": 120_000_000}]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/releases/latest"):
+            return httpx.Response(200, json={"tag_name": "agente-v1.55.0", "assets": assets})
+        if req.url.path.endswith("/releases/assets/77"):
+            return httpx.Response(302, headers={"location": "https://objects.example/windows.zip"})
+        if req.url.path.endswith("/releases/assets/78"):
+            return httpx.Response(302, headers={"location": "https://objects.example/mac.zip"})
+        return httpx.Response(404)
+
+    real = httpx.Client
+    monkeypatch.setattr("server.main.httpx.Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    with TestClient(app) as c:
+        c.post("/api/login", json={"username": ADMIN[0], "password": ADMIN[1]})
+        info = c.get("/api/app/update", params={"plataforma": "mac"}).json()
+        assert info["version"] == "1.55.0" and info["size"] == 120_000_000
+        assert c.get("/api/app/update", params={"plataforma": "mac", "download": 1}).json()["url"].endswith("mac.zip")
+        assert c.get("/api/app/update", params={"download": 1}).json()["url"].endswith("windows.zip")
+        r = c.get("/api/app/download", params={"plataforma": "mac"}, follow_redirects=False)
+        assert r.status_code == 302 and r.headers["location"].endswith("mac.zip")
+        assert c.get("/api/app/update", params={"plataforma": "linux"}).status_code == 422
+    # una versión que salió solo para Windows: para la Mac no hay nada nuevo (y no se puede bajar)
+    assets.pop()
+    app2 = create_app(app.state.settings)
+    monkeypatch.setattr("server.main.httpx.Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    with TestClient(app2) as c:
+        c.post("/api/login", json={"username": ADMIN[0], "password": ADMIN[1]})
+        assert c.get("/api/app/update", params={"plataforma": "mac"}).json()["version"] is None
+        assert c.get("/api/app/update").json()["version"] == "1.55.0"
+        assert c.get("/api/app/update", params={"plataforma": "mac", "download": 1}).status_code == 404
+
+
+def _mac_app(folder, name="Analítica Crítica.app", tag=b"vieja"):
+    exe = folder / name / "Contents" / "MacOS" / "AnaliticaCritica"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(tag)
+    (folder / name / "Contents" / "Info.plist").write_text("<plist/>")
+    return folder / name, exe
+
+
+def test_actualizar_la_app_de_mac(tmp_path, monkeypatch):
+    """Mac: la app es una carpeta «….app». Se baja el .zip, se saca con ditto, la que corre pasa a «….viejo.app» y la
+    nueva toma su lugar (y la vieja se borra al abrir la nueva). Desde un lugar de solo lectura (abierta desde Descargas,
+    «App Translocation»), avisa que la muevan a Aplicaciones."""
+    apps = tmp_path / "Applications"
+    apps.mkdir()
+    bundle, exe = _mac_app(apps)
+    monkeypatch.setattr(actualizar.sys, "platform", "darwin")
+    monkeypatch.setattr(actualizar.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(actualizar.sys, "executable", str(exe))
+    assert actualizar.app_bundle() == bundle and actualizar.can_self_update()
+    assert actualizar.update_query() == {"plataforma": "mac"} and "Mac" in actualizar.manual_hint()
+    # el .zip de la versión nueva (como lo arma el workflow: la app adentro, con su nombre)
+    src = tmp_path / "armado"
+    src.mkdir()
+    _mac_app(src, tag=b"nueva")
+    zp = tmp_path / "AnaliticaCritica-mac.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        for f in src.rglob("*"):
+            z.write(f, f.relative_to(src))
+
+    def fake_download(url, dest, progress=None, verify=True):
+        dest.write_bytes(zp.read_bytes())
+        return dest
+
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd[0])
+        if cmd[0] == "ditto":  # (en Linux no hay ditto: se descomprime igual)
+            with zipfile.ZipFile(cmd[3]) as z:
+                z.extractall(cmd[4])
+        return actualizar.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(actualizar, "download", fake_download)
+    monkeypatch.setattr(actualizar.subprocess, "run", fake_run)
+    assert actualizar.install("https://x/mac.zip") == bundle
+    assert exe.read_bytes() == b"nueva" and calls == ["ditto", "xattr"]
+    old = apps / "Analítica Crítica.viejo.app"
+    assert (old / "Contents" / "MacOS" / "AnaliticaCritica").read_bytes() == b"vieja"
+    assert not (apps / ".analitica-actualizacion").exists()
+    # al abrir la nueva, se borra la vieja
+    monkeypatch.setattr(actualizar.time, "sleep", lambda s: None)
+    actualizar.cleanup_old()
+    assert not old.exists() and bundle.exists()
+    # un .zip sin la app no toca nada
+    bad = tmp_path / "malo.zip"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("LEEME.txt", "x")
+    monkeypatch.setattr(actualizar, "download", lambda url, dest, *a, **k: dest.write_bytes(bad.read_bytes()) and dest)
+    with pytest.raises(ValueError):
+        actualizar.install("https://x/mac.zip")
+    assert exe.read_bytes() == b"nueva" and not old.exists()
+    # abierta desde Descargas sin moverla: macOS la corre desde un lugar de solo lectura
+    trans = tmp_path / "private" / "var" / "AppTranslocation" / "X" / "d"
+    trans.mkdir(parents=True)
+    _, exe2 = _mac_app(trans)
+    monkeypatch.setattr(actualizar.sys, "executable", str(exe2))
+    with pytest.raises(RuntimeError, match="Aplicaciones"):
+        actualizar.install("https://x/mac.zip")
+
+
+def test_en_mac_la_configuracion_va_en_application_support(tmp_path, monkeypatch):
+    """La .app no se puede escribir y se reemplaza entera al actualizarse: agente.env y agent_data van en
+    ~/Library/Application Support/Analítica Crítica. En Windows y con Python, junto al programa, como siempre."""
+    import agent.__main__ as m
+
+    monkeypatch.setattr(m.sys, "platform", "darwin")
+    monkeypatch.setattr(m.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(m.Path, "home", classmethod(lambda cls: tmp_path))
+    home = m.home_dir()
+    assert home == tmp_path / "Library" / "Application Support" / "Analítica Crítica" and home.is_dir()
+    monkeypatch.setattr(m.sys, "platform", "win32")
+    monkeypatch.setattr(m.sys, "executable", str(tmp_path / "x" / "VigiaAgente.exe"))
+    assert m.home_dir() == tmp_path / "x"

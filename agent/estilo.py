@@ -26,10 +26,17 @@ AVISO = "#b45309"
 ERROR = "#c0392b"
 
 
+# el clic derecho: en Mac (Tk «aqua») llega como el botón 2; en Windows y Linux, como el 3
+RIGHT_CLICK = "<Button-2>" if sys.platform == "darwin" else "<Button-3>"
+
+
 def familia(root) -> str:
-    """Segoe UI en Windows; en Linux, la primera que esté."""
+    """Segoe UI en Windows, Helvetica Neue en Mac (la de la interfaz no se puede pedir por nombre); en Linux, la primera
+    que esté."""
     if sys.platform == "win32":
         return "Segoe UI"
+    if sys.platform == "darwin":
+        return "Helvetica Neue"
     try:
         from tkinter import font
 

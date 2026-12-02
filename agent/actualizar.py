@@ -8,6 +8,12 @@
    `<nombre>.viejo.exe`, el nuevo toma su nombre y se abre. El viejo se borra en el próximo inicio.
 `agente.env` (sesión, token de la PC) no se toca: el programa nuevo arranca ya con la sesión.
 
+En Mac (2 dic) la app es una carpeta «Analítica Crítica.app» (en Aplicaciones): se baja el .zip de Mac
+(`/api/app/update?plataforma=mac`), se saca la app con `ditto` (respeta los permisos y las firmas, que `zipfile` pierde),
+la actual pasa a «Analítica Crítica.viejo.app», la nueva toma su lugar y se abre con `open`. Si macOS la está corriendo
+desde un lugar de solo lectura (se abrió desde Descargas sin moverla: «App Translocation»), se avisa que la muevan a
+Aplicaciones. Su configuración vive en ~/Library/Application Support (`__main__.home_dir`): no se toca.
+
 Nombre del programa: hasta la 1.21 se llamó `VigiaAgente.exe`. Desde la 1.22 (marca Analítica Crítica) se llama
 «Analítica Crítica.exe»: al arrancar, si se llama como antes, se copia con el nombre nuevo, abre la copia y se cierra
 (`adopt_name`); la copia borra el viejo. No se renombra en el lugar: el .exe de PyInstaller (un solo archivo) lee sus
@@ -21,6 +27,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import zipfile
@@ -51,12 +58,48 @@ def is_newer(remote: str | None, local: str = VERSION) -> bool:
 
 
 def can_self_update() -> bool:
-    """Solo el .exe se reemplaza solo; corriendo con Python se actualiza con git pull."""
-    return bool(getattr(sys, "frozen", False)) and sys.platform == "win32"
+    """Solo la app armada se reemplaza sola (el .exe de Windows o la .app de Mac); con Python, git pull."""
+    if not getattr(sys, "frozen", False):
+        return False
+    return sys.platform == "win32" or app_bundle() is not None
 
 
 def current_exe() -> Path:
     return Path(sys.executable).resolve()
+
+
+def platform_name() -> str:
+    """«mac» o «windows»: qué .zip pedirle al servidor."""
+    return "mac" if sys.platform == "darwin" else "windows"
+
+
+def update_query() -> dict:
+    """Los parámetros para `/api/app/update`: en Mac se pide el .zip de Mac (sin nada, el servidor da el de Windows,
+    como siempre: así las apps de Windows de antes siguen andando)."""
+    return {"plataforma": "mac"} if sys.platform == "darwin" else {}
+
+
+def manual_hint() -> str:
+    """Qué hacer si la actualización con el botón no anda."""
+    if sys.platform == "darwin":
+        return ("bajá la app para Mac desde la web (botón «Descargar la app para Mac») y reemplazá «Analítica Crítica» en "
+                "Aplicaciones.")
+    return "bajá el .zip de la app desde la web (botón «Descargar la app») y reemplazá el .exe a mano."
+
+
+def app_bundle() -> Path | None:
+    """En Mac, la carpeta «….app» de la app que corre (Contents/MacOS/<programa>); None en Windows o con Python."""
+    if not getattr(sys, "frozen", False) or sys.platform != "darwin":
+        return None
+    exe = current_exe()
+    if exe.parent.name == "MacOS" and exe.parent.parent.name == "Contents" and exe.parents[2].suffix == ".app":
+        return exe.parents[2]
+    return None
+
+
+def old_bundle(bundle: Path) -> Path:
+    """Dónde queda la app anterior de Mac durante una actualización: «X.app» → «X.viejo.app»."""
+    return bundle.with_name(bundle.stem + ".viejo.app")
 
 
 def old_exe(exe: Path) -> Path:
@@ -92,8 +135,16 @@ def adopt_name() -> Path | None:
 
 
 def cleanup_old() -> None:
-    """Borra el .exe viejo que dejó una actualización anterior (si ya no está corriendo)."""
+    """Borra el .exe viejo que dejó una actualización anterior (si ya no está corriendo), o la .app vieja en Mac."""
     if not getattr(sys, "frozen", False):
+        return
+    if sys.platform == "darwin":
+        bundle = app_bundle()
+        old = old_bundle(bundle) if bundle is not None else None
+        if old is not None and old.exists():
+            time.sleep(5)  # (que termine de cerrarse la versión anterior)
+            shutil.rmtree(old, ignore_errors=True)
+            log.info("Actualización terminada: versión %s", VERSION)
         return
     exe = current_exe()
     olds = {old_exe(exe), exe.with_name("VigiaAgente.viejo.exe")}
@@ -162,8 +213,59 @@ def swap_exe(new_exe: Path, exe: Path) -> None:
         raise
 
 
+def find_app(folder: Path) -> Path | None:
+    """La app de Mac («….app» con Contents/MacOS) que vino en el .zip, la de menos carpetas de profundidad."""
+    apps = [p for p in folder.rglob("*.app") if (p / "Contents" / "MacOS").is_dir() and "Contents" not in
+            p.relative_to(folder).parts[:-1]]
+    return min(apps, key=lambda p: len(p.parts)) if apps else None
+
+
+def install_mac(url: str, progress: Callable[[int, int], None] | None = None, verify: bool | str = True) -> Path:
+    """Mac: baja el .zip, saca la app con `ditto` y la pone en el lugar de la que corre (que pasa a «….viejo.app» y se
+    borra en el próximo inicio). Todo en la misma carpeta, así el cambio es un solo paso."""
+    bundle = app_bundle()
+    if bundle is None:
+        raise RuntimeError("No se encontró la app para reemplazarla")
+    if "/AppTranslocation/" in str(bundle):
+        raise RuntimeError("macOS está abriendo la app desde un lugar de solo lectura (se abrió desde Descargas). Cerrala, "
+                           "arrastrá «Analítica Crítica» a la carpeta Aplicaciones, abrila desde ahí y volvé a actualizar.")
+    parent = bundle.parent
+    if not os.access(parent, os.W_OK):
+        raise RuntimeError(f"No se puede escribir en la carpeta {parent}: mové la app a Aplicaciones o actualizala a mano")
+    work = parent / ".analitica-actualizacion"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    try:
+        zip_path = download(url, work / "app.zip", progress, verify)
+        out = work / "nueva"
+        out.mkdir()
+        r = subprocess.run(["ditto", "-x", "-k", str(zip_path), str(out)], capture_output=True, text=True, timeout=900,
+                           check=False)
+        if r.returncode:
+            raise ValueError(f"No se pudo descomprimir la versión nueva: {r.stderr.strip()[:200]}")
+        new_app = find_app(out)
+        if new_app is None or not any((new_app / "Contents" / "MacOS").iterdir()):
+            raise ValueError("El .zip descargado no trae la app")
+        # bajada con el programa (no con el navegador) no queda «en cuarentena», pero por las dudas
+        subprocess.run(["xattr", "-dr", "com.apple.quarantine", str(new_app)], capture_output=True, timeout=120, check=False)
+        old = old_bundle(bundle)
+        shutil.rmtree(old, ignore_errors=True)
+        os.rename(bundle, old)
+        try:
+            os.rename(new_app, bundle)
+        except OSError:
+            os.rename(old, bundle)  # volver atrás: que la app siga existiendo
+            raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    log.info("Versión nueva instalada en %s", bundle)
+    return bundle
+
+
 def install(url: str, progress: Callable[[int, int], None] | None = None, verify: bool | str = True) -> Path:
-    """Baja e instala la versión nueva junto al .exe actual. Después hay que reabrir el programa."""
+    """Baja e instala la versión nueva junto al .exe actual (o la .app en Mac). Después hay que reabrir el programa."""
+    if sys.platform == "darwin":
+        return install_mac(url, progress, verify)
     exe = current_exe()
     folder = exe.parent
     zip_path = folder / "actualizacion.zip"

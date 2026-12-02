@@ -180,7 +180,7 @@ class Ventana:
         self.root.geometry("1280x760")
         self.root.minsize(900, 560)
         try:  # que ocupe toda la pantalla (en 1366x768 no sobra nada)
-            if sys.platform == "win32":
+            if sys.platform in ("win32", "darwin"):
                 self.root.state("zoomed")
             else:
                 self.root.attributes("-zoomed", True)

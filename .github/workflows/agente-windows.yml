@@ -1,8 +1,9 @@
-# Compila el agente como un .exe de Windows (no hace falta Python en la PC central).
-# Se dispara a mano desde GitHub (Actions → "Agente para Windows" → Run workflow) o al subir
-# una etiqueta agente-vX.Y.Z. El .exe queda en "Artifacts" de la corrida y, con etiqueta,
-# también en Releases.
-name: Agente para Windows
+# Compila la app de escritorio para Windows (un .exe) y para Mac (una .app, en una Mac de GitHub con Apple Silicon;
+# desde el 2 dic). No hace falta Python en la computadora. Se dispara a mano desde GitHub (Actions → «App de
+# escritorio» → Run workflow) o al subir una etiqueta agente-vX.Y.Z. Los .zip quedan en «Artifacts» de la corrida y, con
+# versión, también en Releases (los dos en la misma versión; si la de Mac falla, sale la de Windows sola y la app de
+# Mac no ofrece esa actualización).
+name: App de escritorio (Windows y Mac)
 
 on:
   workflow_dispatch:
@@ -65,9 +66,60 @@ jobs:
           path: dist\AnaliticaCritica-windows.zip
           retention-days: 30
 
+  build-mac:
+    runs-on: macos-15  # Apple Silicon (M1 en adelante)
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          # pillow: PyInstaller pasa el ícono PNG al formato de Mac (.icns)
+          pip install -r requirements-agent.txt pyinstaller==6.22.3 pillow
+          python -c "import onnxruntime as o, cv2, tkinter; print(o.get_available_providers(), cv2.__version__, tkinter.TkVersion)"
+      - name: Grabar la versión en el programa
+        env:
+          V: ${{ startsWith(github.ref, 'refs/tags/agente-v') && github.ref_name || inputs.version }}
+        run: |
+          v="${V#agente-v}"
+          [ -n "$v" ] || v="dev-${{ github.run_number }}"
+          printf 'VERSION = "%s"\n' "$v" > agent/version.py
+          cat agent/version.py
+      - name: Compilar
+        run: pyinstaller agente_pc.spec
+      - name: Probar que arranca
+        run: |
+          APP="dist/Analítica Crítica.app"
+          ls "$APP/Contents/MacOS"
+          "$APP/Contents/MacOS/AnaliticaCritica" --help > /dev/null
+          "$APP/Contents/MacOS/AnaliticaCritica" --autoprueba
+          codesign --verify --deep --verbose=1 "$APP" || true
+          du -sh "$APP"
+      - name: Armar el .zip
+        # ditto (no zip): respeta los enlaces, los permisos y la firma de la .app
+        run: |
+          cd dist
+          cp ../agent/LEEME-mac.txt "LEEME.txt"
+          mkdir paquete && mv "Analítica Crítica.app" LEEME.txt paquete/
+          ditto -c -k --sequesterRsrc paquete AnaliticaCritica-mac.zip
+          ls -la AnaliticaCritica-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnaliticaCritica-mac
+          path: dist/AnaliticaCritica-mac.zip
+          retention-days: 30
+
   release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/agente-v') || inputs.version != ''
+    needs: [build, build-mac]
+    # sale aunque la de Mac falle (con la de Windows sola); nunca sin la de Windows
+    if: always() && needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/agente-v') || inputs.version != '')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -75,12 +127,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: AnaliticaCritica-windows
+      - uses: actions/download-artifact@v4
+        if: needs.build-mac.result == 'success'
+        with:
+          name: AnaliticaCritica-mac
       - name: Publicar en Releases
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ startsWith(github.ref, 'refs/tags/agente-v') && github.ref_name || format('agente-v{0}', inputs.version) }}
-          NOTES: "App de escritorio de Analítica Crítica para Windows. Primera vez: descomprimir y abrir VigiaAgente.exe (queda como «Analítica Crítica.exe»). Para actualizar: botón «Buscar actualización» dentro de la app; agente.env se conserva."
+          NOTES: "App de escritorio de Analítica Crítica. Windows: descomprimir y abrir VigiaAgente.exe (queda como «Analítica Crítica.exe»). Mac (Apple Silicon): descomprimir, arrastrar «Analítica Crítica» a Aplicaciones y la primera vez abrirla con clic derecho → Abrir (o Configuración del Sistema → Privacidad y seguridad → «Abrir igual»). Para actualizar: botón «Buscar actualización» dentro de la app; la sesión se conserva."
         run: |
-          ls -la AnaliticaCritica-windows.zip
-          gh release create "$TAG" AnaliticaCritica-windows.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          files="AnaliticaCritica-windows.zip"
+          [ -f AnaliticaCritica-mac.zip ] && files="$files AnaliticaCritica-mac.zip"
+          ls -la $files
+          gh release create "$TAG" $files --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Agente $TAG" --notes "$NOTES" --latest

@@ -60,7 +60,7 @@ from core.metrics import WAIT_MIN_SECONDS, post_stats, table_stats, wait_stats
 from core.rules import NO_WAIT_TYPES, snap_edge
 from core.schedule import DAY_NAMES, DAYS, open_hours_per_week
 
-from . import actualizar
+from . import actualizar, estilo
 from .cameras import fix_rtsp_link, parse_rtsp
 from .marca import NOMBRE
 from .version import VERSION
@@ -1463,7 +1463,7 @@ class Oficina:
                 self._upd_show(f"★ Actualizar a {info['version']}")
                 log.info("Hay una versión nueva de la app: %s (esta es %s). Botón «Actualizar» arriba a la derecha.",
                          info["version"], VERSION)
-        self.bg.run(lambda: self.api.get("/api/app/update"), done, lambda e: log.debug("Sin datos de versión: %s", e))
+        self.bg.run(lambda: self.api.get("/api/app/update", **actualizar.update_query()), done, lambda e: log.debug("Sin datos de versión: %s", e))
 
     def update_dialog(self) -> None:
         """«Buscar actualización»: el botón dice «Buscando…» y siempre termina en un mensaje (también si el servidor
@@ -1487,8 +1487,8 @@ class Oficina:
             if self._checking_update:
                 finish()
                 log.warning("Buscar actualización: el servidor no contestó en 30 s")
-                self.mb.showwarning(NOMBRE, "El servidor no contestó en 30 segundos. Probá de nuevo en un rato, o bajá "
-                                             "el .zip de la app desde la web (botón «Descargar la app») y reemplazá el .exe a mano.")
+                self.mb.showwarning(NOMBRE, "El servidor no contestó en 30 segundos. Probá de nuevo en un rato, o "
+                                             + actualizar.manual_hint())
         self.v.root.after(30000, timeout)
 
         def done(info):
@@ -1509,7 +1509,7 @@ class Oficina:
                                 "Se descarga, se reemplaza el programa y se vuelve a abrir solo, con la misma sesión."
                                 + extra + "\n\n¿Actualizar ahora?"):
                 self._install_update(new)
-        self.bg.run(lambda: self.api.get("/api/app/update"), done, fail)
+        self.bg.run(lambda: self.api.get("/api/app/update", **actualizar.update_query()), done, fail)
 
     def _install_update(self, new: str) -> None:
         ttk = self.ttk
@@ -1527,7 +1527,7 @@ class Oficina:
                 msg.configure(text=f"Descargando la versión {new}… {got / 1e6:.0f} de {total / 1e6:.0f} MB")
 
         def work():
-            url = self.api.get("/api/app/update", download=1)["url"]
+            url = self.api.get("/api/app/update", download=1, **actualizar.update_query())["url"]
             return actualizar.install(url, progress=lambda g, tot: self.bg.q.put((progress, (g, tot))))
 
         def done(_):
@@ -1537,8 +1537,8 @@ class Oficina:
 
         def fail(exc):
             top.destroy()
-            self.mb.showerror(NOMBRE, f"No se pudo actualizar: {exc}\n\nEl programa sigue igual. También podés bajar "
-                                       "el .zip de la app desde la web (botón «Descargar la app») y reemplazar el .exe a mano.")
+            self.mb.showerror(NOMBRE, f"No se pudo actualizar: {exc}\n\nEl programa sigue igual. También podés: "
+                                       + actualizar.manual_hint())
         self.bg.run(work, done, fail)
 
     def _auto_refresh(self) -> None:
@@ -1802,7 +1802,7 @@ class Oficina:
         self.cam_tree.pack(fill="x")
         self.cam_tree.bind("<<TreeviewSelect>>", lambda e: self._show_camera())
         self.cam_tree.bind("<Double-1>", lambda e: self.camera_dialog(self._sel_camera()))
-        self.cam_tree.bind("<Button-3>", self._camera_menu)
+        self.cam_tree.bind(estilo.RIGHT_CLICK, self._camera_menu)
         self.cam_tree.bind("<Control-a>", lambda e: self.cam_tree.selection_set(self.cam_tree.get_children()))
         # UNA barra para la cámara elegida, con los dos pasos que importan a la vista: marcar las zonas y empezar a
         # analizar (el botón cambia a «■ Dejar de analizar» si ya se analiza), y qué avisa y qué mide (sin ninguna
@@ -4656,7 +4656,7 @@ class ZonesEditor:
         self.canvas.bind("<Motion>", self.hover)
         self._press_at: tuple[int, int] | None = None  # dónde se apretó el primer punto de una línea (para arrastrarla)
         self.canvas.bind("<Double-Button-1>", lambda e: self.close_zone())
-        self.canvas.bind("<Button-3>", self.right_click)
+        self.canvas.bind(estilo.RIGHT_CLICK, self.right_click)
         self._show_help()
         self.refresh_list()
         if image is not None:

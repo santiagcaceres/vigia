@@ -1,0 +1,22 @@
+ANALÍTICA CRÍTICA - APP DE ESCRITORIO PARA MAC
+===============================================
+
+Sirve para Mac con procesador Apple (M1, M2, M3, M4…), con macOS 11 o más nuevo.
+
+1. Arrastrá «Analítica Crítica» a la carpeta Aplicaciones (no la abras desde Descargas: así no se puede
+   actualizar sola).
+2. La primera vez, macOS no la deja abrir con doble clic porque no está firmada por Apple:
+   - hacé clic derecho (o Control + clic) sobre «Analítica Crítica» en Aplicaciones → «Abrir» → «Abrir»;
+   - si no aparece esa opción (macOS 15 o más nuevo): intentá abrirla una vez, andá a Configuración del Sistema
+     → Privacidad y seguridad, bajá hasta el aviso de «Analítica Crítica» y tocá «Abrir igual».
+   De ahí en adelante se abre con doble clic, como cualquier app.
+3. Entrá con tu usuario y clave (administrador u operador). La sesión queda guardada en tu usuario de la Mac
+   (~/Library/Application Support/Analítica Crítica). «Cerrar sesión» para entrar con otro usuario.
+
+Para actualizar: botón «Buscar actualización» arriba a la derecha (no hace falta bajar nada a mano).
+
+Clic derecho = clic con dos dedos en el trackpad (o el botón derecho del mouse).
+
+Si macOS dice que la app «está dañada»: abrí la Terminal y pegá
+   xattr -dr com.apple.quarantine "/Applications/Analítica Crítica.app"
+y volvé a abrirla.

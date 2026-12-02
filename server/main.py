@@ -1567,19 +1567,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "database": s.get_bind().dialect.name}
 
     @app.get("/api/app/download")
-    def app_download(user: User = Depends(staff)) -> RedirectResponse:
-        """Descarga del .zip de la app para el personal logueado en la web (sirve aunque el
-        repositorio sea privado: no hace falta cuenta de GitHub)."""
-        return RedirectResponse(app_update(download=True, _=user)["url"], status_code=302,
+    def app_download(plataforma: Literal["windows", "mac"] = "windows", user: User = Depends(staff)) -> RedirectResponse:
+        """Descarga del .zip de la app (Windows, o Mac con `plataforma=mac`) para el personal logueado en la web (sirve
+        aunque el repositorio sea privado: no hace falta cuenta de GitHub)."""
+        return RedirectResponse(app_update(download=True, plataforma=plataforma, _=user)["url"], status_code=302,
                                 headers={"Cache-Control": "no-store"})
 
     release_cache: dict[str, tuple[float, dict]] = {}
 
     @app.get("/api/app/update")
-    def app_update(download: bool = False, _: User = Depends(staff)) -> dict:
+    def app_update(download: bool = False, plataforma: Literal["windows", "mac"] = "windows",
+                   _: User = Depends(staff)) -> dict:
         """Última versión de la app de escritorio publicada en GitHub Releases. Con `download=1`
         devuelve además un link de descarga directo que vence en unos minutos. Si el repositorio
-        es privado hace falta GITHUB_TOKEN en el servidor (el programa nunca ve ese token)."""
+        es privado hace falta GITHUB_TOKEN en el servidor (el programa nunca ve ese token).
+        `plataforma=mac` (la app de Mac, desde el 2 dic): el .zip de Mac; si esa versión no lo trae (salió solo la de
+        Windows), `version` va vacía (para la Mac no hay nada nuevo). Sin `plataforma`, Windows, como siempre."""
         gh = "https://api.github.com/repos/" + st.github_repo
         headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
         if st.github_token:
@@ -1601,14 +1604,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     r.raise_for_status()
                     rel = r.json()
                     release_cache["rel"] = (time.time(), rel)
-                asset = next((x for x in rel.get("assets") or [] if x.get("name", "").endswith("windows.zip")), None)
+                suffix = "mac.zip" if plataforma == "mac" else "windows.zip"
+                asset = next((x for x in rel.get("assets") or [] if x.get("name", "").endswith(suffix)), None)
                 tag = rel.get("tag_name") or ""
-                out = {"version": tag.removeprefix("agente-v").removeprefix("v"), "tag": tag,
+                version = tag.removeprefix("agente-v").removeprefix("v")
+                out = {"version": version if asset or plataforma != "mac" else None, "tag": tag,
                        "published_at": rel.get("published_at"), "notes": rel.get("body") or "",
-                       "size": (asset or {}).get("size"), "url": None}
+                       "size": (asset or {}).get("size"), "url": None, "plataforma": plataforma}
                 if download:
                     if not asset:
-                        raise HTTPException(404, "La última versión no tiene el .zip para Windows")
+                        raise HTTPException(404, "La última versión no tiene el .zip para "
+                                                 + ("Mac" if plataforma == "mac" else "Windows"))
                     d = h.get(f"{gh}/releases/assets/{asset['id']}", headers={"Accept": "application/octet-stream"},
                               follow_redirects=False)
                     if d.status_code in (301, 302, 303, 307, 308):

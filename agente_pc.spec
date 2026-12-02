@@ -1,9 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller: genera dist/VigiaAgente.exe (la app de Analítica Crítica) con los modelos ONNX, el logo y el ícono.
 #   pip install pyinstaller && pyinstaller agente_pc.spec
+# En una Mac (2 dic) genera dist/«Analítica Crítica.app» (una carpeta, como toda app de Mac; sin pantalla de carga:
+# PyInstaller no la tiene en Mac y ahí no hace falta, porque la app no se descomprime al abrirla).
 # Se sigue llamando VigiaAgente.exe adentro del .zip para que las versiones viejas (hasta la 1.21) puedan
 # actualizarse; al arrancar, el programa deja una copia «Analítica Crítica.exe» y la abre (agent/actualizar.py).
 import re
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
@@ -17,6 +20,12 @@ for pkg in ("onnxruntime", "cv2", "tzdata"):
     datas += d
     binaries += b
     hiddenimports += h
+
+
+def app_version() -> str:
+    text = Path("agent/version.py").read_text(encoding="utf-8-sig")
+    m = re.search(r'VERSION\s*=\s*"([^"]*)"', text)
+    return m.group(1) if m else "dev"
 
 
 def version_file() -> str:
@@ -139,12 +148,37 @@ proc canvas_text_update {canvas tag _var - -} {
     )
 
 
-splash = splash_screen()
-exe = EXE(
-    pyz, a.scripts, splash, splash.binaries, a.binaries, a.datas, [],
-    name="VigiaAgente",
-    console=False,  # sin ventana negra: la interfaz es la ventana de la app (registro en agent_data/vigia.log)
-    icon="agent/recursos/icono.ico",
-    version=version_file(),
-    upx=False,
-)
+if sys.platform == "darwin":
+    # Mac: «Analítica Crítica.app». El programa adentro se llama AnaliticaCritica (sin tildes: lo usa la terminal); lo
+    # que se ve (Finder, Dock, menú) es el nombre de la app. Su configuración va en ~/Library/Application Support
+    # (agent/__main__.py, home_dir): la .app no se escribe y al actualizarse se reemplaza entera.
+    version = app_version()
+    short = version if re.fullmatch(r"\d+(\.\d+){0,2}", version) else "0.0.0"
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="AnaliticaCritica", console=False, upx=False,
+              argv_emulation=False, icon="agent/recursos/icono-256.png")
+    coll = COLLECT(exe, a.binaries, a.datas, upx=False, name="AnaliticaCritica")
+    app = BUNDLE(
+        coll, name="Anal\u00edtica Cr\u00edtica.app", icon="agent/recursos/icono-256.png",  # (PNG → .icns con Pillow)
+        bundle_identifier="uy.analiticacritica.app", version=short,
+        info_plist={
+            "CFBundleName": "Anal\u00edtica Cr\u00edtica",
+            "CFBundleDisplayName": "Anal\u00edtica Cr\u00edtica",
+            "CFBundleShortVersionString": short,
+            "CFBundleVersion": short,
+            "NSHighResolutionCapable": True,
+            # la ventana es de Tk con los colores de la marca: en modo oscuro quedarían letras claras sobre fondo claro
+            "NSRequiresAquaSystemAppearance": True,
+            "LSMinimumSystemVersion": "11.0",
+            "LSApplicationCategoryType": "public.app-category.business",
+        },
+    )
+else:
+    splash = splash_screen()
+    exe = EXE(
+        pyz, a.scripts, splash, splash.binaries, a.binaries, a.datas, [],
+        name="VigiaAgente",
+        console=False,  # sin ventana negra: la interfaz es la ventana de la app (registro en agent_data/vigia.log)
+        icon="agent/recursos/icono.ico",
+        version=version_file(),
+        upx=False,
+    )
