@@ -1998,6 +1998,16 @@ datos pero ya no se ofrecen).
   cuadros/s; con RTSP no pasa (llega parejo). **Arreglado en la 1.40.0:** `agent.worker.bursty(marca, link)` usa el reloj
   del video para Hik-Connect y para cualquier link http(s) con `.m3u8` (MJPEG y RTSP siguen con el de la PC), en la
   máquina, «Ver con la IA» y la ventana de la cámara (`test_un_link_hls_se_lee_con_el_reloj_del_video`).
+- **vendedor** (2 dic, pedido del dueño para Jorge Aurrecochea: «solamente ver en vivo y sacar reportes de clientes»):
+  **solo la web**, de todos los clientes: «Métricas» (selector de cliente, Hoy/7/30 días, «⬇ Descargar PDF») y «Cámaras en
+  vivo» (miniaturas por cliente → la imagen en vivo con la IA que sube la máquina, 1 por segundo; solo las cámaras que se
+  analizan). No cambia nada, no ve alertas (ni fotos, clips ni avisos: `sees_alerts`; sí los números de `/api/stats`), ni
+  los datos de conexión de las cámaras (`camera_dict` da conexión y ajustes solo a admin y operador; al vendedor tampoco
+  el motivo de un error), ni los de contacto de los clientes (`list_clients`), y no entra a la app (`/api/agent/*` y
+  `/api/app/download` son del equipo; la app lo rechaza al entrar). Se crea en la app (Administración → Nuevo usuario →
+  Rol «Vendedor», app 1.55.1). Una app vieja no conoce el rol: al editar a un vendedor le pondría «Operador»; el servidor
+  lo conserva salvo que el pedido traiga `known_roles` con «vendedor» (la app 1.55.1 lo manda). Usuario creado: `JorgeA`
+  (la clave la tiene el dueño). Prueba: `tests/test_vendedor.py`.
 - **cliente**: el dueño del comercio, solo ve lo suyo.
 
 ### Flujo de aviso al cliente (clave del producto)

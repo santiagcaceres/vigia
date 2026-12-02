@@ -19,7 +19,7 @@ const PLAN_KEYS = Object.keys(PLAN_NAMES);  // el orden de siempre (el mismo del
 const PLAN_SHORT = { hurto: "Hurtos", comercio: "Comercio", estacion: "Estación", empleados: "Empleados", gastronomia: "Gastronomía", objetos: "Objetos" };
 const STATE_NAMES = { escuchando: "Escuchando alarmas", en_linea: "En línea", sin_conexion: "Sin conexión", reconectando: "Reconectando", error: "Error", iniciando: "Iniciando", detenida: "Detenida", fuera_de_horario: "Local cerrado" };
 
-const ROLE_NAMES = { admin: "Administrador", entrenador: "Operador", cliente: "Cliente" };
+const ROLE_NAMES = { admin: "Administrador", entrenador: "Operador", vendedor: "Vendedor", cliente: "Cliente" };
 const S = { me: null, clients: [], cameras: [], lastList: [], timers: [] };
 
 // ------------------------------------------------------------------ utilidades
@@ -30,6 +30,9 @@ const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString("es-AR", { dateStyl
 const fmtSec = (s) => { if (s == null) return "—"; s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
 const pct = (v) => (v == null ? "—" : Math.round(v * 100) + "%");
 const isAdmin = () => S.me && S.me.role === "admin";
+// vendedor (2 dic): mira las métricas (con el PDF) y las cámaras en vivo de todos los clientes; no edita nada ni ve alertas
+const isSeller = () => S.me && S.me.role === "vendedor";
+const seesAll = () => isAdmin() || isSeller();  // elige el cliente arriba (el cliente ve solo el suyo)
 const clientName = (id) => (S.clients.find((c) => c.id === id) || {}).name || "—";
 /** Planes que contrató un cliente, en el orden de siempre (null si no está cargado). */
 const clientPlans = (id) => { const cl = S.clients.find((c) => c.id === id); return cl ? PLAN_KEYS.filter((p) => (cl.plans || ["hurto"]).includes(p)) : null; };
@@ -119,6 +122,7 @@ async function boot() {
   // la app de escritorio.
   const links = S.me.role === "entrenador" ? []
     : isAdmin() ? [["#/metricas", "Métricas"]]
+    : isSeller() ? [["#/metricas", "Métricas"], ["#/camaras", "Cámaras en vivo"]]
     : [["#/resumen", "Resumen"], ["#/alertas", "Alertas"], ["#/avisos", "Incidentes"], ["#/camaras", "Cámaras"]];
   $("#nav").innerHTML = links.map(([h, t]) => `<a href="${h}">${t}</a>`).join("");
   route();
@@ -132,13 +136,19 @@ async function route() {
   old.replaceWith(v);
   window.scrollTo(0, 0);
   if (S.me.role === "entrenador") return appOnlyView(v);
-  const h = location.hash || (isAdmin() ? "#/metricas" : "#/resumen");
+  const h = location.hash || (seesAll() ? "#/metricas" : "#/resumen");
   const section = isAdmin() ? "#/metricas" : h.startsWith("#/evento") ? "#/alertas" : h.startsWith("#/camara/") ? "#/camaras" : h;
   $$("#nav a").forEach((a) => a.classList.toggle("active", section.startsWith(a.getAttribute("href"))));
   let m;
   try {
     // los administradores: solo métricas (cualquier otra dirección, p. ej. un link viejo, abre las métricas)
     if (isAdmin()) return await metricsView(v, h.startsWith("#/metricas") ? +(new URLSearchParams(h.split("?")[1] || "").get("client_id") || 0) : 0);
+    if (isSeller()) {  // el vendedor: métricas y cámaras en vivo de cualquier cliente
+      const cid = +(new URLSearchParams(h.split("?")[1] || "").get("client_id") || 0);
+      if ((m = h.match(/^#\/camara\/(\d+)/))) return await cameraView(v, +m[1]);
+      if (h.startsWith("#/camaras")) return await clientCamerasView(v, cid);
+      return await metricsView(v, h.startsWith("#/metricas") ? cid : 0);
+    }
     if ((m = h.match(/^#\/evento\/(\d+)/))) return await eventView(v, +m[1]);
     if ((m = h.match(/^#\/camara\/(\d+)/))) return await cameraView(v, +m[1]);
     if (h.startsWith("#/camaras")) return await clientCamerasView(v, S.me.client_id);
@@ -273,13 +283,18 @@ const camThumb = (c) => (previewUrl(c) ? `<img loading="lazy" src="${previewUrl(
 /** «Cámaras de <comercio>»: miniaturas con la última imagen; un clic abre la ficha de la cámara. */
 async function clientCamerasView(v, clientId) {
   await Promise.all([loadClients(), loadCameras()]);
+  if (!clientId && isSeller() && S.clients.length) clientId = S.clients[0].id;  // el primero, y se cambia arriba
   const client = S.clients.find((c) => c.id === clientId) || { id: clientId, name: S.me.client_name || "mi comercio" };
   const cams = S.cameras.filter((c) => c.client_id === clientId);
   v.innerHTML = `
-    <div class="row"><h1>Cámaras de ${esc(client.name)}</h1></div>
+    <div class="row"><h1>Cámaras de ${esc(client.name)}</h1>
+      ${isSeller() ? `<select id="c-client" class="inline-select">${options(S.clients.map((c) => [c.id, c.name]), clientId)}</select>` : ""}</div>
+    ${isSeller() ? `<p class="muted">Tocá una cámara para verla en vivo con lo que marca la IA (las personas, su número y las zonas). Solo se ven en vivo las cámaras que se están analizando.</p>` : ""}
     <div class="grid cams" style="margin-top:12px">${cams.map((c) => `<a class="card cam" href="#/camara/${c.id}" data-id="${c.id}">${camThumb(c)}
       <div class="body"><div class="row"><span class="title">${esc(c.name)}</span><span class="spacer"></span>${camChip(c)}</div>
       <span class="muted mono">${esc(MODE_NAMES[c.mode] || "")}</span></div></a>`).join("") || `<div class="empty">Este cliente todavía no tiene cámaras.</div>`}</div>`;
+  const sel = $("#c-client", v);
+  if (sel) sel.addEventListener("change", () => { location.hash = `#/camaras?client_id=${sel.value}`; });
   // cada 30 s, la imagen nueva (la PC central manda una captura cada 5 min)
   every(30000, () => $$("a.cam img", v).forEach((i) => { const c = cams.find((x) => x.id === +i.closest("a").dataset.id); if (c) i.src = previewUrl(c); }));
 }
@@ -290,9 +305,9 @@ async function cameraView(v, id) {
   await loadClients();
   const measures = cameraMeasures(cam);  // qué planes del cliente mide (null si no se sabe)
   v.innerHTML = `
-    <div class="row"><a href="#/camaras">← Cámaras de ${esc(clientName(cam.client_id))}</a></div>
+    <div class="row"><a href="#/camaras${isSeller() ? "?client_id=" + cam.client_id : ""}">← Cámaras de ${esc(clientName(cam.client_id))}</a></div>
     <div class="row"><h1>${esc(cam.name)}</h1>${camChip(cam)}<span class="spacer"></span>
-      <a class="btn" href="#/alertas?camera_id=${cam.id}">Alertas</a></div>
+      ${isSeller() ? "" : `<a class="btn" href="#/alertas?camera_id=${cam.id}">Alertas</a>`}</div>
     <div class="two" style="margin-top:12px">
       <div class="panel cam-big"><div class="live-box">${previewUrl(cam) ? `<img id="live-img" src="${previewUrl(cam)}" alt="">` : `<img id="live-img" alt="" class="hidden"><div class="thumb-empty" id="live-empty">Sin imagen todavía</div>`}<span class="live-tag" id="live-state">Conectando con la PC central…</span></div>
         <p class="muted" style="margin:8px 0 0" id="live-note">${cam.has_preview ? `Última imagen: ${fmtDate(cam.preview_at)}.` : ""} La PC central manda un cuadro por segundo con las personas marcadas mientras esta pantalla esté abierta.</p></div>
@@ -317,7 +332,7 @@ function liveView(v, cam) {
     try {
       const r = await api("POST", `/api/cameras/${cam.id}/live`);
       frameUrl = r.frame_url; active = r.active;
-      if (!r.agent_online) setTag("PC central desconectada", "bad");
+      if (!r.agent_online) setTag("No se está analizando ahora", "bad");
       else if (!active) setTag(cam.mode === "vivo" ? "Conectando con la PC central…" : "Abriendo el stream del grabador (hasta 30 s)…", "");
       else setTag("EN VIVO", "ok");
     } catch (e) { setTag("Sin vista en vivo: " + (e.message || e), "bad"); }
@@ -469,9 +484,9 @@ function barChart(items, key, label, fmt = String) {
 
 async function metricsView(v, clientId) {
   await loadClients();
-  if (!clientId && isAdmin() && S.clients.length) clientId = S.clients[0].id;  // el primero, y se cambia arriba
+  if (!clientId && seesAll() && S.clients.length) clientId = S.clients[0].id;  // el primero, y se cambia arriba
   const client = S.clients.find((c) => c.id === clientId);
-  if (!client) { v.innerHTML = isAdmin() ? appNote() + `<div class="empty">Todavía no hay clientes: se cargan en la app de escritorio.</div>` : `<div class="empty">Tu usuario no tiene un local asociado.</div>`; return; }
+  if (!client) { v.innerHTML = seesAll() ? (isAdmin() ? appNote() : "") + `<div class="empty">Todavía no hay clientes: se cargan en la app de escritorio.</div>` : `<div class="empty">Tu usuario no tiene un local asociado.</div>`; return; }
   const q = new URLSearchParams(location.hash.split("?")[1] || "");
   const days = +(q.get("days") || 1);
   const [m, stats] = await Promise.all([
@@ -480,14 +495,14 @@ async function metricsView(v, clientId) {
   ]);
   const t = m.total, plans = m.plans || [];
   const tile = (n, label, hint) => `<div class="panel stat"><span class="n">${n}</span><span>${label}</span>${hint ? `<span class="muted">${hint}</span>` : ""}</div>`;
-  const period = (d) => `<a class="btn small ${days === d ? "primary" : ""}" href="#/${isAdmin() ? "metricas?client_id=" + clientId + "&" : "resumen?"}days=${d}">${d === 1 ? "Hoy" : d + " días"}</a>`;
+  const period = (d) => `<a class="btn small ${days === d ? "primary" : ""}" href="#/${seesAll() ? "metricas?client_id=" + clientId + "&" : "resumen?"}days=${d}">${d === 1 ? "Hoy" : d + " días"}</a>`;
   const zones = Object.entries(t.zones || {}).sort((a, b) => b[1].visits - a[1].visits);
   // «demora estándar» por sector (segundos). Si el tiempo promedio en la zona lo supera, se marca «demora».
   const limits = m.zone_limits || {};
   const zoneDelay = (name, z) => limits[name] > 0 && z.visits && avg(z.dwell_s, z.visits) >= limits[name];
   const delayed = zones.filter(([name, z]) => zoneDelay(name, z));
   const sinDatos = !t.frames;
-  const pdf = `/api/metrics/report.pdf?days=${days}` + (isAdmin() ? `&client_id=${clientId}` : "");
+  const pdf = `/api/metrics/report.pdf?days=${days}` + (seesAll() ? `&client_id=${clientId}` : "");
   // cada cámara mide los planes del cliente que le eligieron (`measures`); lo que una cámara no mide sale «—»
   // (el servidor ya no lo suma). Sin `measures` (servidor viejo), como antes.
   const showMeasures = m.by_camera.some((c) => Array.isArray(c.measures));
@@ -561,8 +576,8 @@ async function metricsView(v, clientId) {
   const showPosts = plans.includes("empleados") && m.by_camera.some((c) => measures(c, "empleados") && postZones(c).length);
   v.innerHTML = `
     ${isAdmin() ? appNote() : ""}
-    <div class="row"><h1>${isAdmin() ? "Métricas" : `Resumen de ${esc(client.name)}`}</h1>
-      ${isAdmin() ? `<select id="m-client" class="inline-select">${options(S.clients.map((c) => [c.id, c.name]), clientId)}</select>` : ""}
+    <div class="row"><h1>${seesAll() ? "Métricas" : `Resumen de ${esc(client.name)}`}</h1>
+      ${seesAll() ? `<select id="m-client" class="inline-select">${options(S.clients.map((c) => [c.id, c.name]), clientId)}</select>` : ""}
       <span class="spacer"></span>${period(1)}${period(7)}${period(30)}
       <a class="btn small" href="${pdf}" download title="El reporte de este período en PDF, para guardarlo o mandarlo">⬇ Descargar PDF</a></div>
     <p class="muted">${days === 1 ? `Hoy, ${fmtFull(m.until)}` : `Del ${fmtFull(m.since)} al ${fmtFull(m.until)}`} · hora del local · planes: ${plans.map((p) => esc(PLAN_NAMES[p] || p)).join(", ") || "ninguno"}</p>
@@ -572,7 +587,7 @@ async function metricsView(v, clientId) {
       <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
         ${t.door ? tile(t.entries, "Entraron", `${t.exits} salieron${t.staff ? ` · ${t.staff} de personal descontados` : ""}`)
           : t.entries ? tile(t.entries, "Pasaron por la entrada", "entrando o saliendo: falta marcar la línea de entrada")
-          : tile("—", "Entraron", isAdmin() ? "falta marcar la línea de entrada en la cámara de la puerta" : "todavía no se cuenta la puerta")}
+          : tile("—", "Entraron", seesAll() ? "falta marcar la línea de entrada en la cámara de la puerta" : "todavía no se cuenta la puerta")}
         ${tile(fmtDur(avg(t.people_dwell_s, t.people)), "Tiempo promedio en cámara", "")}
         ${tile(t.people_max, "Máximo al mismo tiempo", "")}
         ${zones.length ? tile(esc(zones[0][0]), "Zona más visitada", `${zones[0][1].visits} visitas`) : ""}
@@ -605,7 +620,7 @@ async function metricsView(v, clientId) {
         ${tile(stats.by_label.sospechoso || 0, "Sospechosas", "")}
         ${tile(stats.by_label.sin_etiqueta || 0, "Sin revisar todavía", "")}
       </div>
-      ${isAdmin() ? "" : `<p><a class="btn" href="#/alertas?client_id=${clientId}">Ver las alertas</a></p>`}` : ""}
+      ${seesAll() ? "" : `<p><a class="btn" href="#/alertas?client_id=${clientId}">Ver las alertas</a></p>`}` : ""}
     ${m.by_camera.length > 1 ? `<div class="panel" style="margin-top:12px"><b>Por cámara</b><div class="table-wrap"><table class="nums"><thead><tr><th>Cámara</th>${showMeasures ? "<th>Mide</th>" : ""}<th>Tiempo promedio</th>${plans.includes("estacion") ? "<th>Vehículos</th>" : ""}<th>Máximo a la vez</th>${showWait ? "<th>Espera prom.</th>" : ""}${showPosts ? "<th>Puesto cubierto</th>" : ""}</tr></thead>
       <tbody>${m.by_camera.map((c) => { const people = measures(c, "comercio"), cars = measures(c, "estacion"); return `<tr><td>${esc(c.name)}</td>${showMeasures ? `<td>${(c.measures || []).map((p) => esc(PLAN_SHORT[p] || p)).join(" · ") || "—"}</td>` : ""}<td>${people ? fmtDur(avg(c.people_dwell_s, c.people)) : "—"}</td>${plans.includes("estacion") ? `<td>${cars ? c.vehicles : "—"}</td>` : ""}<td>${people ? c.people_max : "—"}</td>${showWait ? `<td>${camWait(c)}</td>` : ""}${showPosts ? `<td>${camPosts(c)}</td>` : ""}</tr>`; }).join("")}</tbody></table></div></div>` : ""}
     <p class="muted small" style="margin-top:18px">Cómo se mide: "Entraron" cuenta a quien cruza la puerta hacia adentro en la cámara de la entrada (una sola cámara, así nadie se cuenta dos veces). No se muestra una suma de personas de todas las cámaras: la misma persona aparece en varias y, si sale del cuadro y vuelve, cuenta de nuevo. "A dónde van" cuenta visitas: quien vuelve a una zona suma otra visita. Personal: quien pisa la zona de empleados (detrás del mostrador, depósito) o aparece con el local cerrado no cuenta como cliente; los demás empleados sí. No reconoce caras. "Espera hasta el pistero" es el tiempo desde que el vehículo entra a la zona Surtidor hasta que una persona pisa esa misma zona. Cada cámara suma solo lo que mide (por ejemplo, la de afuera la estación y la de adentro la gente del comercio).</p>`;

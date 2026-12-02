@@ -1251,6 +1251,9 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
         if res["user"]["role"] == "cliente":
             api.set_token(None)
             raise ValueError("Este usuario es de un cliente: los clientes entran por la web.")
+        if res["user"]["role"] not in ("admin", "entrenador"):  # vendedor: mira todo por la web, no usa la app
+            api.set_token(None)
+            raise ValueError("Este usuario entra por la web (métricas y cámaras en vivo), no por la app.")
         save_env()
         log.info("Sesión iniciada como %s", user)
         return True

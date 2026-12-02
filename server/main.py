@@ -409,9 +409,12 @@ class MetricsIn(BaseModel):
 class UserIn(BaseModel):
     username: str = Field(min_length=3, max_length=80)
     password: str | None = Field(None, min_length=8, max_length=200)
-    role: Literal["admin", "entrenador", "cliente"]
+    role: Literal["admin", "entrenador", "vendedor", "cliente"]
     client_id: int | None = None
     active: bool = True
+    # los roles que conoce la app que edita (desde la 1.55.1). Una app más vieja no conoce «vendedor»: al editar a un
+    # vendedor le pondría «Operador» (su lista no lo tiene) y le daría permiso para todo; sin esto, se conserva
+    known_roles: list[str] | None = Field(None, max_length=10)
 
 
 class PasswordIn(BaseModel):
@@ -972,6 +975,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # crea clientes y configura cámaras. cliente: solo ve lo suyo.
     admin_only = require("admin")
     staff = require("admin", "entrenador")
+    # alertas, sus fotos y clips, y los avisos: el equipo y el cliente (lo suyo); el vendedor no
+    sees_alerts = require("admin", "entrenador", "cliente")
 
     def current_agent(x_agent_token: str = Header(...), s=Depends(db)) -> Agent:
         ag = s.query(Agent).filter_by(token_hash=token_hash(x_agent_token)).first()
@@ -1417,7 +1422,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
              "live": bool(status and status.get("live")), "mode": c.mode or "vivo",
              # qué mide de lo que contrató el cliente: lo elegido (None = todo lo del cliente) y lo que rige
              "plans": c.plans, "measures": pick_plans(c.plans, own)}
-        if user.role != "cliente":
+        if user.role == "vendedor" and status:  # (el motivo de un error puede nombrar la dirección del grabador)
+            d["status"] = {k: v for k, v in status.items() if k not in ("error", "reason")}
+        if user.role in ("admin", "entrenador"):  # el equipo: conexión, ajustes y quién la analiza
             prof_rules = camera_profile(c)["rules"]
             d.update(brand=c.brand, host=c.host, username=c.username, has_password=bool(c.password_enc),
                      channel=c.channel,
@@ -1638,6 +1645,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user.role == "cliente":
             q = q.filter(Client.id == user.client_id)
             return [client_dict(c) for c in q.all()]
+        if user.role == "vendedor":  # nombre, planes y horario; sin contactos, avisos ni conexión
+            keep = ("id", "name", "timezone", "plans", "hours", "zone_limits", "created_at")
+            return [{k: v for k, v in client_dict(c).items() if k in keep} for c in q.all()]
         web = {}
         for u in s.query(User).filter_by(role="cliente").order_by(User.id.desc()):
             web[u.client_id] = u.username  # el primero creado queda último y gana
@@ -2006,6 +2016,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.put("/api/users/{uid}")
     def update_user(uid: int, body: UserIn, me_: User = Depends(admin_only), s=Depends(db)) -> dict:
         u = get_or_404(s, User, uid, "Usuario")
+        if u.role == "vendedor" and body.role != "vendedor" and "vendedor" not in (body.known_roles or []):
+            body.role, body.client_id = "vendedor", None  # una app vieja (no conoce el rol): no se lo cambia
         if u.id == me_.id and (body.role != "admin" or not body.active):
             raise HTTPException(422, "No podés quitarte el rol de administrador ni desactivarte")
         if body.role == "cliente" and not body.client_id:
@@ -3820,7 +3832,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     alert: bool | None = None, since: datetime | None = None, until: datetime | None = None,
                     import_id: int | None = None, order: Literal["reciente", "antiguo"] = "reciente",
                     limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0),
-                    user: User = Depends(current_user), s=Depends(db)) -> dict:
+                    user: User = Depends(sees_alerts), s=Depends(db)) -> dict:
         client_id = scope_client(user, client_id)
         conds = []
         if client_id is not None:
@@ -3907,7 +3919,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return event_dict(e, s.get(Camera, e.camera_id).name, s.get(Client, e.client_id).name)
 
     @app.get("/api/events/{eid}")
-    def get_event(eid: int, user: User = Depends(current_user), s=Depends(db)) -> dict:
+    def get_event(eid: int, user: User = Depends(sees_alerts), s=Depends(db)) -> dict:
         e = get_or_404(s, Event, eid, "Evento")
         event_visible(user, e)
         return event_dict(e, s.get(Camera, e.camera_id).name, s.get(Client, e.client_id).name, user)
@@ -3921,13 +3933,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return event_dict(e, s.get(Camera, e.camera_id).name, s.get(Client, e.client_id).name)
 
     @app.get("/api/events/{eid}/snapshot")
-    def event_snapshot(eid: int, user: User = Depends(current_user), s=Depends(db)):
+    def event_snapshot(eid: int, user: User = Depends(sees_alerts), s=Depends(db)):
         e = get_or_404(s, Event, eid, "Evento")
         event_visible(user, e)
         return redirect_to(e.snapshot_path)
 
     @app.get("/api/events/{eid}/clip")
-    def event_clip(eid: int, user: User = Depends(current_user), s=Depends(db)):
+    def event_clip(eid: int, user: User = Depends(sees_alerts), s=Depends(db)):
         e = get_or_404(s, Event, eid, "Evento")
         event_visible(user, e)
         return redirect_to(e.clip_path)
@@ -3975,7 +3987,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/reports")
     def list_reports(client_id: int | None = None, limit: int = Query(50, ge=1, le=200),
-                     offset: int = Query(0, ge=0), user: User = Depends(current_user), s=Depends(db)) -> dict:
+                     offset: int = Query(0, ge=0), user: User = Depends(sees_alerts), s=Depends(db)) -> dict:
         client_id = scope_client(user, client_id)
         conds = []
         if client_id is not None:

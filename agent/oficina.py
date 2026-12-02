@@ -72,10 +72,13 @@ PLAN_NAMES = {"hurto": "Detección de hurtos", "comercio": "Métricas de comerci
               "objetos": "Conteo de objetos"}  # (objetos propios: pestaña «Entrenar objetos»)
 PLAN_SHORT = {"hurto": "Hurto", "comercio": "Comercio", "estacion": "Estación",
               "empleados": "Empleados", "gastronomia": "Gastronomía", "objetos": "Objetos"}  # (columna «Mide» de las cámaras)
-ROLE_NAMES = {"admin": "Administrador", "entrenador": "Operador", "cliente": "Cliente"}  # (operador = «entrenador» por dentro)
-ROLE_ORDER = {"admin": 0, "entrenador": 1, "cliente": 2}
+# (operador = «entrenador» por dentro). Vendedor (2 dic): solo la web, para mirar las métricas y las cámaras en vivo de
+# todos los clientes, sin tocar nada
+ROLE_NAMES = {"admin": "Administrador", "entrenador": "Operador", "vendedor": "Vendedor", "cliente": "Cliente"}
+ROLE_ORDER = {"admin": 0, "entrenador": 1, "vendedor": 2, "cliente": 3}
 # filtro de «Administración» → Usuarios
-USER_FILTERS = (("", "Todos"), ("admin", "Administradores"), ("entrenador", "Operadores"), ("cliente", "Clientes"))
+USER_FILTERS = (("", "Todos"), ("admin", "Administradores"), ("entrenador", "Operadores"), ("vendedor", "Vendedores"),
+                ("cliente", "Clientes"))
 PASSWORD_NOTE = ("La clave de nadie se puede ver: el sistema no la guarda, solo una huella para comprobarla. Si se la "
                  "olvidó, tocá «Generar», guardá y pasale la nueva. Vacío = sigue con la que tiene.")
 # qué cámaras analizan las máquinas (server/pool.py): las elegidas en «Clientes» o todas
@@ -2440,6 +2443,10 @@ class Oficina:
         url = self.api.server
         text = (f"Hola, estos son tus datos para entrar a la app de {NOMBRE}:\n\nUsuario: {user}\nClave: {pwd}\n\n"
                 f"La app se baja entrando a {url} con estos datos.")
+        if role == "vendedor":  # solo la web
+            text = (f"Hola, estos son tus datos para entrar a {NOMBRE}:\n\nWeb: {url}\nUsuario: {user}\nClave: {pwd}"
+                    "\n\nAhí ves las métricas de cada cliente (con el PDF) y sus cámaras en vivo. Anda en la compu y en el "
+                    "celular; la clave la podés cambiar con «Mi clave».")
         top, frm = self._dialog(f"Datos de {user}", width=480)
         ttk.Label(frm, text="Pasáselos por privado (WhatsApp o en persona). Después de cerrar esta ventana la clave ya "
                             "no se puede volver a ver.", wraplength=450, justify="left").grid(
@@ -4406,7 +4413,7 @@ class Oficina:
             body = {"username": name.get().strip(), "password": pwd.get() or None,
                     "role": next((k for k, t in ROLE_NAMES.items() if t == role.get()), "entrenador"),
                     "client_id": next((c["id"] for c in self.clients if c["name"] == client.get()), None),
-                    "active": active.get()}
+                    "active": active.get(), "known_roles": list(ROLE_NAMES)}
             if body["role"] != "cliente":
                 body["client_id"] = None
 
