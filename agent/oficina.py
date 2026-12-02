@@ -72,7 +72,7 @@ PLAN_NAMES = {"hurto": "Detección de hurtos", "comercio": "Métricas de comerci
               "objetos": "Conteo de objetos"}  # (objetos propios: pestaña «Entrenar objetos»)
 PLAN_SHORT = {"hurto": "Hurto", "comercio": "Comercio", "estacion": "Estación",
               "empleados": "Empleados", "gastronomia": "Gastronomía", "objetos": "Objetos"}  # (columna «Mide» de las cámaras)
-# (operador = «entrenador» por dentro). Vendedor (2 dic): solo la web, para mirar las métricas y las cámaras en vivo de
+# (operador = «entrenador» por dentro). Vendedor (2 dic): en la app solo «En vivo» y «Reportes» (métricas y PDF) de
 # todos los clientes, sin tocar nada
 ROLE_NAMES = {"admin": "Administrador", "entrenador": "Operador", "vendedor": "Vendedor", "cliente": "Cliente"}
 ROLE_ORDER = {"admin": 0, "entrenador": 1, "vendedor": 2, "cliente": 3}
@@ -1375,6 +1375,8 @@ class Oficina:
         self.cameras: list[dict] = []
         self.agents: list[dict] = []
         self.is_admin = (api.user or {}).get("role") == "admin"
+        # vendedor (2 dic): en la app solo «En vivo» y «Reportes» (métricas y PDF de cada cliente), sin tocar nada
+        self.is_seller = (api.user or {}).get("role") == "vendedor"
         # «✔ Cliente guardado», «✔ Cámara eliminada»…: lo que el servidor confirmó (`action_message`)
         self.toasts = Toasts(self.tk, ventana.root) if getattr(ventana, "root", None) is not None else None
         hooks = getattr(ventana, "hooks", None)
@@ -1402,6 +1404,8 @@ class Oficina:
     def build(self, notebook) -> None:
         ttk = self.ttk
         self.notebook = notebook
+        if self.is_seller:
+            return self._build_seller(notebook)
         self.tab_clients = ttk.Frame(notebook, padding=8)
         self.tab_alerts = ttk.Frame(notebook, padding=8)
         notebook.add(self.tab_clients, text="  Clientes  ")
@@ -1433,20 +1437,105 @@ class Oficina:
         self.refresh_all()
         self.v.root.after(AUTO_REFRESH_MS, self._auto_refresh)
         self.v.on_zones = self.zones_from_live  # «✎ Marcar zonas» de la pestaña «En vivo»
+        self._build_header(sync=True)
+
+    def _build_header(self, sync: bool) -> None:
+        ttk = self.ttk
         header = getattr(self.v, "header", None)
         if header is not None:
             # el botón de actualizar aparece solo si hay versión nueva (o mientras se busca); buscar a mano y la
             # versión instalada están en el menú del usuario
             self.upd_btn = ttk.Button(header, text="", command=self.update_dialog, style="Primario.TButton")
-            # lo que cambian los demás usuarios llega solo (ver `remote_changed`); el botón es para no esperar
-            self.sync_btn = ttk.Button(header, text=SYNC_TEXT, command=self.sync_now)
-            self.sync_btn.pack(side="right", padx=8)
+            if sync:  # lo que cambian los demás usuarios llega solo (ver `remote_changed`); el botón es para no esperar
+                self.sync_btn = ttk.Button(header, text=SYNC_TEXT, command=self.sync_now)
+                self.sync_btn.pack(side="right", padx=8)
             menu = getattr(self.v, "user_menu", None)
             if menu is not None:
                 menu.insert_command(0, label="Buscar actualización", command=self.update_dialog)
                 menu.insert_command(1, label=f"Versión {VERSION}", state="disabled")
                 menu.insert_separator(2)
             self.v.root.after(4000, self._check_update)
+
+    # ---------- vendedor: «Reportes» ----------
+    def _build_seller(self, notebook) -> None:
+        """El vendedor (2 dic, pedido del dueño: «solamente ver en vivo y sacar reportes de clientes»): «En vivo» (la arma
+        la ventana, sin «✎ Marcar zonas») y «Reportes»: los clientes, sus métricas de hoy y de los últimos 7 días y el
+        PDF. No edita nada ni ve alertas (el servidor tampoco se lo deja)."""
+        tk, ttk = self.tk, self.ttk
+        tab = ttk.Frame(notebook, padding=8)
+        notebook.add(tab, text="  Reportes  ")
+        left = ttk.Frame(tab)
+        left.pack(side="left", fill="y")
+        ttk.Label(left, text="Clientes", style="Subtitulo.TLabel").pack(anchor="w")
+        ttk.Label(left, text="Elegí uno para ver sus métricas\ny bajar el reporte en PDF.", style="Suave.TLabel").pack(
+            anchor="w", pady=(0, 6))
+        box = ttk.Frame(left)
+        box.pack(fill="both", expand=True)
+        self.rp_tree = ttk.Treeview(box, columns=("mide",), show="tree headings", selectmode="browse")
+        self.rp_tree.heading("#0", text="Cliente", anchor="w")
+        self.rp_tree.heading("mide", text="Contrató", anchor="w")
+        self.rp_tree.column("#0", width=220)
+        self.rp_tree.column("mide", width=200)
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.rp_tree.yview)
+        self.rp_tree.configure(yscrollcommand=sb.set)
+        self.rp_tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        self.rp_tree.bind("<<TreeviewSelect>>", lambda _e: self._rp_show())
+        right = ttk.Frame(tab, padding=(14, 0, 0, 0))
+        right.pack(side="left", fill="both", expand=True)
+        head = ttk.Frame(right)
+        head.pack(fill="x")
+        self.rp_title = ttk.Label(head, text="Elegí un cliente", style="Titulo.TLabel")
+        self.rp_title.pack(side="left")
+        pdf = ttk.Menubutton(head, text="⬇ PDF de métricas")
+        pdf_menu = tk.Menu(pdf, tearoff=False)
+        for label, days in PDF_PERIODS:
+            pdf_menu.add_command(label=label, command=lambda d=days: self.client_pdf(d, self._rp_client()))
+        pdf["menu"] = pdf_menu
+        pdf.pack(side="right")
+        ttk.Label(right, text="Para ver sus cámaras en vivo: pestaña «En vivo».", style="Suave.TLabel").pack(
+            anchor="w", pady=(2, 8))
+        txt = tk.Text(right, wrap="word", relief="flat", bg="#ffffff", padx=12, pady=8, highlightthickness=1,
+                      highlightbackground="#d8dee9", font=(estilo.familia(self.v.root), 10))
+        tsb = ttk.Scrollbar(right, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=tsb.set, state="disabled")
+        txt.pack(side="left", fill="both", expand=True)
+        tsb.pack(side="left", fill="y")
+        self.rp_text = txt
+        self._build_header(sync=False)
+
+        def fill(clients):
+            self.clients = clients or []
+            for c in self.clients:
+                self.rp_tree.insert("", "end", iid=str(c["id"]), text=c["name"],
+                                    values=(", ".join(PLAN_NAMES.get(p, p) for p in client_plans(c)),))
+            if self.clients:
+                self.rp_tree.selection_set(str(self.clients[0]["id"]))
+        self.bg.run(lambda: self.api.get("/api/clients"), fill, lambda e: self._rp_set(f"No se pudo cargar: {e}"))
+
+    def _rp_client(self) -> dict | None:
+        sel = self.rp_tree.selection()
+        return next((c for c in self.clients if str(c["id"]) == (sel[0] if sel else "")), None)
+
+    def _rp_set(self, text: str) -> None:
+        self.rp_text.configure(state="normal")
+        self.rp_text.delete("1.0", "end")
+        self.rp_text.insert("1.0", text)
+        self.rp_text.configure(state="disabled")
+
+    def _rp_show(self) -> None:
+        c = self._rp_client()
+        if not c:
+            return
+        self.rp_title.configure(text=c["name"])
+        self._rp_set("Cargando…")
+
+        def done(res):
+            if self._rp_client() is c:  # (si no, ya eligió otro)
+                self._rp_set(metrics_text(c, *res))
+        self.bg.run(lambda: (self.api.get("/api/metrics", client_id=c["id"], days=1),
+                             self.api.get("/api/metrics", client_id=c["id"], days=7)), done,
+                    lambda e: self._rp_set(f"No se pudieron cargar las métricas: {e}"))
 
     def _upd_show(self, text: str | None, enabled: bool = True) -> None:
         """Botón de actualizar de la cabecera: visible solo con `text`."""
@@ -1663,7 +1752,7 @@ class Oficina:
         """Otro usuario (o la web) cambió algo: «config» = clientes, cámaras o zonas; «alerts» = llegó una alerta o
         alguien revisó una. Se pone al día lo que corresponde sin tocar lo que se está haciendo: sigue elegido el mismo
         cliente, cámara y alerta, y el clip que se está viendo no se corta."""
-        if not self.v.open:
+        if not self.v.open or getattr(self, "is_seller", False):  # (el vendedor no tiene esas pestañas)
             return
         try:
             tab = self.notebook.select()
@@ -2443,10 +2532,6 @@ class Oficina:
         url = self.api.server
         text = (f"Hola, estos son tus datos para entrar a la app de {NOMBRE}:\n\nUsuario: {user}\nClave: {pwd}\n\n"
                 f"La app se baja entrando a {url} con estos datos.")
-        if role == "vendedor":  # solo la web
-            text = (f"Hola, estos son tus datos para entrar a {NOMBRE}:\n\nWeb: {url}\nUsuario: {user}\nClave: {pwd}"
-                    "\n\nAhí ves las métricas de cada cliente (con el PDF) y sus cámaras en vivo. Anda en la compu y en el "
-                    "celular; la clave la podés cambiar con «Mi clave».")
         top, frm = self._dialog(f"Datos de {user}", width=480)
         ttk.Label(frm, text="Pasáselos por privado (WhatsApp o en persona). Después de cerrar esta ventana la clave ya "
                             "no se puede volver a ver.", wraplength=450, justify="left").grid(
@@ -3059,9 +3144,9 @@ class Oficina:
         if show is None or not show(cam["id"]):
             self.mb.showinfo(NOMBRE, "Abrí la pestaña «En vivo» y elegí la cámara en la lista de la izquierda.")
 
-    def client_pdf(self, days: int) -> None:
+    def client_pdf(self, days: int, cl: dict | None = None) -> None:
         """«⬇ PDF de métricas»: el reporte del cliente elegido (el mismo que baja la web) de los últimos `days` días."""
-        cl = self._sel_client()
+        cl = cl or self._sel_client()
         if not cl:
             return self.mb.showinfo(NOMBRE, "Elegí un cliente.")
         from tkinter import filedialog

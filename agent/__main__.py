@@ -1251,9 +1251,6 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
         if res["user"]["role"] == "cliente":
             api.set_token(None)
             raise ValueError("Este usuario es de un cliente: los clientes entran por la web.")
-        if res["user"]["role"] not in ("admin", "entrenador"):  # vendedor: mira todo por la web, no usa la app
-            api.set_token(None)
-            raise ValueError("Este usuario entra por la web (métricas y cámaras en vivo), no por la app.")
         save_env()
         log.info("Sesión iniciada como %s", user)
         return True
@@ -1264,7 +1261,7 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
         arranque.aviso("Conectando con el servidor…", 86)
         api.set_token(saved["VIGIA_SESSION"])
         try:
-            logged = api.me().get("role") in ("admin", "entrenador")
+            logged = api.me().get("role") in ("admin", "entrenador", "vendedor")
         except ApiError:
             logged = False
     if not logged:
@@ -1289,10 +1286,13 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
         ventana.messagebox.showerror(NOMBRE, f"No se pudo preparar el análisis de cámaras: {exc}")
         return
     user = api.user or {}
-    title = f"{user.get('username')} ({'administrador' if user.get('role') == 'admin' else 'operador'})"
+    # vendedor (2 dic): en la app solo «En vivo» (mirar, también con la IA de esta PC) y «Reportes» (métricas y PDF)
+    seller = user.get("role") == "vendedor"
+    rol = {"admin": "administrador", "vendedor": "vendedor"}.get(user.get("role"), "operador")
+    title = f"{user.get('username')} ({rol})"
     ventana.on_logout = logout
     arranque.aviso("Preparando las pestañas…", 93)
-    ventana.build_main(title, analyze=True, on_demand=True)
+    ventana.build_main(title, analyze=True, on_demand=True, seller=seller)
     holder: dict = {}
 
     def reopen() -> None:
@@ -1314,7 +1314,8 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
         logout()
         return None
 
-    agent = Agent(a.server, session["token"], data_dir, a.model, verify=verify, process_imports=not a.no_imports,
+    agent = Agent(a.server, session["token"], data_dir, a.model, verify=verify,
+                  process_imports=not a.no_imports and not seller,
                   alarm_workers=max(1, a.alarm_workers), window=ventana, relogin=relogin,
                   pc_name=f"PC de {user.get('username')}", on_demand=True,
                   beat=lambda cid: api.post(f"/api/cameras/{cid}/live"))

@@ -58,6 +58,9 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
 MAX_CREDENTIAL_CAMERAS = 300  # cámaras distintas por hora que una PC puede abrir (con la clave del grabador)
 MAX_IMAGE = 2 * 1024 * 1024  # foto de una alerta o imagen de una cámara (una de 640 px pesa ~50 KB)
 MAX_LIVE_FRAME = 512 * 1024  # cuadro en vivo (~30 KB)
+# lo único que puede pedir la PC de un vendedor (en la app solo mira): la lista y el video de «En vivo», su latido y
+# configuración (vacía: no analiza nada) y el link de Hik-Connect para verla
+SELLER_PC_PATHS = re.compile(r"^/api/agent/(catalog|view|watch|status|config|cameras/\d+/stream-url)$")
 MAX_EVENTS_PER_HOUR = 120  # alertas de una cámara por hora
 MAX_SUMMARY_ROWS = 60_000  # horas-cámara en /api/metrics y el PDF (≈ 7 cámaras todo un año)
 MAX_EXPORT_ROWS = 20_000  # filas del Excel (≈ 4 MB: el tope de una respuesta de Vercel es 4,5)
@@ -977,15 +980,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     staff = require("admin", "entrenador")
     # alertas, sus fotos y clips, y los avisos: el equipo y el cliente (lo suyo); el vendedor no
     sees_alerts = require("admin", "entrenador", "cliente")
+    # la app de escritorio: el equipo y el vendedor (que en la app solo tiene «En vivo» y «Reportes»)
+    app_users = require("admin", "entrenador", "vendedor")
 
-    def current_agent(x_agent_token: str = Header(...), s=Depends(db)) -> Agent:
+    def current_agent(request: Request, x_agent_token: str = Header(...), s=Depends(db)) -> Agent:
         ag = s.query(Agent).filter_by(token_hash=token_hash(x_agent_token)).first()
         if not ag:
             raise HTTPException(401, "Token de agente inválido")
         if ag.user_id is not None:  # la PC de un usuario: deja de servir si al usuario lo dieron de baja
             owner = s.get(User, ag.user_id)
-            if owner is None or not owner.active or owner.role not in ("admin", "entrenador"):
+            if owner is None or not owner.active or owner.role not in ("admin", "entrenador", "vendedor"):
                 raise HTTPException(401, "Token de agente inválido")
+            # la PC de un vendedor solo mira: la lista de «En vivo», abrir cámaras para verlas y su latido (nada de
+            # analizar, subir alertas, imágenes ni métricas, ni ajustar)
+            if owner.role == "vendedor" and not SELLER_PC_PATHS.match(request.url.path):
+                raise HTTPException(403, "Tu usuario solo puede mirar las cámaras")
         if not ag.last_seen or utcnow() - ag.last_seen > timedelta(seconds=20):
             ag.last_seen = utcnow()
             s.commit()
@@ -1574,7 +1583,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "database": s.get_bind().dialect.name}
 
     @app.get("/api/app/download")
-    def app_download(plataforma: Literal["windows", "mac"] = "windows", user: User = Depends(staff)) -> RedirectResponse:
+    def app_download(plataforma: Literal["windows", "mac"] = "windows", user: User = Depends(app_users)) -> RedirectResponse:
         """Descarga del .zip de la app (Windows, o Mac con `plataforma=mac`) para el personal logueado en la web (sirve
         aunque el repositorio sea privado: no hace falta cuenta de GitHub)."""
         return RedirectResponse(app_update(download=True, plataforma=plataforma, _=user)["url"], status_code=302,
@@ -1584,7 +1593,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/app/update")
     def app_update(download: bool = False, plataforma: Literal["windows", "mac"] = "windows",
-                   _: User = Depends(staff)) -> dict:
+                   _: User = Depends(app_users)) -> dict:
         """Última versión de la app de escritorio publicada en GitHub Releases. Con `download=1`
         devuelve además un link de descarga directo que vence en unos minutos. Si el repositorio
         es privado hace falta GITHUB_TOKEN en el servidor (el programa nunca ve ese token).
@@ -2057,7 +2066,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {**agent_dict(a), "token": token}
 
     @app.post("/api/agent/session")
-    def agent_session(user: User = Depends(staff), s=Depends(db)) -> dict:
+    def agent_session(user: User = Depends(app_users), s=Depends(db)) -> dict:
         """La app de escritorio, al entrar un administrador o empleado, pide el token de la PC de ese usuario:
         con él analiza y muestra las cámaras que el admin le asignó. Se genera uno nuevo cada vez (si el
         mismo usuario entra en otra PC, la anterior deja de analizar)."""
@@ -3024,17 +3033,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         log.info("Datos de %d cámara(s) a la PC %s de %s (%s, %s): %s", len(cam_ids), ag.id,
                  user.username if user else "-", what, ip, ",".join(map(str, cam_ids[:50])))
 
-    def watcher(s, ag: Agent) -> User:
-        """La PC de un usuario activo del equipo (admin o empleado): la que abre cámaras a demanda."""
+    def watcher(s, ag: Agent, seller: bool = False) -> User:
+        """La PC de un usuario activo del equipo (admin o empleado): la que abre cámaras a demanda. Con `seller`,
+        también la de un vendedor (solo para mirar)."""
         u = s.get(User, ag.user_id) if ag.user_id else None
-        if u is None or not u.active or u.role not in ("admin", "entrenador"):
+        roles = ("admin", "entrenador", "vendedor") if seller else ("admin", "entrenador")
+        if u is None or not u.active or u.role not in roles:
             raise HTTPException(403, "Solo la app de un usuario del equipo abre cámaras a demanda")
         return u
 
     @app.get("/api/agent/catalog")
     def agent_catalog(ag: Agent = Depends(current_agent), s=Depends(db)) -> dict:
         """Todas las cámaras, para la lista de «En vivo»: el usuario elige cuáles abrir (sin asignar nada)."""
-        watcher(s, ag)
+        watcher(s, ag, seller=True)
         locs = locations(s)
         clients = dict(s.query(Client.id, Client.name).all())
         names = dict(s.query(Agent.id, Agent.name).all())
@@ -3050,8 +3061,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """«En vivo» de la app: las cámaras que el usuario quiere mirar, sin analizarlas. Las que analiza una
         máquina se pueden mostrar con la imagen que sube la máquina (no se le pide otra transmisión al grabador).
         `analysis` y `process_fps` (como en /config): para «Ver con la IA de esta PC», que dibuja lo que vería el
-        análisis (zonas, personas, postura, gestos) sin guardar ni mandar nada."""
-        u = watcher(s, ag)
+        análisis (zonas, personas, postura, gestos) sin guardar ni mandar nada. También la PC de un vendedor (recibe la
+        conexión para abrir el video, como la de un operador; queda registrado en credential_access)."""
+        u = watcher(s, ag, seller=True)
         locs = locations(s)
         names = dict(s.query(Agent.id, Agent.name).all())
         cams = s.query(Camera).filter(Camera.id.in_(set(body.camera_ids)), Camera.enabled.is_(True)).all()
@@ -3091,10 +3103,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.put("/api/agent/watch")
     def agent_watch(body: UserCamerasIn, ag: Agent = Depends(current_agent), s=Depends(db)) -> dict:
         """Las cámaras que el usuario tiene abiertas en «En vivo»: las analiza su PC mientras estén abiertas.
-        Las que dejó de mirar quedan libres. Las que van a las máquinas de análisis no se tocan."""
-        watcher(s, ag)
+        Las que dejó de mirar quedan libres. Las que van a las máquinas de análisis no se tocan. La PC de un vendedor
+        no analiza nada (solo suelta lo que tuviera)."""
+        u = watcher(s, ag, seller=True)
         locs = locations(s)
-        want = {cid for cid in body.camera_ids if locs.get(cid) == "pcs"}
+        want = {cid for cid in body.camera_ids if locs.get(cid) == "pcs" and u.role != "vendedor"}
         changed = 0
         for c in s.query(Camera).filter(or_(Camera.agent_id == ag.id, Camera.id.in_(want))):
             new = ag.id if c.id in want else None
@@ -3222,7 +3235,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 log_credentials(s, ag, None, [c.id], "prueba", request)
             else:
                 try:
-                    u = watcher(s, ag)  # la app de un usuario del equipo puede mirar cualquier cámara
+                    u = watcher(s, ag, seller=True)  # la app de un usuario del equipo puede mirar cualquier cámara
                 except HTTPException:
                     raise HTTPException(403, "La cámara no es de esta PC") from None
                 log_credentials(s, ag, u, [c.id], "stream", request)

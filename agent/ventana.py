@@ -144,6 +144,7 @@ class Ventana:
         self._empty = False  # «En vivo» está mostrando el texto de «nada elegido»
         self._shown = False  # ya se dibujó una vez (se cierra la pantalla de carga del .exe)
         self.analyze = False
+        self.seller = False  # vendedor: lo pone build_main
         self.on_demand = False  # app de escritorio: lo elegido se abre en esta PC (ver Agent._demand_tick)
         self.selected_at = 0.0  # cuándo cambió la selección (para no avisar en cada clic con Shift)
         self._selected: set[int] | None = self._load_selection()  # None = todavía no hay cámaras
@@ -255,7 +256,7 @@ class Ventana:
         return result["res"]
 
     # ---------------- pantalla principal ----------------
-    def build_main(self, title: str, analyze: bool = True, on_demand: bool = False) -> None:
+    def build_main(self, title: str, analyze: bool = True, on_demand: bool = False, seller: bool = False) -> None:
         """Cabecera + pestañas. Con `analyze`, la primera pestaña es «En vivo» (mosaico de la IA). Con
         `on_demand`, la lista trae todas las cámaras y la que se elige se abre (se ve y se analiza) en esta PC."""
         if not self.open or self.main_built:
@@ -263,6 +264,7 @@ class Ventana:
         tk, ttk = self.tk, self.ttk
         self.analyze = analyze
         self.on_demand = on_demand
+        self.seller = seller  # vendedor (2 dic): solo mira (sin «✎ Marcar zonas» ni la pestaña «Clientes»)
         # cabecera blanca: logo, nombre, estado y, a la derecha, el menú del usuario (la Oficina le suma «Buscar
         # actualización» y, si hay versión nueva, el botón para actualizar)
         top = ttk.Frame(self.root, padding=(14, 8), style="Cabecera.TFrame")
@@ -311,7 +313,7 @@ class Ventana:
             btns.pack(fill="x", pady=6)
             if not on_demand:  # a demanda no: abriría todas las cámaras de golpe
                 ttk.Button(btns, text="Todas", command=self._select_all).pack(side="left", padx=(0, 4))
-            if on_demand:  # las zonas de la cámara que se está mirando, sin ir a «Clientes»
+            if on_demand and not seller:  # las zonas de la cámara que se está mirando, sin ir a «Clientes»
                 ttk.Button(btns, text="✎ Marcar zonas", command=self._zones).pack(side="left", padx=(0, 4))
             ttk.Button(btns, text="Cerrar todas" if on_demand else "Ninguna",
                        command=self._select_none).pack(side="left")
@@ -497,7 +499,8 @@ class Ventana:
             if not tiles and self.on_demand:  # nada elegido: qué hacer, en palabras (una sola vez, no en cada cuadro)
                 if not self._empty:
                     self._empty, self._photo = True, None
-                    self.canvas.configure(image="", text=EMPTY_TEXT)
+                    # (el vendedor no tiene «Clientes»: sin la última línea)
+                    self.canvas.configure(image="", text=EMPTY_TEXT.rsplit("\n\n", 1)[0] if self.seller else EMPTY_TEXT)
                 if note:
                     self.info.configure(text=note)
                 return

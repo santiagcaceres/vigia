@@ -1,6 +1,7 @@
-"""Rol «Vendedor» (2 dic, pedido del dueño para un vendedor: «solamente ver en vivo y sacar reportes de clientes»).
-Mira por la web las métricas (con el PDF) y la imagen en vivo con la IA de todos los clientes. No cambia nada, no ve
-alertas, ni los datos de conexión de las cámaras, ni los de contacto de los clientes, y no usa la app."""
+"""Rol «Vendedor» (2 dic, pedido del dueño para un vendedor: «solamente ver en vivo y sacar reportes de clientes»; «el
+usuario es para la app de escritorio»). En la app: «En vivo» (su PC abre las cámaras para mirarlas, también con la IA de
+esa PC) y «Reportes» (métricas y PDF); en la web, lo mismo. No cambia nada, no ve alertas, ni los datos de conexión de
+las cámaras en las listas, ni los de contacto de los clientes, y su PC no analiza ni sube nada."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -66,7 +67,6 @@ def test_el_vendedor_no_toca_nada_ni_ve_alertas_ni_claves(app):
     no = [("get", "/api/events"), ("get", "/api/events/1"), ("get", "/api/events/1/snapshot"),
           ("get", "/api/events/1/clip"), ("get", "/api/reports"),
           ("get", f"/api/cameras/{cam['id']}/secret"), ("get", "/api/users"), ("get", "/api/agents"),
-          ("post", "/api/agent/session"), ("get", "/api/app/download"),
           ("put", f"/api/clients/{cl['id']}"), ("delete", f"/api/clients/{cl['id']}"),
           ("post", "/api/cameras"), ("put", f"/api/cameras/{cam['id']}"), ("delete", f"/api/cameras/{cam['id']}"),
           ("post", "/api/cameras/analyze"), ("put", f"/api/clients/{cl['id']}/zone-limits"),
@@ -89,3 +89,37 @@ def test_una_app_vieja_no_le_cambia_el_rol_al_vendedor(app):
                                              "known_roles": ["admin", "entrenador", "vendedor", "cliente"]})
     assert r.json()["role"] == "entrenador"
     assert v.get("/api/me").status_code == 401  # cambio de rol: se cierra su sesión
+
+
+def test_la_app_del_vendedor_solo_mira(app):
+    from server.db import Camera, CredentialAccess
+
+    a, v, cl, cam, u = _setup(app)
+    r = v.post("/api/agent/session")
+    assert r.status_code == 200, r.text
+    pc = TestClient(app, headers={"X-Agent-Token": r.json()["token"]})
+    # la lista de «En vivo» y abrir una cámara para verla (con su conexión, queda registrado)
+    assert [c["name"] for c in pc.get("/api/agent/catalog").json()["cameras"]] == ["Caja"]
+    seen = pc.post("/api/agent/view", json={"camera_ids": [cam["id"]]})
+    assert seen.status_code == 200, seen.text
+    assert seen.json()["cameras"][0]["connection"]["host"] == "almacen.ddns.net"
+    with app.state.Session() as s:
+        assert [(x.camera_id, x.what, x.user_id) for x in s.query(CredentialAccess)] == [(cam["id"], "view", u["id"])]
+    assert pc.get("/api/agent/config").status_code == 200
+    assert pc.post("/api/agent/status", json={"cameras": []}).status_code == 200
+    # su PC no se queda con ninguna cámara para analizar (aunque la pida)
+    a.post("/api/cameras/analyze", json={"camera_ids": [cam["id"]], "analyze": False})
+    assert pc.put("/api/agent/watch", json={"camera_ids": [cam["id"]]}).json()["camera_ids"] == []
+    with app.state.Session() as s:
+        assert s.get(Camera, cam["id"]).agent_id is None
+    # y no ajusta, ni sube alertas, imágenes, métricas o cuadros en vivo
+    for method, path, body in [("post", "/api/agent/tune", {"camera_id": cam["id"]}),
+                               ("post", "/api/agent/metrics", {"buckets": []}),
+                               ("post", f"/api/agent/cameras/{cam['id']}/preview", None),
+                               ("post", f"/api/agent/cameras/{cam['id']}/live-url", None),
+                               ("post", "/api/agent/events", None), ("get", "/api/agent/jobs", None),
+                               ("get", "/api/agent/alarms/next", None)]:
+        r = getattr(pc, method)(path, **({"json": body} if body is not None else {}))
+        assert r.status_code == 403, (path, r.status_code, r.text)
+    # la app se baja y se actualiza con su usuario
+    assert v.get("/api/app/update").status_code in (200, 502)

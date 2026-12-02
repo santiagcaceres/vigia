@@ -54,6 +54,7 @@ const APP_WIN = (primary) => `<a class="btn${primary ? " primary" : ""}" href="/
 const APP_MAC = (primary) => `<a class="btn${primary ? " primary" : ""}" href="/api/app/download?plataforma=mac">Descargar la app para Mac</a>`;
 const APP_BUTTON = IS_MAC ? `${APP_MAC(true)} ${APP_WIN(false)}` : `${APP_WIN(true)} ${APP_MAC(false)}`;
 /** El aviso arriba de las métricas de los administradores: lo demás va en la app. */
+const sellerNote = () => `<div class="panel app-note"><span>Las cámaras en vivo con la IA y los reportes también están en la <b>app de escritorio</b>. Entrá con este mismo usuario.</span><span class="spacer"></span>${APP_BUTTON}</div>`;
 const appNote = () => `<div class="panel app-note"><span>Lo demás (clientes, cámaras, alertas, entrenamiento) se hace en la <b>app de escritorio</b>. Entrá con este mismo usuario.</span><span class="spacer"></span>${APP_BUTTON}</div>`;
 
 async function api(method, path, body, opts = {}) {
@@ -575,7 +576,7 @@ async function metricsView(v, clientId) {
   const showWait = plans.includes("comercio") && m.by_camera.some((c) => measures(c, "comercio") && waitTotal(waitZones(c)).n);
   const showPosts = plans.includes("empleados") && m.by_camera.some((c) => measures(c, "empleados") && postZones(c).length);
   v.innerHTML = `
-    ${isAdmin() ? appNote() : ""}
+    ${isAdmin() ? appNote() : isSeller() ? sellerNote() : ""}
     <div class="row"><h1>${seesAll() ? "Métricas" : `Resumen de ${esc(client.name)}`}</h1>
       ${seesAll() ? `<select id="m-client" class="inline-select">${options(S.clients.map((c) => [c.id, c.name]), clientId)}</select>` : ""}
       <span class="spacer"></span>${period(1)}${period(7)}${period(30)}
