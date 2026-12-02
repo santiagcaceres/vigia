@@ -12,6 +12,11 @@ on:
         description: "Versión a publicar en Releases (ej. 1.0.0). Vacío = solo artefacto"
         required: false
         default: ""
+      solo_mac:
+        description: "Solo la de Mac, para sumarla a una versión ya publicada (si GitHub no tuvo una Mac libre)"
+        type: boolean
+        required: false
+        default: false
   push:
     tags: ["agente-v*"]
 
@@ -22,6 +27,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ !inputs.solo_mac }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -118,13 +124,17 @@ jobs:
 
   release:
     needs: [build, build-mac]
-    # sale aunque la de Mac falle (con la de Windows sola); nunca sin la de Windows
-    if: always() && needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/agente-v') || inputs.version != '')
+    # sale aunque la de Mac falle (con la de Windows sola); una versión nueva nunca sin la de Windows. Con «solo_mac»
+    # suma la de Mac a la versión ya publicada (2 dic: GitHub canceló la de Mac de la 1.55.0 por falta de Macs libres)
+    if: >-
+      always() && (startsWith(github.ref, 'refs/tags/agente-v') || inputs.version != '') &&
+      (needs.build.result == 'success' || (inputs.solo_mac && needs.build-mac.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
+        if: needs.build.result == 'success'
         with:
           name: AnaliticaCritica-windows
       - uses: actions/download-artifact@v4
@@ -137,8 +147,15 @@ jobs:
           TAG: ${{ startsWith(github.ref, 'refs/tags/agente-v') && github.ref_name || format('agente-v{0}', inputs.version) }}
           NOTES: "App de escritorio de Analítica Crítica. Windows: descomprimir y abrir VigiaAgente.exe (queda como «Analítica Crítica.exe»). Mac (Apple Silicon): descomprimir, arrastrar «Analítica Crítica» a Aplicaciones y la primera vez abrirla con clic derecho → Abrir (o Configuración del Sistema → Privacidad y seguridad → «Abrir igual»). Para actualizar: botón «Buscar actualización» dentro de la app; la sesión se conserva."
         run: |
-          files="AnaliticaCritica-windows.zip"
-          [ -f AnaliticaCritica-mac.zip ] && files="$files AnaliticaCritica-mac.zip"
+          files=""
+          for f in AnaliticaCritica-windows.zip AnaliticaCritica-mac.zip; do [ -f "$f" ] && files="$files $f"; done
           ls -la $files
-          gh release create "$TAG" $files --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Agente $TAG" --notes "$NOTES" --latest
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name' > ya.txt 2>/dev/null; then
+            # la versión ya existe: se suma lo que le falta, sin tocar lo que ya tenía (la app puede estar bajándolo)
+            for f in $files; do
+              if grep -qx "$f" ya.txt; then echo "ya estaba: $f"; else gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY"; fi
+            done
+          else
+            gh release create "$TAG" $files --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Agente $TAG" --notes "$NOTES" --latest
+          fi
