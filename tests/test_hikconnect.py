@@ -35,10 +35,17 @@ class FakeHikConnect:
             return httpx.Response(200, json={"errorCode": "0", "data": {"camera": [
                 {"id": "res-1", "name": "Caja", "channelNo": 1, "device": {"devInfo": {"serialNo": "F12345678"}}},
                 {"id": "res-2", "name": "Puerta", "channelNo": 2, "device": {"devInfo": {"serialNo": "F12345678"}}}]}})
+        if path.endswith("/platform/v1/streamtoken/get"):
+            assert req.method == "GET"
+            return httpx.Response(200, json={"errorCode": "0", "data": {
+                "appToken": "tok-reproductor", "streamAreaDomain": "https://isaopen.example"}})
         if path.endswith("/live/address/get"):
             if body["resourceId"] == "res-enc" and not body.get("code"):
                 return httpx.Response(200, json={"errorCode": "EVZ60019",
                                                  "message": "Encryption is enabled and parameter code is empty"})
+            if body.get("protocol") == 1:  # EZOPEN
+                return httpx.Response(200, json={"errorCode": "0", "data": {
+                    "url": f"ezopen://open.ezviz.com/{body['deviceSerial']}/{body['resourceId']}.live"}})
             return httpx.Response(200, json={"errorCode": "0", "data": {
                 "url": f"https://hls.example/{body['resourceId']}/t{body['type']}.m3u8?token=abc"}})
         return httpx.Response(404)
@@ -641,3 +648,62 @@ def _walk(w):
     for ch in w.winfo_children():
         yield ch
         yield from _walk(ch)
+
+
+def test_sesion_ezopen_para_la_prueba_del_reproductor(app, fake):
+    """2 dic: una máquina de análisis pide lo que necesita el reproductor de Hikvision (EZUIKit) para ver el vivo por
+    EZOPEN (H.265 o cifrado): token del reproductor, su dominio y el link ezopen://, de cualquier cámara por Hik-Connect
+    (es para probar cámaras que todavía no se analizan). Una PC ajena, no; queda registrado."""
+    with TestClient(app) as c:
+        c.post("/api/login", json={"username": ADMIN[0], "password": ADMIN[1]})
+        cid = c.post("/api/clients", json={"name": "Minas", "hc_app_key": "clave", "hc_secret": "secreto"}).json()["id"]
+        base = {"client_id": cid, "name": "Puerta", "brand": "hikconnect", "channel": 2, "hpp_serial": "F12345678"}
+        cam = c.post("/api/cameras", json=base).json()
+        key = c.post("/api/analysis/pool-key").json()["key"]
+        tok = TestClient(app).post("/api/agent/enroll", json={"key": key, "name": "vm-1", "instance_id": "i-1"}).json()
+        h = {"X-Agent-Token": tok["token"]}
+        r = c.post(f"/api/agent/cameras/{cam['id']}/ezopen", json={}, headers=h)
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert out["url"] == "ezopen://open.ezviz.com/F12345678/res-2.live"
+        assert out["token"] == "tok-reproductor" and out["domain"] == "https://isaopen.example"
+        assert out["template"] == "pcLive" and out["camera"] == "Puerta" and out["client"] == "Minas"
+        sent = [b for u, b in fake.calls if u.endswith("/live/address/get")][-1]
+        assert sent["protocol"] == 1 and sent["type"] == "1" and sent["quality"] == "2" and "code" not in sent
+        # la calidad principal y el código de verificación (cifrado prendido) se pasan
+        c.post(f"/api/agent/cameras/{cam['id']}/ezopen", json={"quality": "main", "code": "ABCDEF"}, headers=h)
+        sent = [b for u, b in fake.calls if u.endswith("/live/address/get")][-1]
+        assert sent["quality"] == "1" and sent["code"] == "ABCDEF"
+        # un código con cosas raras no pasa
+        assert c.post(f"/api/agent/cameras/{cam['id']}/ezopen", json={"code": "AB C"}, headers=h).status_code == 422
+        # cifrado prendido sin código: 409 con el motivo
+        enc = c.post("/api/cameras", json={**base, "name": "Cifrada", "channel": 5}).json()
+        from server.db import Camera  # noqa: PLC0415
+        with app.state.Session() as s:
+            s.get(Camera, enc["id"]).hc_resource_id = "res-enc"
+            s.commit()
+        r = c.post(f"/api/agent/cameras/{enc['id']}/ezopen", json={}, headers=h)
+        assert r.status_code == 409 and "código de verificación" in r.json()["detail"]
+        assert c.post(f"/api/agent/cameras/{enc['id']}/ezopen", json={"code": "ABCDEF"}, headers=h).status_code == 200
+        # para comparar con nuestro camino, la máquina también pide el link de siempre, solo diciendo que es la prueba
+        assert c.post(f"/api/agent/cameras/{cam['id']}/stream-url", json={"protocol": "flv"}, headers=h).status_code == 403
+        r = c.post(f"/api/agent/cameras/{cam['id']}/stream-url", json={"protocol": "flv", "prueba": True}, headers=h)
+        assert r.status_code == 200 and r.json()["protocol"] == "flv"
+        assert c.post(f"/api/agent/cameras/{cam['id']}/stream-url", headers=h, json={
+            "kind": "playback", "prueba": True, "start": "2026-12-01T10:00:00", "end": "2026-12-01T10:01:00"}
+        ).status_code == 403  # (la grabación, no)
+        # una PC central que no es la dueña de la cámara, no
+        otra = c.post("/api/agents", json={"name": "otra", "client_id": None}).json()
+        assert c.post(f"/api/agent/cameras/{cam['id']}/stream-url", json={"prueba": True},
+                      headers={"X-Agent-Token": otra["token"]}).status_code == 403
+        assert c.post(f"/api/agent/cameras/{cam['id']}/ezopen", json={},
+                      headers={"X-Agent-Token": otra["token"]}).status_code == 403
+        # una cámara por IP, no
+        ip = c.post("/api/cameras", json={"client_id": cid, "name": "IP", "brand": "hikvision", "host": "203.0.113.9",
+                                          "username": "vigia", "password": "clave-larga-1"}).json()
+        assert c.post(f"/api/agent/cameras/{ip['id']}/ezopen", json={}, headers=h).status_code == 422
+        # queda registrado
+        from server.db import CredentialAccess  # noqa: PLC0415
+        with app.state.Session() as s:
+            whats = [a.what for a in s.query(CredentialAccess).filter(CredentialAccess.camera_id == cam["id"])]
+        assert whats.count("ezopen") >= 2 and "prueba" in whats

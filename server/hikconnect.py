@@ -35,7 +35,7 @@ log = logging.getLogger("vigia.hikconnect")
 # Servidores por región. Se prueban en orden hasta que uno acepta las credenciales (o se usa el
 # que se cargó en el cliente, ej. el dominio que muestra el navegador al entrar al portal).
 # `protocol` de /video/v1/live/address/get (los de la plataforma de EZVIZ que Hik-Connect envuelve)
-PROTOCOLS = {"hls": 2, "rtmp": 3, "flv": 4}
+PROTOCOLS = {"hls": 2, "rtmp": 3, "flv": 4, "ezopen": 1}  # EZOPEN: solo con su reproductor (EZUIKit), ver ezopen_session
 REGION_URLS = ("https://isa.hikcentralconnect.com", "https://ius.hikcentralconnect.com",
                "https://ieu.hikcentralconnect.com", "https://isgp.hikcentralconnect.com")
 # `type` de /video/v1/live/address/get: 1 vivo, 2 grabación del disco del grabador, 3 grabación en la nube (guía
@@ -171,6 +171,17 @@ class HikConnect:
             return token, area
         raise HikConnectError("Hik-Connect no aceptó la clave de la API. " + " · ".join(errors))
 
+    def _get(self, path: str, what: str) -> dict:
+        token, area = self._token()
+        try:
+            r = self.http.get(f"{area}{path}", headers={"Token": token})
+        except httpx.HTTPError as exc:
+            raise HikConnectError(f"{what}: sin conexión con Hik-Connect ({exc})") from exc
+        if r.status_code == 401:
+            with _lock:
+                _tokens.pop(self._key, None)
+        return _ok(r, what)
+
     def _post(self, path: str, body: dict, what: str) -> dict:
         token, area = self._token()
         try:
@@ -238,3 +249,28 @@ class HikConnect:
             log.warning("Hik-Connect: sin url en la respuesta: %s", str(data)[:500])
             raise HikConnectError("Hik-Connect no devolvió el link de video")
         return url
+
+    def ezopen_session(self, resource_id: str, serial: str, quality: str = "sub", code: str | None = None,
+                       expire: int = 3600) -> dict:
+        """PRUEBA (2 dic): lo que necesita el reproductor de Hikvision para navegador (EZUIKit) para ver el vivo por
+        EZOPEN, el formato con el que se ve aunque el grabador mande H.265 o tenga el cifrado de video prendido (con el
+        código de verificación de la etiqueta del grabador). HLS y FLV no sirven en esos casos. Igual que el proyecto
+        abierto «hikconnect-ppr-demo» (que lo usa en vivo contra Hik-Connect for Teams):
+        `platform/v1/streamtoken/get` da {appToken, streamAreaDomain} y `live/address/get` con protocol 1 da el
+        link `ezopen://…` (en `url`; la guía dice `playUrl`). Devuelve {url, token, domain}: el token es del
+        reproductor (no es el SecretKey ni el token de la API)."""
+        st = self._get("/api/hccgw/platform/v1/streamtoken/get", "token del reproductor")
+        try:
+            url = self.stream_url(resource_id, serial, "live", quality, expire=expire, code=code, protocol="ezopen")
+        except HikConnectError as exc:
+            if "EVZ60019" in str(exc) or "cifrado" in str(exc):
+                raise HikConnectError("El grabador tiene el cifrado de video prendido: para EZOPEN hace falta el código "
+                                      "de verificación de su etiqueta (6 letras mayúsculas).") from exc
+            raise
+        token, domain = st.get("appToken"), str(st.get("streamAreaDomain") or "").rstrip("/")
+        if not token or not domain.startswith("https://"):
+            log.warning("Hik-Connect: token del reproductor incompleto (campos: %s)", ",".join(sorted(st)))
+            raise HikConnectError("Hik-Connect no devolvió el token del reproductor")
+        if not url.startswith("ezopen://"):
+            log.warning("Hik-Connect: el link EZOPEN no empieza con ezopen:// (%s…)", url[:12])
+        return {"url": url, "token": token, "domain": domain}

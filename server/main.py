@@ -659,8 +659,17 @@ class StreamUrlIn(BaseModel):
     kind: Literal["live", "playback", "cloud"] = "live"
     quality: Literal["sub", "main"] = "sub"
     protocol: Literal["hls", "flv", "rtmp"] = "hls"  # (las apps viejas no lo mandan: HLS, como siempre)
+    # PRUEBA (2 dic, tools/ezopen_prueba.py --comparar): una máquina de análisis pide el link de una cámara que no
+    # analiza, para comparar nuestro camino con el reproductor EZOPEN en la misma cámara. Queda registrado
+    prueba: bool = False
     start: str | None = None  # hora local del grabador, ISO
     end: str | None = None
+
+
+class EzopenIn(BaseModel):
+    quality: Literal["sub", "main"] = "sub"
+    # código de verificación del grabador (etiqueta; solo si tiene el cifrado de video prendido). No se guarda
+    code: str | None = Field(None, max_length=32, pattern=r"^[A-Za-z0-9]*$")
 
 
 class ZoneIn(BaseModel):
@@ -3117,6 +3126,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "analysis": analysis,
         }
 
+    def hc_resource(s, c: Camera, api: hikconnect.HikConnect) -> str:
+        """El id de la cámara en Hik-Connect. Si no se eligió al cargarla, se busca por serie del grabador y canal (y
+        se guarda)."""
+        if not c.hc_resource_id:
+            cams = [x for x in api.cameras() if x["serial"].upper() == (c.hpp_serial or "").upper()]
+            pick = next((x for x in cams if x["channel"] == c.channel), None)
+            if pick is None and len(cams) >= c.channel and all(x["channel"] is None for x in cams):
+                pick = cams[c.channel - 1]  # sin número de canal en la respuesta: por orden
+            if pick is None:
+                raise hikconnect.HikConnectError(
+                    f"No encontré el canal {c.channel} del grabador {c.hpp_serial} en Hik-Connect "
+                    f"({len(cams)} cámaras de esa serie). ¿Está agregado al equipo?")
+            c.hc_resource_id = pick["id"]
+            s.commit()
+        return c.hc_resource_id
+
     def hc_stream_url(s, c: Camera, kind: str, quality: str = "sub", start: datetime | None = None,
                       end: datetime | None = None, protocol: str = "hls") -> str:
         """Link de video de una cámara por Hik-Connect. Si no se eligió la cámara de Hik-Connect, la busca
@@ -3124,17 +3149,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client = s.get(Client, c.client_id)
         api = hc_client(client)
         try:
-            if not c.hc_resource_id:
-                cams = [x for x in api.cameras() if x["serial"].upper() == (c.hpp_serial or "").upper()]
-                pick = next((x for x in cams if x["channel"] == c.channel), None)
-                if pick is None and len(cams) >= c.channel and all(x["channel"] is None for x in cams):
-                    pick = cams[c.channel - 1]  # sin número de canal en la respuesta: por orden
-                if pick is None:
-                    raise hikconnect.HikConnectError(
-                        f"No encontré el canal {c.channel} del grabador {c.hpp_serial} en Hik-Connect "
-                        f"({len(cams)} cámaras de esa serie). ¿Está agregado al equipo?")
-                c.hc_resource_id = pick["id"]
-                s.commit()
+            hc_resource(s, c, api)
             # sin `code`: con el cifrado de video prendido Hikvision no entrega HLS aunque se mande el código
             # (EVZ60019; solo sirve para su reproductor EZOPEN). Hay que apagar el cifrado en el grabador.
             url = api.stream_url(c.hc_resource_id, c.hpp_serial or "", kind, quality, start, end,
@@ -3185,11 +3200,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """La PC central pide un link de video nuevo (las cámaras por Hik-Connect no tienen IP ni puertos)."""
         c = get_or_404(s, Camera, cam_id, "Cámara")
         if not agent_owns(ag, c):
-            try:
-                u = watcher(s, ag)  # la app de un usuario del equipo puede mirar cualquier cámara
-            except HTTPException:
-                raise HTTPException(403, "La cámara no es de esta PC") from None
-            log_credentials(s, ag, u, [c.id], "stream", request)
+            if body.prueba and ag.kind == "servidor" and body.kind == "live":
+                log_credentials(s, ag, None, [c.id], "prueba", request)
+            else:
+                try:
+                    u = watcher(s, ag)  # la app de un usuario del equipo puede mirar cualquier cámara
+                except HTTPException:
+                    raise HTTPException(403, "La cámara no es de esta PC") from None
+                log_credentials(s, ag, u, [c.id], "stream", request)
         if c.brand != "hikconnect":
             raise HTTPException(422, "La cámara no está configurada por Hik-Connect")
         try:
@@ -3202,6 +3220,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(502, str(exc)) from exc
         # el formato que se pidió (así la máquina sabe si el servidor ya entiende FLV y RTMP)
         return {"url": url, "protocol": body.protocol if body.kind == "live" else "hls"}
+
+    @app.post("/api/agent/cameras/{cam_id}/ezopen")
+    def agent_ezopen(cam_id: int, body: EzopenIn, request: Request, ag: Agent = Depends(current_agent),
+                     s=Depends(db)) -> dict:
+        """PRUEBA (2 dic, tools/ezopen_prueba.py): lo que necesita el reproductor de Hikvision para navegador (EZUIKit)
+        para ver el vivo de una cámara por Hik-Connect en formato EZOPEN, con el que se ve aunque mande H.265 o tenga
+        el cifrado prendido. Lo puede pedir una máquina de análisis (de cualquier cámara por Hik-Connect: es para
+        probar cámaras que todavía no se analizan), la PC o máquina que la analiza y la app de un usuario del equipo.
+        Queda registrado como un pedido de datos de la cámara."""
+        c = get_or_404(s, Camera, cam_id, "Cámara")
+        user = None
+        if not agent_owns(ag, c) and ag.kind != "servidor":
+            try:
+                user = watcher(s, ag)
+            except HTTPException:
+                raise HTTPException(403, "La cámara no es de esta PC") from None
+        if c.brand != "hikconnect":
+            raise HTTPException(422, "La cámara no está configurada por Hik-Connect")
+        log_credentials(s, ag, user, [c.id], "ezopen", request)
+        client = s.get(Client, c.client_id)
+        try:
+            api = hc_client(client)
+        except hikconnect.HikConnectError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        try:
+            out = api.ezopen_session(hc_resource(s, c, api), c.hpp_serial or "", body.quality, body.code or None)
+        except hikconnect.HikConnectError as exc:
+            code = 409 if "código de verificación" in str(exc) else 502
+            raise HTTPException(code, str(exc)) from exc
+        finally:
+            api.close()
+        return {**out, "template": "pcLive", "camera": c.name, "client": client.name if client else ""}
 
     @app.post("/api/agent/status")
     def agent_status(payload: dict, ag: Agent = Depends(current_agent), s=Depends(db)) -> dict:

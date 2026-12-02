@@ -269,6 +269,34 @@ la nueva en ese archivo (`VIGIA_POOL_KEY=`, sin pegarla en ningún chat) y `sudo
 Deshacer las partes nuevas: `sudo systemctl disable --now vigia-maquina@5 vigia-maquina@6 vigia-maquina@7
 vigia-maquina@8` (y en la app, Máquinas → quitarlas).
 
+### Prueba: cámaras de Hik-Connect con el reproductor EZOPEN (2 dic 2026)
+
+`tools/ezopen_prueba.py`: abre cámaras de Hik-Connect con el reproductor de Hikvision para navegador (EZUIKit, el que usa
+el portal) en un navegador sin pantalla en esta máquina, le saca 5 fotos por segundo al video y les pasa la IA de
+siempre. Mide cuánto procesador cuesta y qué ve la IA, y con `--comparar` abre la misma cámara por nuestro camino (FLV o
+HLS) para comparar. No guarda ni manda alertas, métricas ni imágenes, y no toca el análisis de las cámaras de los
+clientes (corre con prioridad baja). No cuesta nada en AWS: no crea nada; el video que entra por el NAT de Tigo es poco
+(unos 40 MB por cámara cada 5 minutos).
+
+**1. Una vez, como root** (instala Playwright, el navegador y sus librerías del sistema, y el reproductor, en
+`/var/lib/vigia/ezopen`, unos 400 MB):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/santiagcaceres/vigia/main/tools/ezopen_prueba.py -o /tmp/ezopen_prueba.py && sudo /opt/vigia/.venv/bin/python /tmp/ezopen_prueba.py --preparar
+```
+
+Si dice que apt está ocupado (la actualización automática de Ubuntu), esperar unos minutos y repetir.
+
+**2. La prueba** (5 minutos con Entrada y Caja mostrador de Minas; tarda ~7 en total):
+
+```bash
+sudo -u vigia -H bash -c 'cd /opt/vigia && .venv/bin/python /tmp/ezopen_prueba.py --camaras 7,29 --minutos 5 --comparar'
+```
+
+Lo que hay que pasar es el bloque «RESULTADO» del final (también queda en `/var/lib/vigia/ezopen/resultado.txt`). No
+muestra claves ni links. Con una cámara de un grabador con el cifrado de video prendido, sumar `--codigo` (pide el código
+de verificación de la etiqueta del grabador; no se muestra ni se guarda). Borrar todo: `sudo rm -rf /var/lib/vigia/ezopen`.
+
 ## 1. Antes de crear nada (con Tigo)
 
 1. Cuenta de AWS con nosotros como administradores, en **N. Virginia (`us-east-1`)**.

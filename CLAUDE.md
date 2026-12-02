@@ -403,6 +403,30 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   al terminar (cambiar de alerta lo cancela). Se escribe como «.guardando.mp4» y se renombra al final. Nombre sugerido
   `alerta_<cliente>_<cámara>_<fecha>_<hora>_<tipo>_con_IA.mp4` (`oficina.alert_video_name`) en Descargas. Pruebas:
   `tests/test_alertas_reproductor.py` (las de Tk con el venv de python3.12 y `xvfb-run`).
+- **Prueba: Hik-Connect con el reproductor EZOPEN (2 dic, el dueño: «la competencia entra por Hik-Connect, desde su
+  portal, con costos parecidos a los nuestros; probá cuánto consume y si mide igual»).** Las 4 cámaras de Hik-Connect que
+  se analizaban estaban caídas (Minas 7 «Data error EVZ49999»; Minas 29 y Sanfer 145/146: la segunda calidad en H.265, que
+  por HLS/FLV no se lee), y el portal de Hik-Connect for Teams las mostraba bien: su reproductor (EZUIKit, npm
+  `ezuikit-js`, ISC) decodifica dentro del navegador (WASM), también H.265 y el video cifrado (con el código de
+  verificación). **Servidor:** `POST /api/agent/cameras/{id}/ezopen` (`EzopenIn`: quality, code) → `HikConnect.ezopen_session`:
+  `GET /api/hccgw/platform/v1/streamtoken/get` {appToken, streamAreaDomain} + `live/address/get` con protocol 1 (EZOPEN,
+  en `url`) → {url, token, domain, template}; lo pide una máquina de análisis de cualquier cámara por Hik-Connect, la dueña
+  o la app de un usuario del equipo; queda en `credential_access` (`what="ezopen"`); cifrado sin código = 409. Método
+  copiado del proyecto abierto «hikconnect-ppr-demo» (ArmandoBaca, Next.js, verificado en vivo contra Hik-Connect for
+  Teams). `StreamUrlIn.prueba` deja a una máquina pedir el link de siempre (solo vivo) de una cámara que no analiza
+  (`what="prueba"`; `credential_access.what` es varchar(12)). **Máquina:** `tools/ezopen_prueba.py` (`--preparar` como
+  root: Playwright 1.63 + Chromium headless shell con sus librerías + ezuikit 9.0.26 y 8.2.7 con la huella de npm, todo
+  en `/var/lib/vigia/ezopen`; la prueba como vigia, `nice 10`): página local con COOP/COEP (SharedArrayBuffer), plantilla
+  «simple», foto del canvas 5 veces por segundo (`--captura sdk` = `capturePicture`), la IA de las máquinas (detector y
+  postura compartidos, `CentroidTracker`), 15 s solo reproduciendo para separar decodificar de sacar fotos, reconexión si
+  el reproductor da error; `--comparar` abre la misma cámara por FLV/HLS con OpenCV. Informe: video que llega, cuadros
+  analizados y distintos, cortes, personas, tamaño, confianza, postura, ms de la IA y procesadores del navegador contra
+  nuestro camino. **Probado acá solo con un reproductor de mentira** (un .webm en un canvas: el sandbox no llega a
+  Hik-Connect): de punta a punta, y que el EZUIKit de verdad carga aislado y arranca su decodificador. Con el de mentira
+  el navegador gastó ~0,16-0,2 procesadores por cámara solo reproduciendo (VP8 640x360): lo real (H.265 en WASM) hay que
+  medirlo. Pasos: `deploy/aws/TIGO.md` («Prueba: cámaras de Hik-Connect…»). Prueba: `tests/test_ezopen_prueba.py`
+  (`VIGIA_PW=<carpeta con playwright>` para la de punta a punta). Si anda y conviene, lo siguiente sería un `CameraWorker`
+  que lea así (hoy es solo una prueba).
 - **Qué mide y de qué avisa cada cámara, a la vista (11 nov, el dueño con la app 1.43.1: «en cliente no tengo la opción
   para saber qué se mide, qué alertas salen… y dónde está lo que avisa cuando ve a alguien fuera de hora, ¿cómo lo
   desactivo?»; app 1.46.0).** Solo la app. En «Clientes», la lista de cámaras tiene siempre **«Mide»** y **«Avisa de»**
