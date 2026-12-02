@@ -15,6 +15,7 @@ se usa al principio de todo, antes de cargar OpenCV y el detector.
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 log = logging.getLogger("vigia.arranque")
@@ -28,10 +29,14 @@ EXTRACT_SHARE = 70  # hasta qué parte de la barra llega mientras se descomprime
 
 _t0 = time.monotonic()  # cuando arrancó Python (lo de antes, descomprimir, no se puede medir desde acá)
 
-try:  # solo existe dentro del .exe armado con pantalla de carga
-    import pyi_splash  # type: ignore[import-not-found]
-except ImportError:  # con Python, o un .exe sin pantalla de carga
-    pyi_splash = None
+pyi_splash = None
+# solo dentro del .exe armado con pantalla de carga (el cargador deja _PYI_SPLASH_IPC). En la app de Mac (sin pantalla de
+# carga) importarlo igual anda, pero antes escribe un error falso («The environment does not allow connecting…»)
+if os.environ.get("_PYI_SPLASH_IPC"):
+    try:
+        import pyi_splash  # type: ignore[import-not-found]
+    except ImportError:
+        pyi_splash = None
 
 
 def abierta() -> bool:

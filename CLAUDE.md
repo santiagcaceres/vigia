@@ -403,6 +403,26 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   al terminar (cambiar de alerta lo cancela). Se escribe como «.guardando.mp4» y se renombra al final. Nombre sugerido
   `alerta_<cliente>_<cámara>_<fecha>_<hora>_<tipo>_con_IA.mp4` (`oficina.alert_video_name`) en Descargas. Pruebas:
   `tests/test_alertas_reproductor.py` (las de Tk con el venv de python3.12 y `xvfb-run`).
+- **App para Mac (2 dic, el dueño: «necesito que la app se pueda descargar en Mac»; app 1.55.0).** Solo Apple Silicon
+  (M1 en adelante, macOS 11+): se arma en `macos-15` de GitHub, en el mismo workflow que la de Windows
+  (`.github/workflows/agente-windows.yml`, ahora «App de escritorio (Windows y Mac)»; trabajo `build-mac`; si falla, la
+  versión sale solo con la de Windows). `agente_pc.spec` en Mac: «Analítica Crítica.app» (onedir + `BUNDLE`, programa
+  `Contents/MacOS/AnaliticaCritica`, ícono PNG → .icns con Pillow, `NSRequiresAquaSystemAppearance`: la ventana de Tk
+  no se lleva con el modo oscuro), **sin pantalla de carga** (PyInstaller no la tiene en Mac; `arranque` solo importa
+  `pyi_splash` si está `_PYI_SPLASH_IPC`). `--autoprueba` (`agente_pc.py`): el workflow comprueba que la .app carga la IA,
+  la postura y abre la ventana. `.zip` con `ditto` (`AnaliticaCritica-mac.zip`, ~88 MB; .app 213 MB) + `LEEME.txt`
+  (`agent/LEEME-mac.txt`). **Datos y sesión** en `~/Library/Application Support/Analítica Crítica` (`__main__.home_dir`:
+  la .app no se escribe y al actualizarse se reemplaza entera). **Actualizar** (`actualizar.install_mac`):
+  `/api/app/update?plataforma=mac` (el servidor elige `mac.zip`; si esa versión no lo trae, `version` vacía), `ditto -x
+  -k`, la que corre pasa a «….viejo.app» (se borra al abrir la nueva), reabre con `open -n`; abierta desde Descargas
+  («App Translocation», solo lectura) pide moverla a Aplicaciones. Mac: letra Helvetica Neue, ventana `zoomed`, clic
+  derecho = `<Button-2>` (`estilo.RIGHT_CLICK`). Web: botones de descarga de Windows y Mac (el de la computadora que se
+  usa, en azul). **Sin firma de Apple** (cuesta US$ 99 por año): la primera vez se abre con clic derecho → Abrir, o
+  Configuración del Sistema → Privacidad y seguridad → «Abrir igual»; las actualizaciones con el botón no lo vuelven a
+  pedir (se bajan sin «cuarentena»). La IA corre en el procesador (onnxruntime trae CoreML: sin probar). Probado en la
+  Mac de GitHub (arma, la autoprueba pasa, la firma ad-hoc es válida); **nunca en una Mac de verdad**: lo que falta ver
+  ahí es la ventana con el mouse y el trackpad, «Ver con la IA», el reproductor y la actualización. Intel: no (habría
+  que sumar otro armado). Pruebas: `tests/test_actualizar.py`.
 - **Prueba: Hik-Connect con el reproductor EZOPEN (2 dic, el dueño: «la competencia entra por Hik-Connect, desde su
   portal, con costos parecidos a los nuestros; probá cuánto consume y si mide igual»).** Las 4 cámaras de Hik-Connect que
   se analizaban estaban caídas (Minas 7 «Data error EVZ49999»; Minas 29 y Sanfer 145/146: la segunda calidad en H.265, que
