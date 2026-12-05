@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 
 from core.gestos import GESTURE_TYPES
-from core.rules import HURTO_IA
+from core.rules import HURTO_IA, UNFILTERED_TYPES
 from core.scorer import LEGACY_NAMES, NEGATIVE_LABELS, POSITIVE_LABELS, VECTOR_NAMES, vectorize
 
 MIN_TOTAL = 30
@@ -40,6 +40,8 @@ def build_dataset(events: list[dict], names: tuple[str, ...] = VECTOR_NAMES) -> 
                                                                                       np.ndarray]:
     X, y, groups = [], [], []
     for e in events:
+        if e.get("type") in UNFILTERED_TYPES:  # agresiones y caídas: el filtro de hurtos nunca las descarta
+            continue
         if e["label"] in POSITIVE_LABELS:
             y.append(1)
         elif e["label"] in NEGATIVE_LABELS:

@@ -82,7 +82,9 @@ def test_constantes_y_nombres_del_contrato():
 def test_el_tipo_de_evento_va_al_final_y_el_filtro_viejo_sigue_andando():
     from core.scorer import LEGACY_NAMES, VECTOR_NAMES, Scorer
 
-    assert EVENT_TYPES[-1] == HURTO_IA == "hurto_ia" and HURTO_IA_NAME == "Posible hurto (IA de movimientos)"
+    # (después vinieron las agresiones y caídas del plan «Violencia y acoso», 5 dic: también al final)
+    assert EVENT_TYPES[8:] == (HURTO_IA, "agresion", "caida") and HURTO_IA == "hurto_ia"
+    assert HURTO_IA_NAME == "Posible hurto (IA de movimientos)"
     assert EVENT_TYPES[:8] == ("salida_sin_pago", "merodeo", "zona_restringida", "fuera_de_horario", "alarma_dvr",
                                "mano_bolsillo", "mano_ropa", "mano_bolsa")  # el orden de siempre
     assert RULE_PRIORITY.index(HURTO_IA) == RULE_PRIORITY.index(MANO_BOLSA) + 1 and SEVERITY[HURTO_IA] == "alta"
@@ -91,8 +93,7 @@ def test_el_tipo_de_evento_va_al_final_y_el_filtro_viejo_sigue_andando():
                             "max_shelf_dwell_s", "shelf_visits", "path_len", "mean_speed", "people_in_scene", "bbox_h",
                             "has_time", "hour_sin", "hour_cos", "regla=salida_sin_pago", "regla=merodeo",
                             "regla=zona_restringida", "regla=fuera_de_horario", "regla=alarma_dvr")
-    assert VECTOR_NAMES[-1] == "regla=hurto_ia" and VECTOR_NAMES[:-1] == tuple(
-        n for n in VECTOR_NAMES if n != "regla=hurto_ia")
+    assert VECTOR_NAMES[-3:] == ("regla=hurto_ia", "regla=agresion", "regla=caida")
     n = len(LEGACY_NAMES)
     old = Scorer({"vector_names": list(LEGACY_NAMES), "mean": [0.0] * n, "scale": [1.0] * n, "coef": [0.0] * n,
                   "intercept": -5.0, "threshold": 0.5})

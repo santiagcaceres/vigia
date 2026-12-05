@@ -100,7 +100,8 @@ def analyze_clip(video: str, config: dict, detector: Detector, scorer: Scorer | 
     zones, rule_cfg = parse_config(config)
     detector = tuned(detector, DetectionConfig.from_dict((config or {}).get("detection")))
     engine = RuleEngine(zones, rule_cfg)
-    gestures = pose is not None and engine.gestures is not None
+    # (los gestos y las agresiones y caídas del plan «Violencia y acoso» miran la postura)
+    gestures = pose is not None and (engine.gestures is not None or engine.aggression is not None)
     theft = theft_detector((config or {}).get("ia_hurto"), zones) if pose is not None else None
     posture = gestures or theft is not None
     tracker = CentroidTracker()
@@ -137,7 +138,7 @@ def analyze_clip(video: str, config: dict, detector: Detector, scorer: Scorer | 
                 res.max_people = max(res.max_people, len(dets))
             tracks = tracker.update(dets, ts, frame)
             if posture:
-                look(pose, frame, tracks, rule_cfg.gestures.min_height(h))
+                look(pose, frame, tracks, rule_cfg.pose_min_height(h))
             events = engine.update(tracks, ts, (w, h), wall, objects)
             feats = engine.current_features(tracks, ts, (w, h), wall)
             if theft is not None:

@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Violencia y acoso: cómo grabar las escenas de prueba</title>
+<style>
+  @page { size: A4; margin: 14mm 15mm 14mm 15mm; }
+  :root { --ink:#1b1f24; --muted:#5b6470; --line:#d9dee5; --accent:#011b5d; --ok:#2f8f46; --warn:#b7791f; --bad:#c0392b; --bg:#f4f6f8; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Inter, Arial, sans-serif; color: var(--ink); font-size: 10.2pt; line-height: 1.42; margin: 0; }
+  h1 { font-size: 21pt; margin: 0 0 2px; letter-spacing: -0.3px; color: #fff; line-height: 1.15; }
+  h2 { font-size: 14pt; margin: 13px 0 6px; color: var(--accent); page-break-after: avoid; }
+  h3 { font-size: 11.8pt; margin: 10px 0 4px; color: var(--accent); page-break-after: avoid; }
+  p { margin: 5px 0; }
+  ul, ol { margin: 5px 0 5px 20px; padding: 0; }
+  li { margin: 2px 0; }
+  .hero { background: var(--accent); color: #fff; border-radius: 10px; padding: 13px 20px; display: flex; gap: 18px;
+          align-items: center; margin-bottom: 14px; }
+  .hero img { width: 64px; height: 64px; }
+  .hero .brand { font-size: 10pt; letter-spacing: 2px; text-transform: uppercase; opacity: .85; font-weight: 700; }
+  .hero .sub { font-size: 12.5pt; opacity: .92; margin-top: 4px; }
+  .lead { font-size: 11pt; }
+  .flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0 6px; page-break-inside: avoid; }
+  .flow div { border: 1px solid var(--line); border-top: 4px solid var(--accent); border-radius: 8px; padding: 8px 10px;
+              font-size: 9.8pt; background: #fff; }
+  .flow b { display: block; color: var(--accent); font-size: 10.6pt; margin-bottom: 2px; }
+  .box { border: 1px solid var(--line); border-left: 5px solid var(--accent); padding: 8px 13px; margin: 9px 0; border-radius: 7px;
+         page-break-inside: avoid; }
+  .box.ok { border-left-color: var(--ok); }
+  .box.warn { border-left-color: var(--warn); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; page-break-inside: avoid; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px; font-size: 9.8pt; }
+  .card h3 { margin-top: 0; }
+  .card.good { border-top: 4px solid var(--ok); }
+  .card.meh { border-top: 4px solid var(--warn); }
+  .yes { color: var(--ok); font-weight: 700; }
+  .no { color: var(--bad); font-weight: 700; }
+  table { border-collapse: collapse; width: 100%; margin: 7px 0; font-size: 10pt; page-break-inside: avoid; }
+  th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: var(--bg); }
+  td.k { width: 34%; font-weight: 600; }
+  .key { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; page-break-inside: avoid; }
+  .key div { background: var(--bg); border-radius: 8px; padding: 7px 11px; }
+  .key b { color: var(--accent); font-size: 11.5pt; }
+  .steps { counter-reset: s; list-style: none; margin: 6px 0; padding: 0; }
+  .steps li { counter-increment: s; position: relative; padding-left: 32px; margin: 3px 0; page-break-inside: avoid; }
+  .steps li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 50%;
+                      background: var(--accent); color: #fff; text-align: center; line-height: 24px; font-weight: 700; font-size: 10pt; }
+  .muted { color: var(--muted); }
+  .small { font-size: 9.2pt; }
+  .pb { page-break-before: always; }
+  table { page-break-inside: auto; } tr { page-break-inside: avoid; } p.small { page-break-inside: avoid; }
+  code { font-family: Consolas, "DejaVu Sans Mono", monospace; font-size: 9pt; background: var(--bg); padding: 1px 4px; border-radius: 4px; }
+  .foot { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 8.8pt; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<div class="hero">
+  <img src="../public/img/logo-blanco.png" alt="">
+  <div>
+    <div class="brand">Analítica Crítica · uso interno</div>
+    <h1>Violencia y acoso: cómo grabar las escenas de prueba</h1>
+    <div class="sub">Para medir cuánto acierta el detector antes de ofrecerlo, y ajustarlo</div>
+  </div>
+</div>
+
+<p class="lead">El plan <b>«Violencia y acoso»</b> avisa cuando una persona <b>agarra a otra y forcejean</b>, le da
+<b>golpes</b>, la <b>empuja</b>, o cuando alguien <b>queda en el piso</b>. Mira la postura de cada persona (el esqueleto:
+hombros, codos, muñecas, caderas, rodillas), no reconoce caras y no escucha. Hoy está probado solo con personas
+simuladas: <b>no se sabe todavía cuánto acierta con video real</b>. Para saberlo hay que grabar escenas actuadas, de
+las que tienen que avisar y de las que no, con cámaras como las de los clientes.</p>
+
+<div class="flow">
+  <div><b>1 · Preparar</b>Lugar, cámara, actores con consentimiento firmado, colchoneta y almohadillas.</div>
+  <div><b>2 · Grabar</b>Cada escena varias veces, cambiando lugar, distancia y quién hace qué.</div>
+  <div><b>3 · Anotar</b>Una planilla: archivo, segundo de inicio y de fin, qué pasa.</div>
+  <div><b>4 · Medir</b>Los pasamos por la IA: cuántas avisó, cuántas se perdió y cuántas falsas.</div>
+</div>
+
+<h2>1 · Seguridad de los actores y permisos (lo primero)</h2>
+<div class="box warn">
+<ul>
+  <li><b>Nadie se lastima.</b> Los golpes y patadas van a una <b>almohadilla de boxeo o un escudo</b> que sostiene el
+  otro actor sobre el pecho o el costado, o se frenan a centímetros. Nada a la cabeza ni a la cara.</li>
+  <li><b>Caídas sobre colchoneta</b> (de gimnasia o un colchón) y despacio la primera vez. Quien tenga problemas de
+  espalda o rodillas no se cae: hace de agresor o de testigo.</li>
+  <li>Una palabra para cortar en el acto («corte») que cualquiera puede decir.</li>
+  <li><b>Solo mayores de edad</b>, que firman antes un consentimiento: aceptan ser grabados actuando y que el video se use
+  solo para probar y entrenar el sistema, que no se publica y que pueden pedir que se borre.</li>
+  <li>En un lugar cerrado o con permiso del dueño del lugar. <b>Que no haya gente ajena</b> que pueda asustarse o
+  llamar a la policía: avisar antes a quien corresponda (encargado del local, guardia, vecinos).</li>
+  <li>Los videos <b>no van a redes ni al repositorio</b> (es público): quedan en la PC de la empresa y se borran cuando
+  ya no hacen falta.</li>
+</ul>
+</div>
+
+<h2>2 · La cámara: como las de los clientes</h2>
+<table>
+  <tr><td class="k">Mejor opción</td><td>Una cámara de verdad conectada a un grabador (como la de un cliente), y bajar la
+  grabación con «Bajar grabación…» de la app. Así el video es igual al que va a mirar la máquina.</td></tr>
+  <tr><td class="k">Si no hay</td><td>Un celular en un trípode o atado en alto, quieto, filmando en horizontal. Sin
+  zoom ni moverlo durante la toma.</td></tr>
+  <tr><td class="k">Altura y ángulo</td><td>Entre 2,5 y 3 m de alto, mirando hacia abajo en diagonal (30° a 45°), como
+  una cámara de techo. <b>No</b> desde arriba en vertical (cenital) ni con ojo de pez: así la postura no se ve.</td></tr>
+  <tr><td class="k">Tamaño de las personas</td><td>Que se vean <b>de cuerpo entero</b> y ocupen al menos <b>un cuarto del alto
+  de la imagen</b>. Más chicas, la postura no se lee bien y el detector no avisa (a propósito).</td></tr>
+  <tr><td class="k">Calidad</td><td>Como la segunda calidad que pedimos a los clientes: 640×360 o más, 8 cuadros por
+  segundo o más. Si es celular, 720p a 30 está bien (la IA toma 5 por segundo).</td></tr>
+  <tr><td class="k">Luz</td><td>La mayoría con luz de día o buena luz. Unas pocas tomas de noche (infrarrojo) para saber
+  cuánto empeora.</td></tr>
+  <tr><td class="k">Variedad</td><td>Por lo menos <b>2 lugares</b> distintos (un pasillo o local y un lugar abierto: plaza,
+  vereda, estacionamiento) y la cámara en <b>2 o 3 posiciones</b>. Que las escenas pasen cerca y lejos de la cámara, de
+  frente y de costado.</td></tr>
+</table>
+
+<h2>3 · Escenas que <span class="yes">tienen que avisar</span></h2>
+<p>Cada una dura entre 3 y 10 segundos. Antes y después de cada escena, <b>10 a 15 segundos de gente comportándose
+normal</b> (caminando, conversando): así se ve que no avisa antes de tiempo. Cambiar quién es el agresor y quién la
+víctima, hombres y mujeres, altos y bajos, con abrigo y sin abrigo.</p>
+<table>
+  <tr><th style="width:28%">Escena</th><th>Cómo actuarla</th><th style="width:14%">Tomas</th></tr>
+  <tr><td><b>Agarre y forcejeo</b></td><td>A toma a B del brazo o de la ropa (hombro, cintura) y no la suelta; B tira
+  para soltarse, se sacuden 2 a 5 segundos. Variantes: agarrar de los dos brazos, del cuello de la ropa, por la espalda
+  (abrazo a la fuerza).</td><td>20 o más</td></tr>
+  <tr><td><b>Golpes</b></td><td>A le da 2 o 3 golpes de puño o con la palma a B en el torso o el brazo (contra la
+  almohadilla). Variante: un solo golpe fuerte y B se sacude o se dobla.</td><td>20 o más</td></tr>
+  <tr><td><b>Patadas</b></td><td>A patea a B en las piernas o el costado (contra la almohadilla).</td><td>10</td></tr>
+  <tr><td><b>Empujón</b></td><td>A empuja a B con las dos manos en el pecho o la espalda; B retrocede de golpe uno o dos
+  pasos (o cae a la colchoneta).</td><td>20 o más</td></tr>
+  <tr><td><b>Persona en el piso</b></td><td>Alguien cae (empujado, tropieza o se desmaya) y <b>se queda en el piso</b> 5 a
+  10 segundos. Caer de costado, de espaldas y boca abajo; cerca y lejos.</td><td>20 o más</td></tr>
+  <tr><td><b>Pelea entre dos</b></td><td>Los dos se agarran y se empujan a la vez.</td><td>10</td></tr>
+</table>
+
+<h2 class="pb">4 · Escenas que <span class="no">no tienen que avisar</span></h2>
+<p>Son las que más importan para no molestar al cliente con falsas alarmas. Grabar en total <b>30 minutos o más</b>,
+mezcladas:</p>
+<div class="two">
+  <div class="card good"><ul>
+    <li>Abrazo de saludo, beso en la mejilla, palmada en la espalda o el hombro.</li>
+    <li>Caminar de la mano o del brazo; llevar a alguien del brazo para ayudarlo.</li>
+    <li>Pasar rozando en un pasillo angosto; chocarse sin querer y pedir perdón.</li>
+    <li>Discutir fuerte con gestos de manos, señalar, sin tocarse.</li>
+    <li>Darse la mano, chocar los cinco, pasarse un objeto.</li>
+  </ul></div>
+  <div class="card good"><ul>
+    <li>Agacharse a atarse los cordones o a levantar algo; sentarse en un escalón o en el piso a propósito.</li>
+    <li>Ayudar a alguien a levantarse.</li>
+    <li>Chicos jugando o corriendo (con adultos a cargo), gente bailando, estirando.</li>
+    <li>Un empleado reponiendo, barriendo, cargando cajas.</li>
+    <li>Gente parada esperando, mirando el celular, una fila.</li>
+  </ul></div>
+</div>
+
+<h2>5 · La planilla (sin esto no se puede medir)</h2>
+<p>Un archivo de Excel o de texto con una fila por escena. Al guardarlo, «CSV separado por punto y coma».</p>
+<table>
+  <tr><th>archivo</th><th>inicio</th><th>fin</th><th>que</th></tr>
+  <tr><td>toma01.mp4</td><td>0:12</td><td>0:17</td><td>agarre</td></tr>
+  <tr><td>toma01.mp4</td><td>0:41</td><td>0:42</td><td>empujon</td></tr>
+  <tr><td>toma02.mp4</td><td>0:15</td><td>0:25</td><td>caida</td></tr>
+  <tr><td>toma03.mp4</td><td></td><td></td><td>normal</td></tr>
+</table>
+<p class="small muted"><b>que</b> = agarre, golpe, empujon, caida o normal. Inicio y fin en minutos:segundos del video
+(lo que dice el reproductor). En una caída, el inicio es cuando toca el piso. Un video sin filas cuenta como «normal».
+Nombres de archivo sin datos personales (toma01, toma02…).</p>
+
+<h2>6 · Qué hacemos con eso</h2>
+<ol class="steps">
+  <li>Los videos y la planilla se pasan por la herramienta de medición (<code>python -m tools.probar_violencia
+  CARPETA --planilla marcas.csv --videos salida</code>), que corre lo mismo que la máquina de análisis.</li>
+  <li>Dice, por tipo de escena, <b>cuántas avisó y cuántas se perdió</b>, y <b>cuántas falsas alarmas por hora</b> dio
+  con las escenas normales. Guarda cada video con el esqueleto y lo que fue midiendo dibujado, para ver por qué.</li>
+  <li>Se ajustan los umbrales (cuánto tiene que durar un agarre, qué tan rápido un golpe, cuánto en el piso) y se vuelve
+  a medir hasta que el equilibrio sirva. Recién ahí se ofrece a un cliente, diciéndole cuánto acierta.</li>
+  <li>Las primeras semanas con un cliente, cada alerta la revisa una persona antes de avisar (como con los hurtos).</li>
+</ol>
+
+<h2>7 · Lo que no hace (decirlo siempre)</h2>
+<div class="box">
+<ul>
+  <li><b>No escucha:</b> una discusión fuerte o un insulto sin contacto no se detecta. Sumar audio es otro producto y
+  antes hay que consultarlo con un abogado (grabar conversaciones en lugares públicos).</li>
+  <li><b>No sabe quién es hombre o mujer ni la intención:</b> avisa de un agarre o un empujón entre cualquier persona; un
+  agarre de broma se ve igual que uno de verdad.</li>
+  <li>Falla con gente muy chica en la imagen, muy tapada (multitudes, filas apretadas), cámaras cenitales u ojo de pez,
+  y de noche con poca luz.</li>
+  <li>El acoso sin contacto (seguir a alguien, gestos, palabras) no se ve en la postura.</li>
+  <li>Taxis y remises son otro caso (cámara dentro del auto, de noche, gente sentada): se necesitan otras pruebas.</li>
+  <li>Cada aviso es un <b>indicio para revisar</b>, no una prueba.</li>
+</ul>
+</div>
+
+<div class="foot">Analítica Crítica · guía interna para las pruebas del plan «Violencia y acoso» · diciembre de 2026</div>
+
+</body>
+</html>

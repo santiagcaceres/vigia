@@ -260,9 +260,11 @@ class AIViewWorker(ViewWorker):
 
         analysis = dict(analysis or {})
         zones, rule_cfg = parse_config(analysis)
-        if analysis.get("metrics_only"):  # como en la máquina: solo métricas no mira gestos ni reglas
+        if analysis.get("metrics_only"):  # como en la máquina: solo métricas no mira gestos, agresiones ni reglas
+            from core.agresion import AggressionConfig
             from core.gestos import GestureConfig
             rule_cfg.gestures = GestureConfig()
+            rule_cfg.aggression = AggressionConfig()
         theft = self._theft_for(analysis, zones)
         with self._cfg_lock:
             self.analysis, self.zones, self.rule_cfg = analysis, zones, rule_cfg
@@ -430,7 +432,7 @@ class AIViewWorker(ViewWorker):
         tracks = self.tracker.update(dets, ts, frame)
         posed = self.pose is not None
         if posed:  # la postura de cada persona, aunque la cámara no tenga gestos: para ver cómo la capta
-            look(self.pose, frame, tracks, rule_cfg.gestures.min_height(h))
+            look(self.pose, frame, tracks, rule_cfg.pose_min_height(h))
         else:
             for t in tracks:
                 t.kpts = None

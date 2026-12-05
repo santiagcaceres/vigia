@@ -28,7 +28,7 @@ if (!token) {
       ? '<video controls playsinline autoplay muted poster="' + (d.has_snapshot ? snap : "") + '"><source src="' + clip + '" type="video/mp4"></video>'
       : (d.has_snapshot ? '<img class="poster" src="' + snap + '" alt="">' : "");
     box.innerHTML = '<div class="card">' + media + '<div class="pad">' +
-      '<span class="tag">Posible hurto</span>' +
+      '<span class="tag">' + esc(d.tag || "Posible hurto") + '</span>' +
       '<h1>' + esc(d.client_name) + (d.camera_name ? ' · ' + esc(d.camera_name) : '') + '</h1>' +
       (d.occurred_at ? '<div class="muted">' + esc(fmt(d.occurred_at)) + '</div>' : '') +
       '<p class="msg">' + esc(d.message) + '</p>' +

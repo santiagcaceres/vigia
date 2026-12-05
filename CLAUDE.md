@@ -423,6 +423,51 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   Mac de GitHub (arma, la autoprueba pasa, la firma ad-hoc es válida); **nunca en una Mac de verdad**: lo que falta ver
   ahí es la ventana con el mouse y el trackpad, «Ver con la IA», el reproductor y la actualización. Intel: no (habría
   que sumar otro armado). Pruebas: `tests/test_actualizar.py`.
+- **Plan «Violencia y acoso» (5 dic, el dueño: «otro servicio, detectar situaciones de acoso en lugares públicos y otro
+  de acoso en taxis, remis. Un hombre agarrando una mujer o una discusión fuerte»; después: «ponele violencia/acoso a los
+  nombres de alertas y planes»; app 1.57.0).** Se empezó por lugares públicos (taxis es otro producto: cámara adentro,
+  de noche, gente sentada). Avisa de contacto físico entre cualquier persona (no sabe el género ni la intención) y de
+  alguien en el piso; **no escucha** (una discusión sin contacto no se ve; audio = consultar a un abogado antes).
+  - **`core/agresion.py`** (Python puro, lo importa el servidor): sobre los esqueletos de YOLO-pose (`core/pose.py`, la
+    misma postura de los gestos), en largos de torso. Tipos de evento `agresion` («Posible violencia o acoso»: agarre o
+    forcejeo, golpes, empujón; un solo enfriamiento por pareja) y `caida` («Persona en el piso»), al final de
+    `EVENT_TYPES` (el orden es el de las variables de los modelos), severidad alta, en `UNFILTERED_TYPES`: el filtro de
+    hurtos nunca los descarta y no entrena con ellos (`training.build_dataset`, `/api/training/run` y `/summary`).
+    **Agarre**: la muñeca de A dentro de la cabeza, torso o brazo de B (más cerca del torso de B que del propio y fuera
+    de su propio cuerpo) `grab_seconds` (1,5) con movimientos bruscos (`agitation`: caderas que se mueven entre sí + manos
+    rápidas sobre lo normal de caminar). **Golpes**: muñeca o tobillo rápido (`strike_speed`, 4 torsos/s) que termina en
+    el cuerpo del otro; 2 en 4 s, o 1 y el otro se sacude (un golpe que se queda apoyado no cuenta). **Empujón**: contacto
+    en el torso con B quieto y B se aleja de golpe (`push_speed`). **Caída**: de parado a una caja baja (60 % de la altura
+    parado), torso a 55° o más o caja ancha, caderas cerca del piso (`HIPS_LOW`), `fall_seconds` (2); sin el borde de la
+    imagen (salir por abajo no es caerse) y aunque el seguimiento cambie el número. No avisa con personas de menos de 90
+    px en un cuadro de 360 (`min_person_px`). `AggressionConfig` (`from_dict` estricto o tolerante, `to_dict(compact)`,
+    `all_on()`), `AggressionEngine.update/progress`. Integrado en `RuleEngine` (`rule_cfg.aggression`, `pose_needed`,
+    `RuleEvent.others`: el clip sigue a las dos personas), el `Analyzer` (`aggression`, `wants_pose`), alarmas
+    (`clip_analysis`), «Configurar…» (`Tuner.aggr_on`, renglones naranja «AGARRA A #2 1.2/1.5s», «GOLPES A #2 1/2»,
+    «EN EL PISO 1.4/2.0s») y «Ver con la IA». Pruebas: `tests/test_agresion.py` (esqueletos simulados: agarre, abrazo
+    tranquilo, de la mano, golpes, señalar, empujón, rozarse al pasar, caída, agacharse, sentarse, salir por abajo,
+    acostarse despacio).
+  - **Plan `violencia`** («Violencia y acoso», corto «Violencia/acoso»; en clientes y cámaras; una app vieja no lo
+    conoce y el servidor lo conserva, `keep_unknown_plans`). `camera_analysis`: con el plan manda `analysis["agresion"]`
+    (aparte, una máquina sin actualizar lo ignora) y la cámara **no es «solo métricas»** aunque no mida hurtos (alertas
+    con clip, 5 cuadros/s; sin hurto, sin las reglas ni los gestos de hurto); mira la postura y pesa como con gestos
+    (`pool.uses_pose`). Las alarmas del grabador también sirven (`store_alarm`). Mira toda la imagen: no hacen falta
+    zonas. Sin interruptor por clase (agarre, golpe…) todavía: se prende o apaga con el plan de la cámara («Qué mide…»).
+  - **Lo que ve cada uno:** app: el plan en el cliente y en «Qué mide», «Avisa de: Violencia/acoso y caídas», los
+    nombres de alerta y, en una alerta de violencia, los botones «1 · Confirmada · 2 · Dudosa · 3 · Normal · 4 · Falsa
+    alarma» (por dentro las mismas etiquetas: `hurto` = pasó de verdad; `label_name`). Web: la sección «Violencia y
+    acoso» en el resumen del cliente (`/api/stats` trae `theft` y `security` aparte; «Alertas de hurto» ya no las cuenta),
+    «Confirmada/Dudosa» en sus alertas. PDF: sección «Violencia y acoso» (y las de hurto sin estas). Aviso al cliente
+    (link, mail, «Incidentes»): «Posible violencia o acoso» / «Persona en el piso» (`services.notice_tag`; el texto por
+    defecto también). Telegram del operador con su nombre.
+  - **Probado:** con esqueletos simulados y, de punta a punta con el detector y la postura de verdad, con un video armado
+    con una persona de una foto de prueba que cae (avisó a los 2 s) y que camina (nada). **Nunca con video real de una
+    pelea, un agarre o una caída: no se sabe cuánto acierta.** Para medirlo: guía para grabar escenas actuadas
+    (`docs/guia-grabacion-violencia.html` + `.pdf`: seguridad de los actores y consentimiento, cámara como las de los
+    clientes, escenas que sí y que no, planilla) y `python -m tools.probar_violencia CARPETA --planilla marcas.csv
+    --videos salida [--ajuste grab_seconds=1.0 …]` (lo mismo que la máquina; dice por clase cuántas avisó, cuántas se
+    perdió y falsas alarmas por hora, y guarda los videos con lo que vio). Los videos actuados no van al repo. Las
+    máquinas lo usan desde la actualización de la noche. Prueba: `tests/test_plan_violencia.py`.
 - **Prueba: Hik-Connect con el reproductor EZOPEN (2 dic, el dueño: «la competencia entra por Hik-Connect, desde su
   portal, con costos parecidos a los nuestros; probá cuánto consume y si mide igual»).** Las 4 cámaras de Hik-Connect que
   se analizaban estaban caídas (Minas 7 «Data error EVZ49999»; Minas 29 y Sanfer 145/146: la segunda calidad en H.265, que
@@ -2126,6 +2171,8 @@ La alerta automática de "hay clip para revisar" va al **operador**, no al clien
   de tomar algo, pero con un solo hurto real para probar: **no se sabe todavía cuánto acierta**. Falla con cámaras
   cenitales u ojo de pez, de noche (infrarrojo), con personas chicas o de espaldas, y la bolsa propia del cliente o el
   celular pueden dar falsas alarmas. Cada evento es un indicio para revisar, **no una prueba**.
+- **Violencia y acoso (desde el 5 dic):** probado solo con esqueletos simulados y un video armado; no escucha, no
+  sabe la intención (un agarre de broma es igual a uno de verdad) y falla con gente chica, tapada o de noche.
 - **La precisión nunca se midió con video real.** Es lo primero del piloto.
 - Probado con un video real de noticiero: detecta a la persona en el 86 % de los cuadros y
   dispara "merodeo", pero no "ve" el gesto del hurto.

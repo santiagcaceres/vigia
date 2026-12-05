@@ -42,6 +42,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
+from core.agresion import AGRESION, CAIDA, AggressionConfig
 from core.analyzer import ZONE_COLORS, annotate, line_label_at
 from core.deteccion import DEFAULT_SENSITIVITY, FAR_PASSES, MAX_SENSITIVITY, DetectionConfig
 from core.detectors import Detection, Detector, tuned
@@ -80,7 +81,8 @@ ZONE_TEXT = {"shelf": "gondola", "checkout": "caja", "exit": "salida", "restrict
 ALERT_TEXT = {"salida_sin_pago": "SALIDA SIN PAGO", "zona_restringida": "ZONA RESTRINGIDA",
               "fuera_de_horario": "FUERA DE HORARIO", MANO_BOLSILLO: "POSIBLE OCULTAMIENTO (BOLSILLO)",
               MANO_ROPA: "POSIBLE OCULTAMIENTO (ROPA)", MANO_BOLSA: "POSIBLE OCULTAMIENTO (BOLSA)",
-              HURTO_IA: "POSIBLE HURTO (IA DE MOVIMIENTOS)"}
+              HURTO_IA: "POSIBLE HURTO (IA DE MOVIMIENTOS)", AGRESION: "POSIBLE VIOLENCIA O ACOSO",
+              CAIDA: "PERSONA EN EL PISO"}
 REGION_TEXT = {"bolsillo": "BOLSILLO", "ropa": "ROPA", "bolsa": "BOLSA"}
 REGION_PLACE = {"bolsillo": "al bolsillo", "ropa": "a la ropa", "bolsa": "a la bolsa"}
 BAG_CONF = 0.3  # bolsos para «mano en la bolsa» con la misma confianza que las máquinas (core/pose.detect_with_bags)
@@ -130,7 +132,7 @@ def with_gestures(analysis: dict, gestures: dict | None) -> dict:
     else:
         a.pop("gestures", None)
     if blocked is None and (a.get("rules") or {}).get("enabled_rules") == []:
-        a["metrics_only"] = not on
+        a["metrics_only"] = not on and not a.get("agresion")  # (con «Violencia y acoso» la cámara siempre da alertas)
     return a
 
 
@@ -349,8 +351,9 @@ class Tuner:
         """Zonas y reglas nuevas: se recalcula todo lo ya analizado (sin volver a detectar). ValueError si están mal."""
         zones, rule_cfg = parse_config(analysis)
         metrics_only = bool(analysis.get("metrics_only"))
-        if metrics_only:  # como en las máquinas (Analyzer sin clips): solo métricas no mira gestos
+        if metrics_only:  # como en las máquinas (Analyzer sin clips): solo métricas no mira gestos ni agresiones
             rule_cfg.gestures = GestureConfig()
+            rule_cfg.aggression = AggressionConfig()
         # la IA de movimientos de hurto: la de las máquinas (nunca en solo métricas; un modelo de otra versión, no)
         ia_spec = theft_spec(analysis, metrics_only)
         # la detección no vuelve a detectar lo ya analizado: rige para lo que se analice desde ahora
@@ -369,7 +372,7 @@ class Tuner:
             self.zones, self.rule_cfg = zones, rule_cfg
             self.metrics_only = metrics_only
             self.ia_spec = ia_spec
-            if (rule_cfg.gestures.enabled or ia_spec is not None) and not metrics_only:
+            if (rule_cfg.pose_needed or ia_spec is not None) and not metrics_only:
                 # con gestos (o la IA de hurtos, que mira la postura en ventanas de 3 s) la máquina analiza a 5 cuadros
                 # por segundo o más (camera_fps del servidor): probar igual
                 self.process_fps = max(MIN_GESTURE_FPS, self.process_fps)
@@ -409,6 +412,11 @@ class Tuner:
         return bool(self.rule_cfg.gestures.enabled)
 
     @property
+    def aggr_on(self) -> bool:
+        """La cámara mira agresiones y caídas (plan «Violencia y acoso»)."""
+        return bool(self.rule_cfg.aggression.enabled)
+
+    @property
     def ia_on(self) -> bool:
         """La cámara tiene la IA de movimientos de hurto (un modelo activo que esta versión puede usar)."""
         return self.ia_spec is not None
@@ -417,7 +425,7 @@ class Tuner:
         """Hay gestos (o la IA de hurtos) pero lo ya analizado se hizo sin mirar la postura: para verlos hay que volver
         a analizar (en vivo, se ven desde ahora)."""
         with self._lock:
-            return ((self.gestures_on or self.ia_on) and not self.pose_missing
+            return ((self.gestures_on or self.ia_on or self.aggr_on) and not self.pose_missing
                     and any(not s.posed for s in self.samples))
 
     def _new_theft(self) -> TheftWatch | None:
@@ -626,8 +634,8 @@ class Tuner:
         dets, objs = self._detect(frame, gest or ia)
         tracks = self.tracker.update(dets, ts, frame)
         # el mínimo es relativo al alto del cuadro: lo mismo que en la máquina aunque se pruebe con el stream principal
-        min_px = self.rule_cfg.gestures.min_height(frame.shape[0])
-        posed = (gest or ia) and self._pose_for() is not None
+        min_px = self.rule_cfg.pose_min_height(frame.shape[0])
+        posed = (gest or ia or self.aggr_on) and self._pose_for() is not None
         if posed:  # postura de cada persona (lo caro): se guarda con el cuadro y no se vuelve a mirar
             look(self.pose, frame, tracks, min_px)
         else:
@@ -980,14 +988,15 @@ class Tuner:
         if any(z.type == "entrance" and not z.direction and not z.line for z in self.zones):
             out.append("La entrada está marcada como una zona sin sentido: cuenta igual a los que entran y a los que "
                        "salen. En «✎ Marcar zonas», elegila y tocá «Pasar a línea» (o borrala y marcá la línea).")
-        if self.metrics_only or (not rules and not g.enabled and not self.ia_on):
+        if self.metrics_only or (not rules and not g.enabled and not self.ia_on and not self.aggr_on):
             why = gestures_blocked(self.analysis) or "el tipo de cámara no usa reglas"
             out.append(f"Esta cámara no da alertas: es «solo métricas» ({why}).")
         elif not self.zones:
             out.append("No hay zonas: no se puede disparar ninguna regla. Dibujá góndolas, caja y salida con «✎ Marcar zonas»."
                        + (" Los gestos sí miran sin zonas (con las góndolas marcadas dan menos falsas alarmas)."
                           if g.enabled else "")
-                       + (" La IA de movimientos de hurto también mira sin zonas." if self.ia_on else ""))
+                       + (" La IA de movimientos de hurto también mira sin zonas." if self.ia_on else "")
+                       + (" Las agresiones y caídas («Violencia y acoso») miran sin zonas." if self.aggr_on else ""))
         else:
             if SALIDA_SIN_PAGO in rules and "shelf" not in types:
                 out.append("Sin zona «Góndola» no hay «tomó algo» (ni «salida sin pago»).")
@@ -1263,6 +1272,7 @@ def draw_counts(out: np.ndarray, zones: list[Zone], counts: dict | None) -> None
             y += step
 
 
+AGGR_COLOR = (0, 165, 255)  # naranja: lo que va midiendo de una agresión o una caída (rojo al llegar)
 IA_COLOR = (255, 255, 255)  # el puntaje de la IA de hurtos sobre el recuadro (en rojo si pasa el umbral)
 
 
@@ -1334,6 +1344,8 @@ def draw(img: np.ndarray, s: Sample, mark: dict, zones: list[Zone], cfg: RuleCon
                               (0, 0, 255) if dwell + 1e-6 >= need else GESTURE_COLOR))
         if g.get("reaching"):
             lines.append(("ESTIRA EL BRAZO", GESTURE_COLOR))
+        for text, over in info.get("aggr") or ():  # agresiones y caídas (plan «Violencia y acoso»)
+            lines.append((text, (0, 0, 255) if over else AGGR_COLOR))
         if g.get("took_ago") is not None:  # tomó algo hace poco (brazo al estante y vuelta): cuenta para los gestos
             lines.append((f"TOMO ALGO ({g['took_ago']:.0f}s)", (0, 140, 255)))
         elif info.get("took") and SALIDA_SIN_PAGO in cfg.enabled_rules:

@@ -12,8 +12,15 @@ import math
 
 import numpy as np
 
-from .gestos import GESTURE_TYPES
-from .rules import EVENT_TYPES, HURTO_IA
+from .rules import (
+    ALARMA_DVR,
+    EVENT_TYPES,
+    FUERA_DE_HORARIO,
+    MERODEO,
+    SALIDA_SIN_PAGO,
+    UNFILTERED_TYPES,
+    ZONA_RESTRINGIDA,
+)
 
 log = logging.getLogger("vigia.scorer")
 
@@ -34,9 +41,10 @@ GESTURE_FEATURES = ("gesture_dwell_s", "since_take_s", "takes", "reaches", "wris
                     "pose_ok_ratio")
 # las variables de antes de los gestos (29 oct), en el mismo orden: un modelo entrenado sin ejemplos de gestos usa
 # solo estas, así lo siguen usando los agentes que todavía no se actualizaron (piden exactamente esta lista). Los tipos
-# que se sumaron después (la IA de movimientos de hurto, 9 nov) tampoco van: esta lista no cambia nunca
-LEGACY_NAMES = tuple(n for n in FEATURE_NAMES if n not in GESTURE_FEATURES) + tuple(
-    f"regla={r}" for r in EVENT_TYPES if r not in GESTURE_TYPES and r != HURTO_IA)
+# que se sumaron después (la IA de movimientos de hurto, 9 nov; agresiones y caídas, 5 dic) tampoco van: esta lista no
+# cambia nunca
+LEGACY_TYPES = (SALIDA_SIN_PAGO, MERODEO, ZONA_RESTRINGIDA, FUERA_DE_HORARIO, ALARMA_DVR)
+LEGACY_NAMES = tuple(n for n in FEATURE_NAMES if n not in GESTURE_FEATURES) + tuple(f"regla={r}" for r in LEGACY_TYPES)
 
 POSITIVE_LABELS = ("hurto", "sospechoso")
 NEGATIVE_LABELS = ("normal", "falso_positivo")
@@ -67,7 +75,8 @@ class Scorer:
         if not names or unknown:
             raise ValueError("El modelo fue entrenado con otras variables; reentrenar")
         self.names = names
-        self.known_types = {n[6:] for n in names if n.startswith("regla=")}
+        # (las agresiones y caídas no se filtran nunca, aunque un modelo las haya visto)
+        self.known_types = {n[6:] for n in names if n.startswith("regla=")} - set(UNFILTERED_TYPES)
         self.spec = spec
         self.mean = np.array(spec["mean"], dtype=np.float64)
         self.scale = np.array(spec["scale"], dtype=np.float64)

@@ -28,7 +28,16 @@ LABELS = {"salida_sin_pago": "Posible hurto: salió sin pasar por caja", "merode
           "mano_ropa": "Posible ocultamiento: mano dentro de la ropa",
           "mano_bolsa": "Posible ocultamiento: mano en la bolsa",
           # la IA de movimientos de hurto (core/hurto_ia.py), entrenada con los clips marcados en la app
-          "hurto_ia": "Posible hurto (IA de movimientos)"}
+          "hurto_ia": "Posible hurto (IA de movimientos)",
+          # plan «Violencia y acoso» (core/agresion.py)
+          "agresion": "Posible violencia o acoso (agarre, golpes o empujón)",
+          "caida": "Persona en el piso (posible caída)"}
+# el rótulo del aviso al cliente (link, mail, «Incidentes» de la web): no decir «hurto» si es una agresión o una caída
+NOTICE_TAGS = {"agresion": "Posible violencia o acoso", "caida": "Persona en el piso"}
+
+
+def notice_tag(event_type: str | None) -> str:
+    return NOTICE_TAGS.get(event_type or "", "Posible hurto")
 
 
 def _telegram(token: str, chat_id: str, text: str, snapshot: bytes | None, timeout: float) -> None:
@@ -122,7 +131,7 @@ class ClientNotifier:
                 elif ch == "whatsapp":
                     self._whatsapp(client.contact_whatsapp, full)
                 elif ch == "email":
-                    self._email(client.contact_email, client.name, message, link)
+                    self._email(client.contact_email, client.name, message, link, notice_tag(ev.type))
                 elif ch == "webhook":
                     if why := probe.public_https_url(client.webhook_url):  # (otra vez al mandar: el nombre pudo cambiar)
                         raise ValueError(f"Webhook: {why}")
@@ -148,7 +157,7 @@ class ClientNotifier:
                        auth=(self.twilio_sid, self.twilio_token), timeout=self.timeout)
         r.raise_for_status()
 
-    def _email(self, to: str, client_name: str, message: str, link: str) -> None:
+    def _email(self, to: str, client_name: str, message: str, link: str, tag: str = "Posible hurto") -> None:
         html = (f"<p>{message}</p>"
                 f'<p><a href="{link}" style="background:#b91c1c;color:#fff;padding:10px 16px;'
                 f'border-radius:8px;text-decoration:none">Ver el clip</a></p>'
@@ -156,7 +165,7 @@ class ClientNotifier:
         r = httpx.post("https://api.resend.com/emails",
                        headers={"Authorization": f"Bearer {self.resend_key}"},
                        json={"from": self.email_from, "to": [to],
-                             "subject": f"Analítica Crítica · posible hurto en {client_name}", "html": html},
+                             "subject": f"Analítica Crítica · {tag.lower()} en {client_name}", "html": html},
                        timeout=self.timeout)
         r.raise_for_status()
 

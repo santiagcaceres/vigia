@@ -28,11 +28,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
 # core.deteccion es Python puro: el servidor no puede importar core.detectors (trae OpenCV, que Vercel no tiene)
+from core.agresion import AGGRESSION_TYPES, AggressionConfig
 from core.deteccion import DetectionConfig
 from core.gestos import ACTIVE_GESTURES, GESTURE_TYPES, RETIRED_GESTURES, GestureConfig
 from core.metrics import empty_bucket, merge_bucket, post_stats, restrict_bucket, table_stats, wait_stats
 from core.rules import (EVENT_TYPES, FUERA_DE_HORARIO, NEW_ZONE_TYPES, NO_WAIT_TYPES, RETIRED_TYPES, RULE_TYPES,
-                        TABLE_ZONE_TYPES,
+                        TABLE_ZONE_TYPES, UNFILTERED_TYPES,
                         SEVERITY, clean_rules, parse_config)
 from core.schedule import DEFAULT_MARGIN_MIN, normalize_hours
 from core.scorer import FEATURE_NAMES, LABELS
@@ -42,7 +43,7 @@ from .db import (ROLES, Agent, Alarm, AppSetting, Camera, CameraMetric, Client, 
                  FilterModel, Incident, LoginFailure, ObjectImage, ObjectJob, ObjectModel, ObjectVersion, SessionToken,
                  TheftModel, TrainingClip, User, VideoImport, iso, make_session_factory, utcnow)
 from .security import SecretBox, hash_password, needs_rehash, new_token, password_problem, token_hash, verify_password
-from .services import ClientNotifier, OperatorAlerts, active_model, parse_occurred_at
+from .services import ClientNotifier, OperatorAlerts, active_model, notice_tag, parse_occurred_at
 from .storage import LocalStorage, Storage, StorageError, SupabaseStorage
 
 log = logging.getLogger("vigia.server")
@@ -170,7 +171,7 @@ class Settings:
 
 # ---------------------------------------------------------------- esquemas
 # planes que contrata un cliente (y que cada cámara elige medir): los mismos que PLAN_NAMES, en ese orden
-PlanName = Literal["hurto", "comercio", "estacion", "empleados", "gastronomia", "objetos"]
+PlanName = Literal["hurto", "comercio", "estacion", "empleados", "gastronomia", "objetos", "violencia"]
 
 
 def _host(v: str | None) -> str | None:
@@ -243,7 +244,9 @@ class HikConnectKeyIn(BaseModel):
 PLAN_NAMES = {"hurto": "Detección de hurtos", "comercio": "Métricas de comercio", "estacion": "Estación de servicio",
               "empleados": "Seguimiento de empleados", "gastronomia": "Gastronomía",
               # objetos propios que se le enseñan a la IA (pallets…: «Entrenar objetos» de la app, 18 nov)
-              "objetos": "Conteo de objetos"}
+              "objetos": "Conteo de objetos",
+              # agresiones (agarre, golpes, empujón) y personas en el piso en lugares públicos (core/agresion.py, 5 dic)
+              "violencia": "Violencia y acoso"}
 PLAN_ORDER = tuple(PLAN_NAMES)  # hurto, comercio, estacion, empleados: así se devuelven siempre
 OLD_APP_PLANS = ("hurto", "comercio", "estacion")  # los que conocen las apps 1.38 y 1.39
 
@@ -1499,7 +1502,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
              "camera_name": cam_name, "message": r.message, "status": r.status,
              "sent_at": iso(r.sent_at), "viewed_at": iso(r.viewed_at), "expires_at": iso(r.expires_at),
              "occurred_at": iso(ev.occurred_at) if ev else None,
-             "has_clip": bool(ev and ev.clip_path), "link": report_link(r.public_token)}
+             "has_clip": bool(ev and ev.clip_path), "link": report_link(r.public_token),
+             "tag": notice_tag(ev.type if ev else None)}  # «Posible hurto», «Posible violencia o acoso»…
         if not for_client:  # el cliente no ve a qué canales ni con qué resultado se envió
             d.update(channels=r.channels or [], delivery=r.delivery or {})
         return d
@@ -2953,10 +2957,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # sin plan de hurto (o sin ninguna regla ni gesto): la cámara solo mide; no hay alertas ni clips
         # (sin cliente = video subido para entrenar: siempre con las reglas de hurto)
         no_theft = client is not None and "hurto" not in plans
+        # plan «Violencia y acoso» (core/agresion.py): agresiones y personas en el piso. Da alertas con clip como el de
+        # hurto, aunque la cámara no mida hurtos (entonces sin las reglas ni los gestos de hurto)
+        security = client is not None and "violencia" in plans
         # gestos de ocultamiento: nunca dentro de `rules` (un agente viejo rechaza nombres que no conoce en
         # enabled_rules o cooldown_seconds y deja de analizar la cámara); viajan aparte y solo si hay alguno
         gestures = GestureConfig() if no_theft else camera_gestures(c)
-        metrics_only = no_theft or (rules.get("enabled_rules") == [] and not gestures.enabled)
+        if no_theft:
+            rules["enabled_rules"] = []
+        metrics_only = not security and (no_theft or (rules.get("enabled_rules") == [] and not gestures.enabled))
         if metrics_only:
             rules["enabled_rules"] = []
         # zonas de tipos nuevos (personal, pasillo) aparte: un agente viejo no conoce el tipo y dejaría de usar todas
@@ -2974,6 +2983,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                "metrics_only": metrics_only}
         if gestures.enabled:  # compacto: solo los gestos y lo que difiere de lo de siempre (una clave nueva viaja
             out["gestures"] = gestures.to_dict(compact=True)  # solo a las cámaras que la cambiaron)
+        if security:  # aparte, como los gestos: una máquina sin actualizar no la conoce y la ignora
+            out["agresion"] = AggressionConfig.all_on().to_dict(compact=True)
         # sensibilidad y «Personas lejos»: aparte (un agente viejo la ignora) y compacta, solo si difiere de la de
         # siempre. También en las cámaras de solo métricas y en las alarmas: contar a la gente del fondo es lo que se
         # busca en un depósito grande
@@ -3596,8 +3607,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Guarda una alarma (de HPP o del propio grabador) agrupando los disparos seguidos."""
         if target and target.lower() not in ("human", "person", "persona"):
             return "no_persona_dvr"  # el propio equipo (AcuSense / SMD) dice que fue un vehículo u otra cosa
-        if cam is not None and "hurto" not in camera_plans(cam, s.get(Client, cam.client_id)):
-            return "no_mide_hurto"  # las alarmas solo sirven para buscar hurtos: esta cámara no los mide («Qué mide»)
+        if cam is not None and not {"hurto", "violencia"} & set(camera_plans(cam, s.get(Client, cam.client_id))):
+            # las alarmas solo sirven para buscar hurtos (o agresiones): esta cámara no los mide («Qué mide»)
+            return "no_mide_hurto"
         status = "pendiente" if cam else "sin_camara"
         merge = timedelta(seconds=st.alarm_merge_seconds)
         q = s.query(Alarm).filter(Alarm.device_serial == serial, Alarm.channel == channel,
@@ -3967,7 +3979,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def default_message(ev: Event, cam_name: str, client: Client) -> str:
         when = local_dt(ev.occurred_at, client.timezone).strftime("%d/%m/%Y %H:%M")
-        return (f"Detectamos una situación sospechosa (posible hurto) en la cámara «{cam_name}» "
+        what = {"agresion": "una posible situación de violencia o acoso",
+                "caida": "una persona en el piso (posible agresión o caída)"}.get(
+            ev.type, "una situación sospechosa (posible hurto)")
+        return (f"Detectamos {what} en la cámara «{cam_name}» "
                 f"el {when}. Te compartimos el clip para que lo revises.")
 
     @app.post("/api/events/{eid}/report", status_code=201)
@@ -4042,7 +4057,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client = s.get(Client, r.client_id)
         return {"client_name": client.name if client else "", "camera_name": cam.name if cam else "",
                 "message": r.message, "occurred_at": iso(ev.occurred_at) if ev else None,
-                "has_clip": bool(ev and ev.clip_path), "has_snapshot": bool(ev and ev.snapshot_path)}
+                "has_clip": bool(ev and ev.clip_path), "has_snapshot": bool(ev and ev.snapshot_path),
+                "tag": notice_tag(ev.type if ev else None)}
 
     @app.get("/api/r/{token}/clip")
     def public_report_clip(token: str, s=Depends(db)):
@@ -4144,19 +4160,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if (d2 - d1).days > 366:
             raise HTTPException(422, "Como mucho un año por vez")
         m = metrics_summary(s, client, d1, d2)
-        alerts = None
-        if "hurto" in (client.plans or ["hurto"]):
+        plans = list(client.plans or ["hurto"])
+        alerts = security = None
+        if "hurto" in plans or "violencia" in plans:
             tz = ZoneInfo(client.timezone)
             start = d1.replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
             end = (d2 + timedelta(days=1)).replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
-            labels = (s.query(Event.label, func.count(Event.id))
-                      .filter(Event.client_id == client.id, Event.alert.is_(True),
-                              Event.source.in_(("vivo", "alarma", "prueba")), Event.type.notin_(RETIRED_TYPES),
-                              Event.occurred_at >= start, Event.occurred_at < end)
-                      .group_by(Event.label).all())
-            alerts = {(label or "sin_etiqueta"): n for label, n in labels}
+            rows = (s.query(Event.type, Event.label, func.count(Event.id))
+                    .filter(Event.client_id == client.id, Event.alert.is_(True),
+                            Event.source.in_(("vivo", "alarma", "prueba")), Event.type.notin_(RETIRED_TYPES),
+                            Event.occurred_at >= start, Event.occurred_at < end)
+                    .group_by(Event.type, Event.label).all())
+            if "hurto" in plans:  # las de hurto, sin las agresiones ni las caídas (van aparte)
+                alerts = {}
+                for kind, label, n in rows:
+                    if kind not in AGGRESSION_TYPES:
+                        alerts[label or "sin_etiqueta"] = alerts.get(label or "sin_etiqueta", 0) + n
+            if "violencia" in plans:  # por tipo (agresión, caída) y por lo que dijo quien la revisó
+                security = {}
+                for kind, label, n in rows:
+                    if kind in AGGRESSION_TYPES:
+                        d = security.setdefault(kind, {})
+                        d[label or "sin_etiqueta"] = d.get(label or "sin_etiqueta", 0) + n
         from .reporte import metrics_pdf  # fpdf2 se carga solo cuando se pide un reporte
-        pdf = metrics_pdf(client.name, list(client.plans or ["hurto"]), d1.date(), d2.date(), m, alerts)
+        pdf = metrics_pdf(client.name, plans, d1.date(), d2.date(), m, alerts, security)
         fname = f"metricas_{file_safe(client.name, 'cliente')}_{d1:%Y-%m-%d}_a_{d2:%Y-%m-%d}.pdf"
         return Response(content=pdf, media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{fname}"'})
@@ -4283,9 +4310,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             q = q.where(Event.client_id == client_id)
         rows = s.execute(q).all()
         by_day = Counter(r.occurred_at.date().isoformat() for r in rows)
+        theft = [r for r in rows if r.type not in AGGRESSION_TYPES]
+        security = [r for r in rows if r.type in AGGRESSION_TYPES]  # plan «Violencia y acoso»: agresiones y caídas
         return {"days": days, "total": len(rows), "alerts": sum(1 for r in rows if r.alert),
                 "by_type": dict(Counter(r.type for r in rows)),
                 "by_label": dict(Counter(r.label or "sin_etiqueta" for r in rows)),
+                "theft": {"total": len(theft), "by_label": dict(Counter(r.label or "sin_etiqueta" for r in theft))},
+                "security": {"total": len(security), "by_type": dict(Counter(r.type for r in security)),
+                             "by_label": dict(Counter(r.label or "sin_etiqueta" for r in security))},
                 "by_camera": dict(Counter(r.name for r in rows)),
                 "by_day": [{"date": d, "count": n} for d, n in sorted(by_day.items())]}
 
@@ -4428,6 +4460,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/training/summary")
     def training_summary(_: User = Depends(staff), s=Depends(db)) -> dict:
         rows = s.execute(select(Event.client_id, Event.label, Event.source, func.count())
+                         .where(Event.type.notin_(UNFILTERED_TYPES))  # agresiones y caídas no entrenan el filtro
                          .group_by(Event.client_id, Event.label, Event.source)).all()
         names = {c.id: c.name for c in s.query(Client).all()}
         per: dict[int, dict] = {}
@@ -4499,7 +4532,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/training/run", status_code=201)
     def run_training(body: TrainIn, user: User = Depends(staff), s=Depends(db)) -> dict:
-        q = s.query(Event).filter(Event.label.isnot(None))
+        # el filtro aprende a descartar falsas alarmas de hurto: las agresiones y caídas nunca las filtra
+        q = s.query(Event).filter(Event.label.isnot(None), Event.type.notin_(UNFILTERED_TYPES))
         if body.client_id is not None:
             get_or_404(s, Client, body.client_id, "Cliente")
             q = q.filter(Event.client_id == body.client_id)

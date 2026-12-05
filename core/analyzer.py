@@ -21,7 +21,7 @@ from .gestos import MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA
 from .hurto_ia import OnlineTheftDetector, frame_record
 from .pose import detect_with_bags, look
 from .pose import draw as draw_pose
-from .rules import HURTO_IA, SEVERITY, RuleEngine, RuleEvent, Zone, parse_config
+from .rules import AGRESION, CAIDA, HURTO_IA, SEVERITY, RuleEngine, RuleEvent, Zone, parse_config
 from .scorer import Scorer
 from .tracker import CentroidTracker, Track
 
@@ -34,7 +34,8 @@ ASCII_LABELS = {"salida_sin_pago": "SALIDA SIN PAGO", "merodeo": "MERODEO",
                 "zona_restringida": "ZONA RESTRINGIDA", "fuera_de_horario": "FUERA DE HORARIO",
                 MANO_BOLSILLO: "POSIBLE OCULTAMIENTO: MANO AL BOLSILLO", MANO_ROPA: "POSIBLE OCULTAMIENTO: MANO EN LA ROPA",
                 MANO_BOLSA: "POSIBLE OCULTAMIENTO: MANO EN LA BOLSA",
-                HURTO_IA: "POSIBLE HURTO (IA DE MOVIMIENTOS)"}
+                HURTO_IA: "POSIBLE HURTO (IA DE MOVIMIENTOS)",
+                AGRESION: "POSIBLE VIOLENCIA O ACOSO", CAIDA: "PERSONA EN EL PISO"}
 
 
 @dataclass
@@ -142,7 +143,8 @@ def annotate(frame: np.ndarray, zones: list[Zone], tracks: list[Track], event: R
     for t in tracks:
         if not t.visible:
             continue
-        hot = event is not None and t.id == event.track_id
+        # (en una agresión, también la otra persona)
+        hot = event is not None and (t.id == event.track_id or t.id in getattr(event, "others", ()))
         color = (0, 0, 255) if hot else ((255, 200, 0) if t.label == "vehiculo" else (0, 255, 0))
         x1, y1, x2, y2 = (int(v) for v in t.bbox)
         cv2.rectangle(img, (x1, y1), (x2, y2), color, (3 if hot else 2) * thick)
@@ -259,14 +261,20 @@ class Analyzer:
         return self.pose is not None and self.engine.gestures is not None and self.clips
 
     @property
+    def aggression(self) -> bool:
+        """Se buscan agresiones y caídas (plan «Violencia y acoso»): hay postura y la cámara las tiene prendidas."""
+        return self.pose is not None and self.engine.aggression is not None and self.clips
+
+    @property
     def theft_ai(self) -> bool:
         """La IA de movimientos de hurto está mirando: hay modelo que sirve, postura y no es «solo métricas»."""
         return self.pose is not None and self.theft is not None and self.clips
 
     @property
     def wants_pose(self) -> bool:
-        """Hace falta la postura (gestos activados o IA de hurtos con modelo), esté cargada o no."""
-        return self.clips and (self.engine.gestures is not None or self.theft is not None)
+        """Hace falta la postura (gestos, agresiones o IA de hurtos con modelo), esté cargada o no."""
+        return self.clips and (self.engine.gestures is not None or self.engine.aggression is not None
+                               or self.theft is not None)
 
     def set_theft(self, spec) -> bool:
         """Prende, cambia o apaga la IA de movimientos de hurto en caliente (sin reconectar). El mismo modelo de antes
@@ -291,7 +299,7 @@ class Analyzer:
     def process(self, frame: np.ndarray, ts: float, wall: datetime | None = None) -> list[Finding]:
         h, w = frame.shape[:2]
         theft = self.theft_ai
-        posture = self.gestures or theft
+        posture = self.gestures or theft or self.aggression
         dets, objects = detect_with_bags(self.detector, frame, posture)
         tracks = self.tracker.update(dets, ts, frame)
         self.last_tracks = tracks
@@ -299,7 +307,7 @@ class Analyzer:
             self.frames += 1
             return []
         if posture:  # (la IA de hurtos mira a las personas del alto mínimo de los gestos, aunque no haya gestos)
-            look(self.pose, frame, tracks, self.engine.cfg.gestures.min_height(h))
+            look(self.pose, frame, tracks, self.engine.cfg.pose_min_height(h))
         else:  # sin gestos (o recién apagados) no queda un esqueleto viejo dibujado
             for t in tracks:
                 t.kpts = None
@@ -340,11 +348,12 @@ class Analyzer:
             host = self._host_clip(start, ts) if self.merge_clips else None
             if host is not None:  # cae adentro de un clip abierto: el mismo video, y sigue mientras se la vea
                 host.also.append(f.uuid)
-                host.track_ids.add(ev.track_id)
+                host.track_ids.update((ev.track_id, *ev.others))
                 host.end_ts = max(host.end_ts, ts + self.clip_post)
-            else:
+            else:  # (en una agresión, el clip sigue mientras se vea a cualquiera de las dos personas)
                 self._pending.append(_PendingClip(f.uuid, [fr for fr in self._buffer if fr[0] >= start], start,
-                                                  ts + self.clip_post, {ev.track_id}, start + self.clip_max))
+                                                  ts + self.clip_post, {ev.track_id, *ev.others},
+                                                  start + self.clip_max))
             findings.append(f)
         self.frames += 1
         return findings

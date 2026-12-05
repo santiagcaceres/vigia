@@ -69,9 +69,11 @@ log = logging.getLogger("vigia.oficina")
 
 PLAN_NAMES = {"hurto": "Detección de hurtos", "comercio": "Métricas de comercio", "estacion": "Estación de servicio",
               "empleados": "Seguimiento de empleados", "gastronomia": "Gastronomía",
-              "objetos": "Conteo de objetos"}  # (objetos propios: pestaña «Entrenar objetos»)
+              "objetos": "Conteo de objetos",  # (objetos propios: pestaña «Entrenar objetos»)
+              "violencia": "Violencia y acoso"}  # (lugares públicos: core/agresion.py, 5 dic)
 PLAN_SHORT = {"hurto": "Hurto", "comercio": "Comercio", "estacion": "Estación",
-              "empleados": "Empleados", "gastronomia": "Gastronomía", "objetos": "Objetos"}  # (columna «Mide» de las cámaras)
+              "empleados": "Empleados", "gastronomia": "Gastronomía", "objetos": "Objetos",
+              "violencia": "Violencia/acoso"}  # (columna «Mide» de las cámaras)
 # (operador = «entrenador» por dentro). Vendedor (2 dic): en la app solo «En vivo» y «Reportes» (métricas y PDF) de
 # todos los clientes, sin tocar nada
 ROLE_NAMES = {"admin": "Administrador", "entrenador": "Operador", "vendedor": "Vendedor", "cliente": "Cliente"}
@@ -180,11 +182,14 @@ def rule_blocked(rule: str, cam: dict, client: dict | None) -> str:
 
 def camera_warns(cam: dict, client: dict | None, short: bool = False) -> tuple[list[str], list[tuple[str, str]]]:
     """De qué avisa la cámara de verdad y lo que tiene prendido pero hoy no puede saltar ((nombre, por qué)). Una
-    cámara que no mide hurtos no avisa de nada."""
-    if "hurto" not in camera_measures(cam, client):
-        return [], []
-    rules, gestures = camera_alerts(cam)
+    cámara que no mide hurtos ni «Violencia y acoso» no avisa de nada."""
+    measures = camera_measures(cam, client)
     on, off = [], []
+    if "violencia" in measures:  # agresiones y caídas: miran sin zonas, en toda la imagen
+        on.append("Violencia/acoso y caídas")
+    if "hurto" not in measures:
+        return on, off
+    rules, gestures = camera_alerts(cam)
     for r, _, _ in ALERT_RULES:
         if r in rules:
             why = rule_blocked(r, cam, client)
@@ -203,8 +208,6 @@ def warns_text(cam: dict, client: dict | None) -> str:
     measures = camera_measures(cam, client)
     if not measures:
         return "—"
-    if "hurto" not in measures:
-        return "Nada (solo cuenta)"
     on, off = camera_warns(cam, client, short=True)
     if on:
         return ", ".join(on)
@@ -226,9 +229,23 @@ def blocked_note(rule: str, cams: list[dict], client: dict | None) -> str:
 TYPE_NAMES = {"salida_sin_pago": "Salida sin pago", "merodeo": "Merodeo", "zona_restringida": "Zona restringida",
               "fuera_de_horario": "Fuera de horario", "alarma_dvr": "Alarma del grabador",
               "hurto_ia": "Posible hurto (IA de movimientos)",  # core.rules.HURTO_IA (la IA de «Entrenar IA hurtos»)
+              # plan «Violencia y acoso» (core/agresion.py)
+              "agresion": "Posible violencia o acoso", "caida": "Persona en el piso",
               **GESTURE_NAMES}  # gestos de ocultamiento (postura): «Mano al bolsillo», «Mano dentro de la ropa»…
 LABEL_NAMES = {"hurto": "Hurto", "sospechoso": "Sospechoso", "normal": "Normal", "falso_positivo": "Falsa alarma"}
 LABEL_KEYS = {"1": "hurto", "2": "sospechoso", "3": "normal", "4": "falso_positivo"}
+# en una agresión o una caída (plan «Violencia y acoso») la etiqueta «hurto» quiere decir «pasó de verdad»
+SECURITY_TYPES = ("agresion", "caida")
+SECURITY_LABELS = {"hurto": "Confirmada", "sospechoso": "Dudosa"}
+
+
+def label_name(label: str | None, event_type: str | None = None, default: str = "Sin revisar") -> str:
+    """Cómo se muestra la revisión de una alerta («Hurto»; en una agresión, «Confirmada»)."""
+    if not label:
+        return default
+    if event_type in SECURITY_TYPES and label in SECURITY_LABELS:
+        return SECURITY_LABELS[label]
+    return LABEL_NAMES.get(label, label)
 ZONE_NAMES = {"shelf": "Góndola", "aisle": "Pasillo", "checkout": "Caja", "exit": "Salida", "restricted": "Restringida",
               "entrance": "Entrada (conteo)", "pump": "Surtidor", "shop": "Tienda", "staff": "Personal (empleados)",
               "table": "Mesa (gastronomía)"}
@@ -2173,13 +2190,13 @@ class Oficina:
         # «Qué mide…» y «Alertas que da…», justo arriba
         measures = camera_measures(cam, owner)
         lines = [f"Mide: {measures_text(cam, owner, short=False)}"]
-        if "hurto" in measures:
+        if "hurto" in measures or "violencia" in measures:
             on, off = camera_warns(cam, owner)
             lines.append("Avisa de: " + (", ".join(on) if on else "nada"))
             if off:
                 lines.append("No avisa: " + "; ".join(f"{name.lower()} ({why})" for name, why in off))
         elif measures:
-            lines.append("Avisa de: nada (no mide hurtos: solo cuenta)")
+            lines.append("Avisa de: nada (no mide hurtos ni «Violencia y acoso»: solo cuenta)")
         lines += [f"Estado: {state}", f"Zonas: {zones}{staff_warn}"]
         lines.append(f"Tipo: {PROFILE_NAMES.get(cam.get('profile') or 'general', '').split(' (')[0]} · "
                      f"{int(cam.get('process_fps') or 5)} cuadros por segundo · "
@@ -2266,8 +2283,8 @@ class Oficina:
         pf.grid(row=10, column=0, columnspan=2, sticky="ew", pady=8)
         for i, (p, t) in enumerate(PLAN_NAMES.items()):  # (de a dos por renglón: la ventana entra en 768 de alto)
             ttk.Checkbutton(pf, text=t, variable=plans[p]).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 24))
-        ttk.Label(pf, text="Sin «Detección de hurtos» las cámaras quedan en «solo métricas»: 2-3 cuadros por "
-                           "segundo y sin clips (mucho más barato).", foreground="#666", wraplength=560,
+        ttk.Label(pf, text="Sin «Detección de hurtos» ni «Violencia y acoso» las cámaras quedan en «solo métricas»: 2-3 "
+                           "cuadros por segundo y sin clips (mucho más barato).", foreground="#666", wraplength=560,
                   justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
         # horario del local: con el local cerrado la PC central no abre el video (ahorra internet y análisis)
@@ -2737,7 +2754,10 @@ class Oficina:
         theft_lbl = ttk.Label(mf, foreground="#666", wraplength=370, justify="left")
 
         def plans_changed() -> None:
-            if "hurto" not in cplans:
+            if "violencia" in pv and pv["violencia"].get():
+                txt = ("«Violencia y acoso» avisa si alguien agarra, golpea o empuja a otra persona, o si alguien queda en el "
+                       "piso; mira en toda la imagen (no hacen falta zonas) a 5 cuadros por segundo o más.")
+            elif "hurto" not in cplans:
                 txt = ("Este cliente no tiene «Detección de hurtos»: la cámara queda en «solo métricas» (2-3 cuadros "
                        "por segundo, sin alertas ni clips).")
             elif not pv["hurto"].get():
@@ -3705,9 +3725,11 @@ class Oficina:
         lb = ttk.Frame(right)
         lb.pack(fill="x", pady=(6, 0))
         ttk.Label(lb, text="¿Qué fue? (1 a 4)", style="Subtitulo.TLabel").pack(side="left", padx=(0, 4))
+        self.al_label_buttons = {}
         for key, lab in LABEL_KEYS.items():
-            ttk.Button(lb, text=f"{key} · {LABEL_NAMES[lab]}", takefocus=False,
-                       command=lambda l=lab: self.set_label(l)).pack(side="left", padx=3)
+            self.al_label_buttons[lab] = b = ttk.Button(lb, text=f"{key} · {LABEL_NAMES[lab]}", takefocus=False,
+                                                        command=lambda l=lab: self.set_label(l))
+            b.pack(side="left", padx=3)
         self.v.root.bind("<Key>", self._on_key, add="+")
         self.alerts: list[dict] = []
         self._clip_job = None
@@ -3730,7 +3752,7 @@ class Oficina:
             for e in self.alerts:
                 self.al_tree.insert("", "end", iid=str(e["id"]), values=(
                     fmt_date(e["occurred_at"]), e.get("client_name") or "", e.get("camera_name") or "",
-                    TYPE_NAMES.get(e["type"], e["type"]), LABEL_NAMES.get(e.get("label"), "Sin revisar")))
+                    TYPE_NAMES.get(e["type"], e["type"]), label_name(e.get("label"), e["type"])))
             self.al_count.configure(text=f"{res['total']} en total")
             goto, self._al_goto = getattr(self, "_al_goto", None), None
             if goto and self.al_tree.exists(goto):  # la que se abrió desde «Inicio»
@@ -3786,6 +3808,8 @@ class Oficina:
             return self.player.clear()
         title = TYPE_NAMES.get(e["type"], e["type"])
         self.al_title.configure(text=f"{title} · {e.get('client_name')} · {e.get('camera_name')}")
+        for lab, key in ((v, k) for k, v in LABEL_KEYS.items()):  # «1 · Hurto», o «1 · Confirmada» en una agresión
+            self.al_label_buttons[lab].configure(text=f"{key} · {label_name(lab, e['type'])}")
         self.al_desc.configure(text=f"{fmt_date(e['occurred_at'])} · {e.get('description') or ''}")
         cam = next((c for c in self.cameras if c["id"] == e.get("camera_id")), None)
         self.player.select(e, cam, title)
@@ -3900,7 +3924,7 @@ class Oficina:
                     self.al_tree.delete(iid)
                 self.alerts = [x for x in self.alerts if x["id"] != e["id"]]
             elif self.al_tree.exists(iid):
-                self.al_tree.set(iid, "etiqueta", LABEL_NAMES.get(label, label))
+                self.al_tree.set(iid, "etiqueta", label_name(label, e.get("type")))
             kids = self.al_tree.get_children()
             if kids:  # pasa a la siguiente
                 nxt = kids[min(idx if self.al_state.get() == "Sin revisar" else idx + 1, len(kids) - 1)]

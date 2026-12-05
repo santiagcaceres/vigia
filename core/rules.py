@@ -17,8 +17,17 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, time
 
-from .gestos import GESTURE_TYPES, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA, RETIRED_GESTURES, GestureConfig, GestureEngine
+from .agresion import AGRESION, CAIDA, AggressionConfig, AggressionEngine
 from .geometry import BBox, Point, bbox_foot, point_in_polygon
+from .gestos import (
+    GESTURE_TYPES,
+    MANO_BOLSA,
+    MANO_BOLSILLO,
+    MANO_ROPA,
+    RETIRED_GESTURES,
+    GestureConfig,
+    GestureEngine,
+)
 from .schedule import DEFAULT_MARGIN_MIN, is_open, parse_hours
 from .tracker import Track
 
@@ -66,14 +75,22 @@ ALARMA_DVR = "alarma_dvr"
 # alertas propias aunque no salte ninguna regla. Tampoco es una regla de `rules` (se configura en analysis["ia_hurto"]).
 HURTO_IA = "hurto_ia"
 HURTO_IA_NAME = "Posible hurto (IA de movimientos)"
+# Plan «Violencia y acoso» (5 dic, core/agresion.py): agresiones entre personas (agarre o forcejeo, golpes, empujón) y caídas.
+# Tampoco son reglas de `rules`: se configuran en analysis["agresion"] (una máquina sin actualizar ignora la clave).
 # El orden importa: de él salen las variables de los modelos de filtro entrenados (core/scorer.py). Lo nuevo va siempre
 # AL FINAL (y core/scorer.LEGACY_NAMES no cambia: un agente sin actualizar exige esa lista exacta).
-EVENT_TYPES = (SALIDA_SIN_PAGO, MERODEO, ZONA_RESTRINGIDA, FUERA_DE_HORARIO, ALARMA_DVR) + GESTURE_TYPES + (HURTO_IA,)
+EVENT_TYPES = (SALIDA_SIN_PAGO, MERODEO, ZONA_RESTRINGIDA, FUERA_DE_HORARIO, ALARMA_DVR) + GESTURE_TYPES + (
+    HURTO_IA, AGRESION, CAIDA)
+# El filtro de alertas (entrenado con lo que se marcó como hurto o falsa alarma) no toca estos: una agresión o una
+# caída siempre llega a una persona (core/scorer.Scorer las deja pasar y server/training.py no las usa para entrenar)
+UNFILTERED_TYPES = (AGRESION, CAIDA)
 # De más a menos grave: para elegir el tipo de un clip de alarma donde se disparan varias reglas.
-RULE_PRIORITY = (SALIDA_SIN_PAGO, MANO_ROPA, MANO_BOLSILLO, MANO_BOLSA, HURTO_IA, ZONA_RESTRINGIDA, FUERA_DE_HORARIO)
+RULE_PRIORITY = (AGRESION, SALIDA_SIN_PAGO, MANO_ROPA, MANO_BOLSILLO, MANO_BOLSA, HURTO_IA, CAIDA, ZONA_RESTRINGIDA,
+                 FUERA_DE_HORARIO)
 
 SEVERITY = {SALIDA_SIN_PAGO: "alta", ZONA_RESTRINGIDA: "alta", MERODEO: "media", FUERA_DE_HORARIO: "media",
-            ALARMA_DVR: "baja", MANO_BOLSILLO: "alta", MANO_ROPA: "alta", MANO_BOLSA: "media", HURTO_IA: "alta"}
+            ALARMA_DVR: "baja", MANO_BOLSILLO: "alta", MANO_ROPA: "alta", MANO_BOLSA: "media", HURTO_IA: "alta",
+            AGRESION: "alta", CAIDA: "alta"}
 BAG_LABELS = ("mochila", "cartera", "valija")  # objetos del detector (core/escena.py) que cuentan como bolsa
 DEFAULT_COOLDOWNS = {SALIDA_SIN_PAGO: 8.0, ZONA_RESTRINGIDA: 15.0, FUERA_DE_HORARIO: 300.0}
 _NUMERIC_KEYS = ("shelf_dwell_seconds", "checkout_min_seconds", "restricted_min_seconds")
@@ -119,6 +136,18 @@ class RuleConfig:
     enabled_rules: tuple[str, ...] = RULE_TYPES
     # gestos de ocultamiento (viajan aparte de `rules`, en analysis["gestures"]); vacío = apagados
     gestures: GestureConfig = field(default_factory=GestureConfig)
+    # agresiones y caídas (plan «Violencia y acoso», analysis["agresion"], core/agresion.py); vacío = apagadas
+    aggression: AggressionConfig = field(default_factory=AggressionConfig)
+
+    @property
+    def pose_needed(self) -> bool:
+        """Hay que mirar la postura de las personas: por los gestos o por las agresiones y caídas."""
+        return bool(self.gestures.enabled or self.aggression.enabled)
+
+    def pose_min_height(self, frame_h: float | None) -> float:
+        """El alto mínimo de una persona para mirarle la postura (lo menos que pida lo que está prendido)."""
+        mins = [c.min_height(frame_h) for c in (self.gestures, self.aggression) if c.enabled]
+        return min(mins) if mins else self.gestures.min_height(frame_h)
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "RuleConfig":
@@ -209,6 +238,9 @@ def parse_config(config: dict | None) -> tuple[list[Zone], RuleConfig]:
     cfg.schedule = parse_hours(config.get("schedule")) or None
     # los gestos también (un agente viejo ignora la clave)
     cfg.gestures = GestureConfig.from_dict(config.get("gestures"), strict=False)
+    # y las agresiones y caídas (plan «Violencia y acoso»)
+    a = config.get("agresion")
+    cfg.aggression = AggressionConfig.from_dict(a if isinstance(a, dict) else None, strict=False)
     # las zonas de tipos nuevos viajan aparte (un agente viejo no conoce el tipo y rechazaría todas las zonas)
     extra = list(config.get("extra_zones") or config.get("staff_zones") or []) + list(config.get("table_zones") or [])
     # y las líneas de entrada, en otra lista (`line_zones`): una máquina sin actualizar pide 3 puntos por zona
@@ -227,6 +259,7 @@ class RuleEvent:
     bbox: BBox
     features: dict[str, float] = field(default_factory=dict)
     track_start_ts: float = 0.0  # desde cuándo está la persona en escena (para que el clip arranque ahí)
+    others: tuple[int, ...] = ()  # las demás personas del hecho (una agresión: a quién): el clip sigue mientras se vean
 
 
 @dataclass
@@ -255,6 +288,7 @@ class RuleEngine:
         self._states: dict[int, _TrackState] = {}
         self._last_fired: dict[tuple[str, str | None], float] = {}
         self.gestures = GestureEngine(self.cfg.gestures) if self.cfg.gestures.enabled else None
+        self.aggression = AggressionEngine(self.cfg.aggression) if self.cfg.aggression.enabled else None
         self._people: list[Track] = []
 
     def update(self, tracks: list[Track], ts: float, frame_size: tuple[int, int],
@@ -340,7 +374,28 @@ class RuleEngine:
                 if not _within(wall_time.time(), start, end):
                     emit(FUERA_DE_HORARIO, None,
                          f"Persona #{t.id} detectada fuera de horario ({start:%H:%M}-{end:%H:%M})")
+        if self.aggression is not None:
+            self._aggression(tracks, ts, events, visible, (w, h), wall_time)
         return events
+
+    def _aggression(self, tracks: list[Track], ts: float, events: list, visible: int, size: tuple[int, int],
+                    wall) -> None:
+        """Agresiones entre personas y caídas (core/agresion.py), con la postura de este cuadro."""
+        people = [t for t in tracks if t.visible and t.label != VEHICLE_LABEL]
+        by_id = {t.id: t for t in people}
+        w, h = size
+        for hit in self.aggression.update(ts, people, size):
+            t = by_id.get(hit.actor)
+            st = self._states.get(hit.actor)
+            if t is None or st is None:
+                continue
+            fx, fy = bbox_foot(t.bbox)
+            zone = next((z.name for z in self.zones if w and h and z.contains(fx / w, fy / h)), None)
+            feats = {**track_features(t, st, ts, visible, size, wall), **hit.features}
+            others = (hit.other,) if hit.other is not None else ()
+            start = min([st.first_ts] + [self._states[o].first_ts for o in others if o in self._states])
+            events.append(RuleEvent(hit.type, SEVERITY[hit.type], t.id, zone, hit.description, ts, t.bbox, feats,
+                                    start, others))
 
     def _gestures(self, t: Track, st: _TrackState, now: dict, ts: float, has_shelves: bool, bags: list,
                   events: list, visible: int, size: tuple[int, int], wall) -> None:
@@ -385,7 +440,9 @@ class RuleEngine:
         types = {z.name: z.type for z in self.zones}
         return {tid: {"zones": [(n, types.get(n, ""), ts - since) for n, since in st.zone_since.items()],
                       "took": st.pending_items,
-                      "gesture": self.gestures.progress(tid, ts) if self.gestures is not None else None}
+                      "gesture": self.gestures.progress(tid, ts) if self.gestures is not None else None,
+                      # agresiones y caídas: lo que va midiendo de esta persona, (texto, ya alcanza) por renglón
+                      "aggr": self.aggression.progress(tid, ts) if self.aggression is not None else []}
                 for tid, st in self._states.items()}
 
     def current_features(self, tracks: list[Track], ts: float, frame_size: tuple[int, int],

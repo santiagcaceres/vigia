@@ -40,9 +40,9 @@ FAR_FACTOR = 4
 
 
 def uses_pose(analysis: dict) -> bool:
-    """La cámara mira la postura de las personas: tiene gestos o la IA de movimientos de hurto (`analysis` es lo que
-    arma `camera_analysis` en server/main.py)."""
-    return bool(analysis.get("gestures") or analysis.get("ia_hurto"))
+    """La cámara mira la postura de las personas: tiene gestos, la IA de movimientos de hurto o el plan «Violencia y acoso»
+    (agresiones y caídas, core/agresion.py). `analysis` es lo que arma `camera_analysis` en server/main.py."""
+    return bool(analysis.get("gestures") or analysis.get("ia_hurto") or analysis.get("agresion"))
 
 
 def camera_weight(*, fps: float, mode: str, brand: str, hours: dict | None, tz: str, off_hours: str,

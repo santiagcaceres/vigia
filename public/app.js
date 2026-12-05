@@ -8,15 +8,16 @@
    entrenamiento, usuarios) se hace en la app de escritorio (agent/oficina.py). */
 
 const TYPE_NAMES = { salida_sin_pago: "Salida sin pago", merodeo: "Merodeo", zona_restringida: "Zona restringida", fuera_de_horario: "Fuera de horario", alarma_dvr: "Alarma con persona",
-  mano_bolsillo: "Mano al bolsillo", mano_ropa: "Mano dentro de la ropa", mano_bolsa: "Mano en la bolsa", hurto_ia: "Posible hurto (IA de movimientos)" };
+  mano_bolsillo: "Mano al bolsillo", mano_ropa: "Mano dentro de la ropa", mano_bolsa: "Mano en la bolsa", hurto_ia: "Posible hurto (IA de movimientos)",
+  agresion: "Posible violencia o acoso", caida: "Persona en el piso (posible agresión o caída)" };
 const ALARM_TYPES = { VMD: "Movimiento", fielddetection: "Intrusión", linedetection: "Cruce de línea", regionEntrance: "Entrada a zona", regionExiting: "Salida de zona" };
 const MODE_NAMES = { alarmas_equipo: "Alarmas del grabador", alarmas: "Alarmas HPP", vivo: "En vivo" };
 const alarmTypeName = (t) => String(t || "").split("+").map((x) => ALARM_TYPES[x] || x).join(" + ");
 const LABEL_NAMES = { hurto: "Hurto", sospechoso: "Sospechoso", normal: "Normal", falso_positivo: "Falso positivo" };
 const ZONE_NAMES = { shelf: "Góndola", aisle: "Pasillo", checkout: "Caja", exit: "Salida", restricted: "Restringida", entrance: "Entrada (conteo)", pump: "Surtidor", shop: "Tienda", staff: "Personal (empleados)", table: "Mesa" };
-const PLAN_NAMES = { hurto: "Detección de hurtos", comercio: "Métricas de comercio", estacion: "Estación de servicio", empleados: "Seguimiento de empleados", gastronomia: "Gastronomía", objetos: "Conteo de objetos" };
+const PLAN_NAMES = { hurto: "Detección de hurtos", comercio: "Métricas de comercio", estacion: "Estación de servicio", empleados: "Seguimiento de empleados", gastronomia: "Gastronomía", objetos: "Conteo de objetos", violencia: "Violencia y acoso" };
 const PLAN_KEYS = Object.keys(PLAN_NAMES);  // el orden de siempre (el mismo del servidor)
-const PLAN_SHORT = { hurto: "Hurtos", comercio: "Comercio", estacion: "Estación", empleados: "Empleados", gastronomia: "Gastronomía", objetos: "Objetos" };
+const PLAN_SHORT = { hurto: "Hurtos", comercio: "Comercio", estacion: "Estación", empleados: "Empleados", gastronomia: "Gastronomía", objetos: "Objetos", violencia: "Violencia/acoso" };
 const STATE_NAMES = { escuchando: "Escuchando alarmas", en_linea: "En línea", sin_conexion: "Sin conexión", reconectando: "Reconectando", error: "Error", iniciando: "Iniciando", detenida: "Detenida", fuera_de_horario: "Local cerrado" };
 
 const ROLE_NAMES = { admin: "Administrador", entrenador: "Operador", vendedor: "Vendedor", cliente: "Cliente" };
@@ -84,7 +85,9 @@ function every(ms, fn) { const id = setInterval(fn, ms); S.timers.push(id); retu
 const stopTimers = () => { S.timers.forEach(clearInterval); S.timers = []; };
 
 const typeChip = (e) => `<span class="chip ${esc(e.severity)}">${esc(TYPE_NAMES[e.type] || e.type)}</span>`;
-const labelChip = (l) => (l ? `<span class="chip label-${esc(l)}">${esc(LABEL_NAMES[l] || l)}</span>` : `<span class="chip">Sin revisar</span>`);
+// en una agresión o una caída (plan «Violencia y acoso») la etiqueta «hurto» quiere decir que pasó de verdad
+const SECURITY_LABELS = { hurto: "Confirmada", sospechoso: "Dudosa" };
+const labelChip = (l, type) => (l ? `<span class="chip label-${esc(l)}">${esc(((type === "agresion" || type === "caida") && SECURITY_LABELS[l]) || LABEL_NAMES[l] || l)}</span>` : `<span class="chip">Sin revisar</span>`);
 const options = (items, sel, empty) => (empty !== undefined ? `<option value="">${esc(empty)}</option>` : "") +
   items.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(sel ?? "") ? "selected" : ""}>${esc(t)}</option>`).join("");
 
@@ -226,7 +229,7 @@ function eventCard(e) {
   return `<div class="card" data-id="${e.id}">
     ${e.snapshot_url ? `<img loading="lazy" src="${esc(e.snapshot_url)}" alt="">` : ""}
     <div class="body">
-      <div class="row">${typeChip(e)}${labelChip(e.label)}${e.alert ? "" : `<span class="chip" title="El modelo lo consideró poco probable">filtrado</span>`}</div>
+      <div class="row">${typeChip(e)}${labelChip(e.label, e.type)}${e.alert ? "" : `<span class="chip" title="El modelo lo consideró poco probable">filtrado</span>`}</div>
       <div class="title">${esc(e.camera_name)}</div>
       <div class="muted">${fmtDate(e.occurred_at)}${e.source === "importado" ? " · video importado" : ""}${e.source === "alarma" ? " · alarma " + esc(alarmTypeName(e.alarm?.dvr_event)) : ""}${e.source === "prueba" ? " · prueba desde la pantalla" : ""}${e.score != null ? ` · puntaje ${pct(e.score)}` : ""}</div>
     </div></div>`;
@@ -253,7 +256,7 @@ async function eventView(v, id) {
     <div class="two" style="margin-top:12px">
       <div>${mediaHtml(e)}</div>
       <div class="panel">
-        <div class="row">${typeChip(e)}${labelChip(e.label)}</div>
+        <div class="row">${typeChip(e)}${labelChip(e.label, e.type)}</div>
         <h1 style="margin-top:8px">${esc(e.camera_name)}</h1>
         <p>${esc(e.description)}</p>
         <dl class="kv">
@@ -262,7 +265,7 @@ async function eventView(v, id) {
           <dt>Clip</dt><dd>${e.clip_url ? (CLIP_NAMES[e.clip_source] || "Clip") + ` · <a href="${esc(e.clip_url)}" download>Descargar</a>` : "—"}</dd>
           ${e.score != null ? `<dt>Puntaje</dt><dd>${pct(e.score)} ${e.alert ? "" : "(no se envió alerta)"}</dd>` : ""}
         </dl>
-        ${e.label ? `<p style="margin-top:14px">Revisión: ${labelChip(e.label)}</p>` : ""}
+        ${e.label ? `<p style="margin-top:14px">Revisión: ${labelChip(e.label, e.type)}</p>` : ""}
       </div>
     </div>`;
 }
@@ -359,7 +362,7 @@ async function reportsView(v) {
   const data = await api("GET", "/api/reports?limit=100");
   if (!data.items.length) { $("#rp-body").innerHTML = `<div class="empty">Todavía no recibiste avisos.</div>`; return; }
   $("#rp-body").innerHTML = `<div class="grid">${data.items.map((r) => `<div class="card">
-    <div class="body"><div class="row"><span class="chip bad">Posible hurto</span></div>
+    <div class="body"><div class="row"><span class="chip bad">${esc(r.tag || "Posible hurto")}</span></div>
       <p>${esc(r.message)}</p>
       <div class="muted">${fmtDate(r.occurred_at || r.sent_at)}</div>
       <div class="row" style="margin-top:8px">${r.has_clip ? `<a class="btn small" href="${esc(r.link)}" target="_blank" rel="noopener">Ver el clip</a>` : `<span class="muted">Clip no disponible</span>`}</div>
@@ -495,6 +498,8 @@ async function metricsView(v, clientId) {
     api("GET", `/api/stats?client_id=${clientId}&days=${days}`).catch(() => null),
   ]);
   const t = m.total, plans = m.plans || [];
+  // las alertas de hurto, sin las agresiones ni las caídas (plan «Violencia y acoso», van aparte); un servidor viejo no las separa
+  const theft = (stats && stats.theft) || stats;
   const tile = (n, label, hint) => `<div class="panel stat"><span class="n">${n}</span><span>${label}</span>${hint ? `<span class="muted">${hint}</span>` : ""}</div>`;
   const period = (d) => `<a class="btn small ${days === d ? "primary" : ""}" href="#/${seesAll() ? "metricas?client_id=" + clientId + "&" : "resumen?"}days=${d}">${d === 1 ? "Hoy" : d + " días"}</a>`;
   const zones = Object.entries(t.zones || {}).sort((a, b) => b[1].visits - a[1].visits);
@@ -616,12 +621,22 @@ async function metricsView(v, clientId) {
     ${plans.includes("hurto") && stats ? `
       <h2>Alertas de hurto</h2>
       <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
-        ${tile(stats.total, "Alertas en el período", "")}
-        ${tile(stats.by_label.hurto || 0, "Confirmadas como hurto", "")}
-        ${tile(stats.by_label.sospechoso || 0, "Sospechosas", "")}
-        ${tile(stats.by_label.sin_etiqueta || 0, "Sin revisar todavía", "")}
+        ${tile(theft.total, "Alertas en el período", "")}
+        ${tile(theft.by_label.hurto || 0, "Confirmadas como hurto", "")}
+        ${tile(theft.by_label.sospechoso || 0, "Sospechosas", "")}
+        ${tile(theft.by_label.sin_etiqueta || 0, "Sin revisar todavía", "")}
       </div>
       ${seesAll() ? "" : `<p><a class="btn" href="#/alertas?client_id=${clientId}">Ver las alertas</a></p>`}` : ""}
+    ${plans.includes("violencia") && stats && stats.security ? `
+      <h2>Violencia y acoso</h2>
+      <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
+        ${tile(stats.security.by_type.agresion || 0, "Posible violencia o acoso", "agarre, golpes o empujón")}
+        ${tile(stats.security.by_type.caida || 0, "Personas en el piso", "posible caída")}
+        ${tile(stats.security.by_label.hurto || 0, "Confirmadas", "revisadas por una persona")}
+        ${tile(stats.security.by_label.sin_etiqueta || 0, "Sin revisar todavía", "")}
+      </div>
+      <p class="muted small">Mira la postura de las personas (no reconoce caras ni escucha). Cada aviso es un indicio que revisa una persona, no una prueba.</p>
+      ${seesAll() || plans.includes("hurto") ? "" : `<p><a class="btn" href="#/alertas?client_id=${clientId}">Ver las alertas</a></p>`}` : ""}
     ${m.by_camera.length > 1 ? `<div class="panel" style="margin-top:12px"><b>Por cámara</b><div class="table-wrap"><table class="nums"><thead><tr><th>Cámara</th>${showMeasures ? "<th>Mide</th>" : ""}<th>Tiempo promedio</th>${plans.includes("estacion") ? "<th>Vehículos</th>" : ""}<th>Máximo a la vez</th>${showWait ? "<th>Espera prom.</th>" : ""}${showPosts ? "<th>Puesto cubierto</th>" : ""}</tr></thead>
       <tbody>${m.by_camera.map((c) => { const people = measures(c, "comercio"), cars = measures(c, "estacion"); return `<tr><td>${esc(c.name)}</td>${showMeasures ? `<td>${(c.measures || []).map((p) => esc(PLAN_SHORT[p] || p)).join(" · ") || "—"}</td>` : ""}<td>${people ? fmtDur(avg(c.people_dwell_s, c.people)) : "—"}</td>${plans.includes("estacion") ? `<td>${cars ? c.vehicles : "—"}</td>` : ""}<td>${people ? c.people_max : "—"}</td>${showWait ? `<td>${camWait(c)}</td>` : ""}${showPosts ? `<td>${camPosts(c)}</td>` : ""}</tr>`; }).join("")}</tbody></table></div></div>` : ""}
     <p class="muted small" style="margin-top:18px">Cómo se mide: "Entraron" cuenta a quien cruza la puerta hacia adentro en la cámara de la entrada (una sola cámara, así nadie se cuenta dos veces). No se muestra una suma de personas de todas las cámaras: la misma persona aparece en varias y, si sale del cuadro y vuelve, cuenta de nuevo. "A dónde van" cuenta visitas: quien vuelve a una zona suma otra visita. Personal: quien pisa la zona de empleados (detrás del mostrador, depósito) o aparece con el local cerrado no cuenta como cliente; los demás empleados sí. No reconoce caras. "Espera hasta el pistero" es el tiempo desde que el vehículo entra a la zona Surtidor hasta que una persona pisa esa misma zona. Cada cámara suma solo lo que mide (por ejemplo, la de afuera la estación y la de adentro la gente del comercio).</p>`;

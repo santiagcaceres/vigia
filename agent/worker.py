@@ -15,6 +15,7 @@ from time import thread_time  # (aparte de `time`: las pruebas cambian ese reloj
 
 import cv2
 
+from core.agresion import KIND_NAMES, AggressionConfig
 from core.analyzer import Analyzer, ClipReady, Finding
 from core.clips import video_offset, write_mp4
 from core.detectors import DetectionConfig, Detector, tuned
@@ -108,6 +109,14 @@ def wants_gestures(analysis: dict | None, metrics_only: bool = False) -> bool:
 _bad_specs: set[str] = set()  # modelos de la IA de hurtos que esta versión no puede usar (ya dichos en el registro)
 
 
+def wants_aggression(analysis: dict | None, metrics_only: bool = False) -> bool:
+    """La cámara mira agresiones y caídas (plan «Violencia y acoso», `analysis["agresion"]`, core/agresion.py). Nunca en una
+    cámara de solo métricas."""
+    a = (analysis or {}).get("agresion")
+    return (not metrics_only and not (analysis or {}).get("metrics_only") and isinstance(a, dict)
+            and bool(AggressionConfig.from_dict(a, strict=False).enabled))
+
+
 def theft_spec(analysis: dict | None, metrics_only: bool = False) -> dict | None:
     """El detector de movimientos de hurto entrenado en la app (`analysis["ia_hurto"]`, core/hurto_ia.py), si esta
     versión lo puede usar; si no, None y la cámara sigue con todo lo demás igual: sin modelo, en una cámara de solo
@@ -134,9 +143,10 @@ def theft_spec(analysis: dict | None, metrics_only: bool = False) -> dict | None
 
 
 def wants_pose(analysis: dict | None, metrics_only: bool = False) -> bool:
-    """Hay que mirar la postura de las personas: por los gestos de ocultamiento o por la IA de movimientos de hurto
-    (que aprende con los esqueletos)."""
-    return wants_gestures(analysis, metrics_only) or theft_spec(analysis, metrics_only) is not None
+    """Hay que mirar la postura de las personas: por los gestos de ocultamiento, las agresiones y caídas (plan
+    «Violencia y acoso») o la IA de movimientos de hurto (que aprende con los esqueletos)."""
+    return (wants_gestures(analysis, metrics_only) or wants_aggression(analysis, metrics_only)
+            or theft_spec(analysis, metrics_only) is not None)
 
 
 def without_keys(analysis: dict | None, *keys: str) -> dict:
@@ -343,7 +353,8 @@ class CameraWorker:
         # la postura (gestos, IA de hurtos) se engancha en el hilo de la cámara (`_sync_pose`): cargar el modelo la
         # primera vez tarda un momento y no tiene que trabar a quien arma la cámara (la ventana)
         self._analysis: dict = cam_cfg.get("analysis") or {}
-        self._pose_uses = (False, False)  # (gestos, IA de hurtos) que miran la postura ahora (para el registro)
+        # (gestos, IA de hurtos, agresiones) que miran la postura ahora (para el registro)
+        self._pose_uses = (False, False, False)
         self._sar_logged: float | None = None
         # sensibilidad y «Personas lejos» de esta cámara (`analysis["detection"]`, core/deteccion.py): el detector es
         # el compartido de la PC; el envoltorio le pasa el umbral y el mosaico en cada llamada, sin cambiarlo para las
@@ -457,10 +468,12 @@ class CameraWorker:
         conectar y al cambiar el análisis."""
         gestures = wants_gestures(self._analysis, self.metrics_only)
         ia = theft_spec(self._analysis, self.metrics_only) is not None
-        pose = self.analyzer.pose if (gestures or ia) and self.analyzer.pose is not None else (
-            shared_pose() if gestures or ia else None)  # (al reconectar no hace falta pedirla de nuevo)
+        aggr = wants_aggression(self._analysis, self.metrics_only)
+        want = gestures or ia or aggr
+        pose = self.analyzer.pose if want and self.analyzer.pose is not None else (
+            shared_pose() if want else None)  # (al reconectar no hace falta pedirla de nuevo)
         self.analyzer.pose = pose
-        now = (gestures and pose is not None, ia and pose is not None)
+        now = (gestures and pose is not None, ia and pose is not None, aggr and pose is not None)
         before, self._pose_uses = self._pose_uses, now
         if now == before:
             return
@@ -472,6 +485,11 @@ class CameraWorker:
                 log.info("[%s] gestos de ocultamiento apagados", self.name)
         if now[1] != before[1]:
             log.info("[%s] IA de movimientos de hurto %s", self.name, "activada" if now[1] else "apagada")
+        if now[2] != before[2]:
+            log.info("[%s] agresiones y caídas (plan «Violencia y acoso») %s", self.name,
+                     ("activadas: " + ", ".join(KIND_NAMES[k].lower() for k in
+                                                self.analyzer.engine.cfg.aggression.enabled)) if now[2] else
+                     "apagadas")
 
     def start(self) -> None:
         self.thread.start()
@@ -502,6 +520,8 @@ class CameraWorker:
                 **({"skipped_pct": round(self.skipped_pct * 100)} if self.skipped_pct else {}),
                 # la IA de movimientos de hurto está mirando (hay modelo activo, la postura cargada y mide hurtos)
                 "ia_hurto": self.analyzer.theft_ai,
+                # mira agresiones y caídas (plan «Violencia y acoso»): la app sabe si la máquina ya lo aplica
+                **({"agresion": True} if self.analyzer.aggression else {}),
                 # el video que llega (códec, tamaño, cuadros por segundo): la app marca los que pesan de más
                 **self.video,
                 # procesador del hilo de la cámara en el último minuto (% de uno): todo, leer el video y analizar

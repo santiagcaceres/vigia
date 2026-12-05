@@ -22,7 +22,8 @@ FONDO = (243, 245, 249)
 CELESTE = (61, 107, 214)
 LOGO = Path(__file__).with_name("logo.png")  # el ojo en blanco (sobre la franja azul)
 PLAN_NAMES = {"hurto": "Detección de hurtos", "comercio": "Métricas de comercio", "estacion": "Estación de servicio",
-              "empleados": "Seguimiento de empleados", "gastronomia": "Gastronomía", "objetos": "Conteo de objetos"}
+              "empleados": "Seguimiento de empleados", "gastronomia": "Gastronomía", "objetos": "Conteo de objetos",
+              "violencia": "Violencia y acoso"}
 ZONE_NAMES = {"shelf": "Góndola", "aisle": "Pasillo", "checkout": "Caja", "exit": "Salida", "restricted": "Restringida",
               "entrance": "Entrada", "pump": "Surtidor", "shop": "Tienda", "staff": "Personal", "table": "Mesa"}
 LABELS = {"hurto": "Confirmadas como hurto", "sospechoso": "Sospechosas", "normal": "Normales",
@@ -268,8 +269,10 @@ class Reporte(FPDF):
         self.ln(2)
 
 
-def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict, alerts: dict | None) -> bytes:
-    """`m`: lo de `/api/metrics` (total, by_day, by_hour, by_camera); `alerts`: conteo por etiqueta (o None)."""
+def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict, alerts: dict | None,
+                security: dict | None = None) -> bytes:
+    """`m`: lo de `/api/metrics` (total, by_day, by_hour, by_camera); `alerts`: conteo por etiqueta de las alertas de
+    hurto (o None); `security`: plan «Violencia y acoso», {tipo («agresion», «caida»): {etiqueta: cantidad}} (o None)."""
     t = m["total"]
     one_day = since == until
     pdf = Reporte("Reporte de métricas")
@@ -445,6 +448,14 @@ def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict
                    (str(alerts.get("hurto", 0)), LABELS["hurto"], "revisadas por una persona"),
                    (str(alerts.get("sospechoso", 0)), LABELS["sospechoso"], ""),
                    (str(alerts.get("sin_etiqueta", 0)), LABELS["sin_etiqueta"], "")])
+    if "violencia" in plans and security is not None:
+        pdf.h2("Violencia y acoso")
+        aggr, fall = security.get("agresion") or {}, security.get("caida") or {}
+        confirmed = aggr.get("hurto", 0) + fall.get("hurto", 0)  # «1» al revisarla = el hecho pasó
+        pdf.tiles([(str(sum(aggr.values())), "Posible violencia o acoso", "agarre, golpes o empujón"),
+                   (str(sum(fall.values())), "Personas en el piso", "posible caída"),
+                   (str(confirmed), "Confirmadas", "revisadas por una persona"),
+                   (str(aggr.get("sin_etiqueta", 0) + fall.get("sin_etiqueta", 0)), LABELS["sin_etiqueta"], "")])
     pdf.ln(3)
     if pdf.get_y() > 255:
         pdf.add_page()
@@ -462,6 +473,10 @@ def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict
         pdf.note("Empleados: se reconocen solo por su zona («Personal», pisada 2 s o más) o por estar con el local "
                  "cerrado; no se sabe quién es quién ni se los sigue de una cámara a otra, y quien pisa el puesto "
                  "cuenta como «alguien en el puesto», sea o no empleado.")
+    if "violencia" in plans and security is not None:
+        pdf.note("Violencia y acoso: el sistema mira la postura de las personas (sin reconocer caras ni escuchar) y avisa "
+                 "cuando una agarra a otra y forcejean, le da golpes, la empuja, o cuando alguien queda en el piso. "
+                 "Cada aviso es un indicio que revisa una persona, no una prueba.")
     if tables:
         pdf.note("Mesas: una ocupación cuenta desde que un cliente lleva 10 s en la mesa hasta que queda vacía un "
                  "minuto, si duró un minuto o más. «Atención» es la primera vez que alguien se acerca a la mesa ya "
