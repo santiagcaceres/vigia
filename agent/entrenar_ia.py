@@ -8,9 +8,12 @@ dice qué sigue según lo que hay (`guide_text`):
   en esta PC. «⬆ Subir clips…»: se eligen videos, el cliente y la cámara, y se analizan EN ESTA PC, de a uno, en otro
   hilo (agent/ia_clips.py: YOLO con la sensibilidad de la cámara, seguimiento, postura de todas las personas y bolsos)
   → core.hurto_ia.person_windows → `POST /api/training/clips` y el .json.gz de los cuadros directo al almacenamiento
-  (`data_upload`). **El video no sale de la PC.**
+  (`data_upload`). Desde el 7 dic (el dueño: «que quede el video también, para que sea más fácil para los operarios
+  entrenar») también una copia liviana del video (`ia_clips.light_copy`, `/video` + `/video/done`): cualquier PC la
+  baja al abrir el clip (`_fetch_video`, a `<datos>/entrenamiento/nube/`). Los clips subidos antes se completan
+  solos cuando la PC que tiene el video abre esta pestaña (`_backfill`). En la nube se borra a los 60 días.
 - **2 · ¿Qué pasa en este clip?** (derecha): se reproduce con los recuadros, el número de cada persona y su esqueleto
-  (si el video no está en esta PC, los mismos datos sobre fondo gris). Un hurto = «Inicio del hurto» y «Fin del hurto»
+  (si el video todavía no está en la nube ni en esta PC, los mismos datos sobre fondo gris). Un hurto = «Inicio del hurto» y «Fin del hurto»
   en el momento de la barra, clic en la persona que roba, «Cómo» y «✔ Guardar este hurto»; si no hay hurto, «✔ Es un
   clip normal». **Todo se guarda solo** (`PUT`), sin otro botón, y un renglón dice qué falta hacer en cada momento.
   En «Más»: probar el clip con las reglas de su cámara (la ventana de prueba de la cámara, `TuneWindow`), ubicar el
@@ -43,7 +46,7 @@ import numpy as np
 from core.deteccion import DetectionConfig
 from core.pose import draw as draw_pose
 
-from .ia_clips import FPS, ClipError, LocalClips, analyze, clip_uuid, pack, unpack
+from .ia_clips import FPS, ClipError, LocalClips, analyze, clip_uuid, light_copy, pack, unpack
 from .marca import NOMBRE
 
 log = logging.getLogger("vigia.entrenar_ia")
@@ -66,7 +69,7 @@ POLL_MS = 50
 # Vercel no acepta pedidos de más de 4,5 MB: el clip va comprimido con gzip (la cuarta parte; el servidor acepta hasta
 # 40 MB descomprimido) y solo si comprimido pasa esto hay que cortarlo
 MAX_BODY = 4_000_000
-IDLE_HINT = "El video queda en esta PC: a la nube va solo lo que vio la IA (recuadros y esqueletos)."
+IDLE_HINT = "A la nube va lo que vio la IA y una copia liviana del video: cualquier PC lo ve al marcar."
 NORMAL_TEXT = "✔ Es un clip normal (no hay hurto)"
 ADD_TEXT = "✔ Guardar este hurto"
 GREEN, ORANGE, RED, VIOLET = (0, 200, 0), (0, 140, 255), (0, 0, 255), (230, 80, 230)
@@ -122,6 +125,18 @@ def verdict_text(clip: dict) -> str:
 def uploader_of(clip: dict) -> str:
     return str(clip.get("created_by_name") or clip.get("created_by_username") or clip.get("user_name")
                or clip.get("username") or "")
+
+
+def video_mark(clip: dict, local: LocalClips | None = None) -> str:
+    """La columna «Video» de la lista: «✔» el video está en esta PC, «nube» está en la nube (se baja al abrirlo), vacío
+    = todavía solo en la PC de quien lo subió."""
+    if local is not None and local.path_of(clip.get("uuid")):
+        return "✔"
+    return "nube" if clip.get("has_video") else ""
+
+
+def mb(n) -> str:
+    return f"{_num(n) / 1e6:.0f} MB" if _num(n) >= 1e6 else f"{_num(n) / 1e3:.0f} KB"
 
 
 def mark_text(m: dict) -> str:
@@ -467,6 +482,13 @@ class EntrenarIA:
         self.uploading = False
         self._stop = threading.Event()
         self.upload_log: list[tuple[str, str]] = []  # (nombre, qué pasó) de la última tanda
+        # videos a la nube: los clips de antes que tienen el video en esta PC (`_backfill`), de a uno
+        self.backfilling = False
+        self._bf_stop = threading.Event()  # (se frena al cerrar la app, no con «■ Frenar» de una subida)
+        self._backfill_tried: set[str] = set()  # (uno que falló no se reintenta hasta reabrir la app)
+        # video de la nube que se está bajando para el clip elegido: {"id", "got", "total"} o el error
+        self._fetching: dict | None = None
+        self._fetch_error: str | None = None
         # clip elegido
         self.clip: dict | None = None
         self.frames: list[dict] = []
@@ -562,7 +584,7 @@ class EntrenarIA:
         self.tree = ttk.Treeview(left, columns=("donde", "estado", "aca"), show="tree headings", height=3,
                                  selectmode="browse")
         for col, txt, w, anchor in (("#0", "Clip", 166, "w"), ("donde", "Cámara · cliente", 150, "w"),
-                                    ("estado", "Estado", 102, "w"), ("aca", "En PC", 58, "center")):
+                                    ("estado", "Estado", 102, "w"), ("aca", "Video", 58, "center")):
             self.tree.heading(col, text=txt, anchor="w" if anchor == "w" else "center")
             self.tree.column(col, width=w, minwidth=36, stretch=col in ("#0", "donde"), anchor=anchor)
         self.tree.pack(fill="both", expand=True)  # (el alto que sobre: en una pantalla grande, muchos renglones)
@@ -759,6 +781,7 @@ class EntrenarIA:
             self.clips = _items(res)
             self._fill_clips()
             self._show_ia_counts()
+            self._backfill()
         self.app.bg.run(lambda: self.app.api.get("/api/training/clips", client_id=cid), done, self._fail)
         self.load_ia()
         self.load_filter()
@@ -775,7 +798,7 @@ class EntrenarIA:
             where = " · ".join(x for x in (cam, cli) if x) or "—"
             name = str(c.get("name") or "")
             self.tree.insert("", "end", iid=str(c["id"]), text=name, values=(
-                where, verdict_text(c), "✔" if local.path_of(c.get("uuid")) else ""))
+                where, verdict_text(c), video_mark(c, local)))
         self.clips_title.configure(text=f"1 · Clips ({len(self.clips)})" if self.clips else "1 · Clips")
         if prev and self.tree.exists(prev[0]):
             self.tree.selection_set(prev)
@@ -1007,8 +1030,9 @@ class EntrenarIA:
         ttk.Radiobutton(frm, text="Nada raro: un rato normal, sin hurto", variable=verdict, value="normal").grid(
             row=6, column=0, columnspan=2, sticky="w")
         ttk.Label(frm, text="Se analizan en esta PC, de a uno, con YOLO y la postura (sin placa de video, un clip de 1 "
-                            "minuto tarda más o menos 1 minuto). El video no se sube: a la nube va solo lo que vio la "
-                            "IA.", style="Suave.TLabel", wraplength=480, justify="left").grid(
+                            "minuto tarda más o menos 1 minuto). A la nube va lo que vio la IA y una copia liviana "
+                            "del video, para que cualquier operador lo vea al marcar.", style="Suave.TLabel",
+                  wraplength=480, justify="left").grid(
             row=7, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         def ok() -> None:
@@ -1124,6 +1148,15 @@ class EntrenarIA:
                     except Exception as exc:  # noqa: BLE001 - el clip quedó: solo se ve dibujado en esta PC
                         log.warning("No se subieron los cuadros de %s: %s", name, exc)
                         note = "los cuadros para dibujarlo no se subieron (se ve solo en esta PC)"
+                if clip.get("id") is not None and not stop.is_set():
+                    put(("step", i, n, name, "Preparando el video para la nube"))
+                    sent, problem = self._send_video(clip, path, stop, lambda what, i=i, name=name: put(
+                        ("step", i, n, name, what)))
+                    if sent:
+                        clip = {**clip, **sent}
+                    elif problem:
+                        note = f"el video no se subió a la nube ({problem}): se ve solo en esta PC" + (
+                            f"; {note}" if note else "")
                 if not windows:
                     note = ("la IA no vio bien la postura de nadie (personas chicas, de espaldas o de noche): no sirve "
                             "para la IA de movimientos") + (f"; {note}" if note else "")
@@ -1159,7 +1192,7 @@ class EntrenarIA:
             if got is not None:
                 self.base_t, self.base = got
                 self._redraw()
-        if self.uploading or self.playing or (self.reader is not None and self.reader.waiting):
+        if self.uploading or self.backfilling or self.playing or (self.reader is not None and self.reader.waiting):
             self._ensure_poll()
 
     def _on_msg(self, msg: tuple) -> None:
@@ -1191,6 +1224,15 @@ class EntrenarIA:
             self.upload_log.append((msg[1], f"no se pudo: {msg[2]}"))
         elif kind == "finished":
             self._upload_finished(msg[1])
+        elif kind == "video_step":  # completando los videos de antes (sin pisar lo de una subida en marcha)
+            if not self.uploading:
+                self.up_lbl.configure(text=msg[1])
+        elif kind == "video_up":
+            self._clip_changed(msg[1])
+        elif kind == "video_done":
+            self.backfilling = False
+            if not self.uploading:
+                self.up_lbl.configure(text=msg[1] or IDLE_HINT)
 
     def _upload_finished(self, problem: str | None) -> None:
         self.uploading = False
@@ -1216,6 +1258,7 @@ class EntrenarIA:
             lines = [f"• {n}: {w}" for n, w in bad + notes]
             self._say("warning", "Algunos clips:\n" + "\n".join(lines))
         self.load_ia()
+        self._backfill()
 
     # ---------- clip elegido ----------
     @property
@@ -1247,6 +1290,7 @@ class EntrenarIA:
         self.frames, self.times = [], []
         uuid = clip.get("uuid") or ""
         self.video = self.local.path_of(uuid)
+        self._fetch_error = None
         self.title.configure(text=self._short(str(clip.get("name") or "Clip")))
         self._fill_marks()
         self._show_who()
@@ -1263,6 +1307,8 @@ class EntrenarIA:
         self._redraw()
         if data is None:
             self._fetch_frames(clip)
+        if not self.video and clip.get("has_video"):
+            self._fetch_video(clip)
 
     @staticmethod
     def _short(name: str, n: int = 46) -> str:
@@ -1278,10 +1324,20 @@ class EntrenarIA:
         me = ((getattr(self.app.api, "user", None) or {}).get("username") or "")
         if who:
             parts.append(f"subió {who}")
+        fetching = self._fetching if self._fetching and self._fetching.get("id") == c.get("id") else None
         if self.video:
-            parts.append("el video está en esta PC")
+            parts.append("video bajado de la nube" if self.local.is_cloud(c.get("uuid")) else "el video está en esta PC")
+        elif fetching:
+            total = fetching.get("total") or c.get("video_size")
+            parts.append("bajando el video de la nube" + (f" ({mb(fetching.get('got'))} de {mb(total)})" if total
+                                                           else "") + "…")
+        elif c.get("video_removed") and not c.get("has_video"):
+            parts.append("el video se borró de la nube a los 60 días: se ven solo los datos")
+        elif c.get("has_video") and self._fetch_error:
+            parts.append(f"no se pudo bajar el video de la nube ({self._fetch_error}): por ahora se ven solo los datos")
         elif who and who != me:
-            parts.append(f"el video está en la PC de {who}: acá se ven solo los datos")
+            parts.append(f"el video está en la PC de {who}: acá se ven solo los datos hasta que esa PC abra esta "
+                         "pestaña (ahí se sube solo a la nube)")
         else:
             parts.append("el video no está en esta PC: se ven solo los datos")
         if self._frames_error:
@@ -1289,6 +1345,149 @@ class EntrenarIA:
         elif not self.frames and not self.video:
             parts.append("bajando los datos…")
         self.info.configure(text=" · ".join(p for p in parts if p))
+
+    # ---------- el video en la nube ----------
+    def _send_video(self, clip: dict, path: str, stop: threading.Event,
+                    step: Callable[[str], None] | None = None) -> tuple[dict | None, str | None]:
+        """Sube la copia liviana del video de `clip` (en otro hilo). Devuelve (el clip como quedó, None) o (None, por
+        qué no se pudo)."""
+        uuid = clip.get("uuid") or ""
+        tmp = self.local.folder / "subiendo" / f"{uuid or 'clip'}.mp4"
+        try:
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            info = light_copy(path, tmp, stop=stop)
+            if stop.is_set():
+                return None, "se frenó"
+            if step is not None:
+                step(f"Subiendo el video ({mb(info['size'])})")
+            up = self.app.api.post(f"/api/training/clips/{clip['id']}/video", {"size": info["size"]}) or {}
+            url = up.get("upload_url")
+            if not url:
+                return None, "el servidor no dio dónde subirlo"
+            self.app.api.upload_file(url, tmp, up.get("content_type") or "video/mp4")
+            row = self.app.api.post(f"/api/training/clips/{clip['id']}/video/done", {}) or {}
+            log.info("Video del clip %s en la nube: %s, %dx%d a %.0f cuadros/s (%s)", clip.get("name"),
+                     mb(info["size"]), info["width"], info["height"], info["fps"], info["codec"])
+            return {"has_video": True, "video_size": row.get("video_size", info["size"])}, None
+        except ClipError as exc:
+            return None, str(exc)
+        except Exception as exc:  # noqa: BLE001 - el clip igual quedó; se reintenta otra vez
+            log.warning("No se subió el video de %s: %s", clip.get("name"), exc)
+            return None, str(exc)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _backfill(self) -> None:
+        """Los clips de antes (o subidos con la app vieja) cuyo video original está en esta PC y no en la nube: se
+        suben solos, de a uno, mientras la pestaña está abierta (los demás operadores los ven con imagen)."""
+        if self.backfilling or self.uploading:
+            return
+        todo = [c for c in self.clips if c.get("id") is not None and not c.get("has_video")
+                and not c.get("video_removed")  # (se borró de la nube por los días: no se vuelve a subir)
+                and c.get("uuid") not in self._backfill_tried and self.local.original_of(c.get("uuid"))]
+        if not todo:
+            return
+        self.backfilling = True
+        stop = self._bf_stop
+        for c in todo:
+            self._backfill_tried.add(c.get("uuid"))
+        threading.Thread(target=self._backfill_work, args=(todo, stop), name="ia-videos", daemon=True).start()
+        self._ensure_poll()
+
+    def _backfill_work(self, todo: list[dict], stop: threading.Event) -> None:
+        put, ok, failed = self._q.put, 0, []
+        try:
+            for i, c in enumerate(todo):
+                if stop.is_set():
+                    break
+                path = self.local.original_of(c.get("uuid"))
+                if not path:
+                    continue
+                head = f"Subiendo a la nube el video de «{self._short(str(c.get('name') or ''), 30)}»" + (
+                    f" ({i + 1} de {len(todo)})" if len(todo) > 1 else "")
+                put(("video_step", head + ": preparándolo…"))
+                sent, problem = self._send_video(c, path, stop, lambda what, head=head: put(
+                    ("video_step", f"{head}: {what[0].lower()}{what[1:]}…")))
+                if sent:
+                    ok += 1
+                    put(("video_up", {**c, **sent}))
+                elif problem:
+                    failed.append((c.get("name"), problem))
+        finally:
+            text = None
+            if ok:
+                text = (f"✔ {plural(ok, 'video subido', 'videos subidos')} a la nube: los demás operadores ya lo ven "
+                        "al marcar.")
+            if failed:
+                text = (text + " " if text else "") + (
+                    f"{plural(len(failed), 'video no se pudo', 'videos no se pudieron')} subir "
+                    f"({failed[0][1]}): se reintenta la próxima vez que abras la app.")
+            put(("video_done", text))
+
+    def _clip_changed(self, clip: dict) -> None:
+        """Un clip cambió de afuera (se subió su video): la lista y, si es el elegido, su renglón."""
+        cid = clip.get("id")
+        self.clips = [({**c, **clip} if c.get("id") == cid else c) for c in self.clips]
+        self._fill_clips()
+        if self.clip is not None and self.clip.get("id") == cid:
+            self.clip = {**self.clip, **clip}
+            self._show_info()
+
+    def _fetch_video(self, clip: dict) -> None:
+        """El video del clip desde la nube (si no está en esta PC): se baja a `nube/` y queda para la próxima."""
+        cid, uuid = clip.get("id"), clip.get("uuid") or ""
+        if not uuid or (self._fetching and self._fetching.get("id") == cid):
+            return
+        self._fetching = {"id": cid, "got": 0, "total": clip.get("video_size")}
+        dest = self.local.cloud_file(uuid)
+
+        def progress(got: int, total: int | None) -> None:
+            if self._fetching and self._fetching.get("id") == cid:
+                self._fetching.update(got=got, total=total or self._fetching.get("total"))
+
+        def work():
+            res = self.app.api.get(f"/api/training/clips/{cid}/video") or {}
+            url = res.get("url")
+            if not url:
+                raise ValueError("el servidor no dio el video")
+            self.app.api.fetch_to(url, dest, progress)
+            self.local.link(uuid, dest, cloud=True)
+            self.local.keep_cloud(keep=uuid)
+            return str(dest)
+
+        def done(path: str) -> None:
+            self._fetching = None
+            self._fill_clips()
+            if self.clip is None or self.clip.get("id") != cid or self.video:
+                return
+            self.video = path
+            self.reader = FrameReader(path)
+            self.reader.want(self.pos)
+            self._ensure_poll()
+            self._show_info()
+            self._redraw()
+
+        def fail(exc: Exception) -> None:
+            self._fetching = None
+            if self.clip is not None and self.clip.get("id") == cid:
+                self._fetch_error = str(exc)
+                self._show_info()
+        self.app.bg.run(work, done, fail)
+        self._tick_fetch(cid)
+
+    def _tick_fetch(self, cid) -> None:
+        """Mientras baja el video, el renglón del clip dice cuánto lleva (cada medio segundo)."""
+        if not (self._fetching and self._fetching.get("id") == cid):
+            return
+        if self.clip is not None and self.clip.get("id") == cid:
+            self._show_info()
+        try:
+            self.root.after(500, lambda: self._tick_fetch(cid))
+        except Exception:  # noqa: BLE001 - la ventana se cerró
+            pass
 
     def _fetch_frames(self, clip: dict) -> None:
         """Los cuadros del clip desde la nube (si no están en esta PC): quedan guardados acá para la próxima."""
@@ -1347,6 +1546,7 @@ class EntrenarIA:
         """La app se cierra: soltar el video."""
         self._close_video()
         self._stop.set()
+        self._bf_stop.set()
 
     def _rec(self, t: float | None = None) -> dict | None:
         i = nearest(self.times, self.pos if t is None else t)
@@ -1698,8 +1898,9 @@ class EntrenarIA:
         clip = self.clip
         if clip is None:
             return self._say("info", "Elegí un clip de la lista.")
-        if not self.app.mb.askyesno(NOMBRE, f"¿Borrar «{clip.get('name')}» del entrenamiento? Se borran sus marcas y "
-                                            "lo que vio la IA. El video de esta PC no se toca."):
+        if not self.app.mb.askyesno(NOMBRE, f"¿Borrar «{clip.get('name')}» del entrenamiento? Se borran sus marcas, "
+                                            "lo que vio la IA y la copia del video en la nube. El video original de "
+                                            "esta PC no se toca."):
             return
 
         def done(_r) -> None:

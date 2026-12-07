@@ -192,6 +192,10 @@ def _host(v: str | None) -> str | None:
 HostStr = Annotated[str, AfterValidator(_host)]
 
 
+class TrainingVideoIn(BaseModel):
+    size: int | None = Field(None, ge=0)  # bytes de la copia (para avisar antes de subir algo que no entra)
+
+
 class LoginIn(BaseModel):
     username: str = Field(max_length=80)
     password: str = Field(max_length=200)
@@ -760,6 +764,7 @@ IA_RECOMMENDED_MARKS = 30  # con cuántos hurtos marcados empieza a servir de ve
 # 20.000 ventanas en JSON son unos 5 MB: más que los 4,5 MB que acepta Vercel. Por eso el clip se puede mandar comprimido
 # (`Content-Encoding: gzip`, ~1,5 MB); descomprimido, como mucho esto (un pedido no puede inflarse sin fin)
 MAX_IA_BODY = 40 * 1024 * 1024
+MAX_TRAINING_VIDEO = 1000 * 1000 * 1000  # la copia liviana del video de un clip de entrenamiento (hasta 30 min)
 # entrenar lee todas las ventanas de la base: con 380.000 tarda ~20 s y usa ~1 GB (Vercel corta a los 60 s)
 MAX_IA_TRAIN_WINDOWS = 300_000
 
@@ -1908,7 +1913,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             s.query(VideoImport).filter_by(client_id=cid).delete(synchronize_session=False)
         s.query(FilterModel).filter_by(client_id=cid).delete(synchronize_session=False)
         s.query(TheftModel).filter_by(client_id=cid).delete(synchronize_session=False)
-        files += [p for (p,) in s.query(TrainingClip.data_path).filter(TrainingClip.client_id == cid) if p]
+        for dp, vp in s.query(TrainingClip.data_path, TrainingClip.video_path).filter(TrainingClip.client_id == cid):
+            files += [p for p in (dp, vp) if p]
         s.query(TrainingClip).filter_by(client_id=cid).delete(synchronize_session=False)
         # los objetos de «Entrenar objetos» de este cliente (sus fotos son de sus cámaras); los de todos quedan, sin las
         # fotos de sus cámaras
@@ -4670,6 +4676,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # con los rasgos de otra versión no se entrena (hay que volver a analizar el clip)
                 "feature_ok": c.feature_version == ia_mod().FEATURE_VERSION,
                 "people": c.people, "has_data": bool(c.data_path),
+                # la copia liviana del video en la nube (para verlo desde cualquier PC al marcar)
+                "has_video": bool(c.video_path), "video_size": c.video_size,
+                # se borró por la retención (Ley 18.331): la PC que lo tiene no lo vuelve a subir sola
+                "video_removed": bool(c.video_at and not c.video_path),
                 "created_by": c.created_by, "created_by_name": names["users"].get(c.created_by),
                 "created_at": iso(c.created_at), "updated_at": iso(c.updated_at)}
 
@@ -4689,6 +4699,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def clip_path(uid: str) -> str:
         return f"training/clips/{uid}.json.gz"
+
+    def clip_video_path(uid: str) -> str:
+        return f"training/clips/{uid}.mp4"
 
     async def json_or_gzip(request: Request) -> dict:
         """El cuerpo del pedido: JSON, o JSON comprimido con gzip (`Content-Encoding: gzip`): un clip largo pasa los
@@ -4827,14 +4840,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.delete("/api/training/clips/{clip_id}", status_code=204)
     def delete_training_clip(clip_id: int, user: User = Depends(staff), s=Depends(db)) -> None:
         clip = get_or_404(s, TrainingClip, clip_id, "Clip")
-        path = clip.data_path
+        paths = [p for p in (clip.data_path, clip.video_path or (clip_video_path(clip.uuid) if clip.uuid else None)) if p]
         s.delete(clip)
         s.commit()
-        if path:
+        if paths:
             try:
-                storage.remove([path])
+                storage.remove(paths)
             except StorageError:
-                log.warning("No se pudo borrar %s", path)
+                log.warning("No se pudo borrar %s", ", ".join(paths))
         log.info("Clip de entrenamiento %s borrado por %s", clip_id, user.username)
 
     @app.get("/api/training/clips/{clip_id}/data")
@@ -4848,6 +4861,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404, "Los cuadros de este clip todavía no llegaron a la nube: se suben desde la "
                                          "PC que lo analizó")
             return {"url": storage.signed_download_url(clip.data_path, 3600), "expires_in": 3600}
+        except StorageError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @app.post("/api/training/clips/{clip_id}/video")
+    def training_clip_video_upload(clip_id: int, body: TrainingVideoIn, user: User = Depends(staff),
+                                   s=Depends(db)) -> dict:
+        """La URL firmada para subir la copia liviana del video del clip (PUT directo al Storage, `video/mp4`). Después,
+        `/video/done`. La sube la PC que tiene el video (al subir el clip, o sola después, para los clips de antes)."""
+        clip = s.query(TrainingClip).options(defer(TrainingClip.windows)).filter_by(id=clip_id).first()
+        if clip is None:
+            raise HTTPException(404, "Clip no encontrado")
+        if body.size is not None and body.size > MAX_TRAINING_VIDEO:
+            raise HTTPException(413, f"La copia del video pesa {body.size / 1e6:.0f} MB y a la nube se suben hasta "
+                                     f"{MAX_TRAINING_VIDEO / 1e6:.0f} MB: cortá el clip en partes más cortas")
+        try:
+            url = storage.signed_upload_url(clip_video_path(clip.uuid))
+        except StorageError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        log.info("Clip de entrenamiento %s: %s sube el video (%s)", clip.id, user.username,
+                 f"{body.size / 1e6:.1f} MB" if body.size else "sin tamaño")
+        return {"upload_url": url, "content_type": "video/mp4"}
+
+    @app.post("/api/training/clips/{clip_id}/video/done")
+    def training_clip_video_done(clip_id: int, _: User = Depends(staff), s=Depends(db)) -> dict:
+        """El video del clip ya está en el Storage: queda registrado (desde ahí lo ve cualquier PC)."""
+        clip = get_or_404(s, TrainingClip, clip_id, "Clip")
+        path = clip_video_path(clip.uuid)
+        try:
+            info = storage.stat(path)
+        except StorageError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        if info is None:
+            raise HTTPException(409, "El video no llegó a la nube: volvé a subirlo")
+        clip.video_path, clip.video_size, clip.video_at = path, info[1], utcnow()
+        s.commit()
+        return clip_dict(clip, clip_names(s))
+
+    @app.get("/api/training/clips/{clip_id}/video")
+    def training_clip_video(clip_id: int, _: User = Depends(staff), s=Depends(db)) -> dict:
+        """La URL firmada (1 hora) para bajar la copia liviana del video del clip."""
+        clip = s.query(TrainingClip).options(defer(TrainingClip.windows)).filter_by(id=clip_id).first()
+        if clip is None:
+            raise HTTPException(404, "Clip no encontrado")
+        if not clip.video_path:
+            raise HTTPException(404, "El video de este clip no está en la nube: se sube desde la PC que lo tiene")
+        try:
+            return {"url": storage.signed_download_url(clip.video_path, 3600), "expires_in": 3600,
+                    "size": clip.video_size}
         except StorageError as exc:
             raise HTTPException(502, str(exc)) from exc
 
@@ -5121,6 +5182,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         storage.remove([i.storage_path for i in done if i.storage_path])
         for i in done:
             i.storage_path = ""
+        # «Entrenar IA hurtos»: la copia del video (son personas: Ley 18.331); quedan los datos de la IA y las marcas
+        tv = (s.query(TrainingClip).options(defer(TrainingClip.windows))
+              .filter(TrainingClip.video_path.is_not(None), TrainingClip.video_at < cutoff).limit(200).all())
+        if tv:
+            storage.remove([c.video_path for c in tv])
+            for c in tv:
+                c.video_path, c.video_size = None, None
         s.query(CredentialAccess).filter(CredentialAccess.at < utcnow() - timedelta(days=90)).delete(
             synchronize_session=False)
         # «Entrenar objetos»: fotos y videos que empezaron a subir y no terminaron (la app se cerró a mitad)
@@ -5153,7 +5221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if gone:
             rebalance(s, force=True)
         return {"deleted": len(unlabeled), "media_removed": len(labeled), "retention_days": st.retention_days,
-                "machines_removed": len(gone), "videos_removed": len(done)}
+                "machines_removed": len(gone), "videos_removed": len(done), "training_videos_removed": len(tv)}
 
     # cabeceras de seguridad: en Vercel las pone vercel.json (también a public/, que sirve su CDN); acá, cuando el servidor
     # sirve la web (local o Docker). Las respuestas de la API no se guardan en ningún caché (traen datos de clientes),

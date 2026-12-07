@@ -19,8 +19,9 @@ repitan»); el aspecto (colores de la marca, botones) está en agent/estilo.py.
   cliente); los números se suman por cliente.
 - Alertas: lista con filtros, foto, reproducción del clip dentro de la app, etiquetas (teclas 1-4) y
   "Avisar al cliente".
-- Entrenar IA hurtos (admin y operador; agent/entrenar_ia.py): clips analizados en esta PC con YOLO y la postura (el
-  video no sale de la PC), marcar quién roba y cuándo, y entrenar las dos IA: la de movimientos de hurto
+- Entrenar IA hurtos (admin y operador; agent/entrenar_ia.py): clips analizados en esta PC con YOLO y la postura (a la
+  nube va el análisis y una copia liviana del video, para marcar desde cualquier PC), marcar quién roba y cuándo, y
+  entrenar las dos IA: la de movimientos de hurto
   (core/hurto_ia.py) y el filtro de alertas (server/training.py). Todo lo de entrenar está ahí.
 - Entrenar objetos (admin y operador; agent/entrenar_objetos.py): objetos propios (pallets, cajas…) en 5 pasos con su
   guía: el objeto, sus clases y su plan; juntar fotos (subidas, de un video en esta PC o en una máquina virtual, de una
@@ -983,6 +984,58 @@ class Api:
             raise ApiError(f"No se pudo subir el archivo ({type(exc).__name__})") from exc
         if r.status_code >= 400:
             raise ApiError(f"No se pudo subir el archivo ({r.status_code})", r.status_code)
+
+    def upload_file(self, url: str, path: str | Path, content_type: str) -> None:
+        """Como `upload`, pero lee el archivo de a pedazos (un video de cientos de MB no se carga entero en memoria)."""
+        headers = {"Content-Type": content_type, "x-upsert": "true",
+                   "Content-Length": str(Path(path).stat().st_size)}
+        try:
+            with open(path, "rb") as fh:
+                if url.startswith("/"):
+                    r = self.http.put(url, content=fh.read(), headers=headers)
+                else:
+                    r = httpx.put(url, content=iter(lambda: fh.read(1024 * 1024), b""), headers=headers,
+                                  timeout=httpx.Timeout(120.0, connect=30.0), verify=self.verify)
+        except (httpx.HTTPError, OSError) as exc:
+            raise ApiError(f"No se pudo subir el archivo ({type(exc).__name__})") from exc
+        if r.status_code >= 400:
+            raise ApiError(f"No se pudo subir el archivo ({r.status_code})", r.status_code)
+
+    def fetch_to(self, url: str, path: str | Path, progress: Callable[[int, int | None], None] | None = None) -> int:
+        """Baja un archivo de una URL firmada (o «/…» del servidor) directo a `path` (primero a un «.parte»: un corte
+        no deja un video a medias). Devuelve los bytes. `progress(bajados, total)`."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".parte")
+        got = 0
+        try:
+            if url.startswith("/"):
+                r = self.http.get(url)
+                if r.status_code >= 400:
+                    raise ApiError(f"No se pudo bajar el archivo ({r.status_code})", r.status_code)
+                tmp.write_bytes(r.content)
+                got = len(r.content)
+            else:
+                with httpx.stream("GET", url, timeout=httpx.Timeout(120.0, connect=30.0), verify=self.verify,
+                                  follow_redirects=True) as r:
+                    if r.status_code >= 400:
+                        raise ApiError(f"No se pudo bajar el archivo ({r.status_code})", r.status_code)
+                    total = int(r.headers.get("content-length") or 0) or None
+                    with open(tmp, "wb") as fh:
+                        for chunk in r.iter_bytes(1024 * 1024):
+                            fh.write(chunk)
+                            got += len(chunk)
+                            if progress is not None:
+                                progress(got, total)
+            os.replace(tmp, path)
+        except httpx.HTTPError as exc:
+            raise ApiError(f"No se pudo bajar el archivo ({type(exc).__name__})") from exc
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return got
 
     def fetch(self, url: str) -> bytes:
         """Baja un archivo de una URL firmada del almacenamiento (o «/…» del servidor)."""

@@ -185,6 +185,60 @@ def test_los_cuadros_van_directo_al_almacenamiento(app, admin, ia):
     assert admin.delete(f"/api/training/clips/{clip['id']}").status_code == 404
 
 
+def test_el_video_queda_en_la_nube_para_verlo_desde_cualquier_pc(app, admin, ia):
+    """7 dic (el dueño): «que quede el video también, para que sea más fácil para los operarios entrenar»: la PC que
+    sube el clip sube una copia liviana; las otras la bajan para marcar viéndolo."""
+    from datetime import timedelta
+
+    from server.db import TrainingClip, utcnow
+    cid, cam, _, _ = setup(admin)
+    clip = admin.post("/api/training/clips", json=clip_body(ia, "convideo", camera_id=cam["id"])).json()
+    assert clip["has_video"] is False and clip["video_size"] is None
+    r = admin.get(f"/api/training/clips/{clip['id']}/video")
+    assert r.status_code == 404 and "PC que lo tiene" in r.json()["detail"]
+    # avisa antes de subir algo que no entra
+    r = admin.post(f"/api/training/clips/{clip['id']}/video", json={"size": 2_000_000_000})
+    assert r.status_code == 413 and "MB" in r.json()["detail"]
+    # «listo» sin haber subido nada no lo registra
+    assert admin.post(f"/api/training/clips/{clip['id']}/video/done").status_code == 409
+    up = admin.post(f"/api/training/clips/{clip['id']}/video", json={"size": 1234}).json()
+    assert up["content_type"] == "video/mp4"
+    video = b"\x00\x00\x00\x18ftypmp42" + b"x" * 1000
+    assert admin.put(up["upload_url"], content=video, headers={"Content-Type": "video/mp4"}).status_code == 200
+    done = admin.post(f"/api/training/clips/{clip['id']}/video/done")
+    assert done.status_code == 200, done.text
+    assert done.json()["has_video"] is True and done.json()["video_size"] == len(video)
+    listed = {c["id"]: c for c in admin.get("/api/training/clips").json()}[clip["id"]]
+    assert listed["has_video"] is True
+    # cualquier operador lo baja
+    lucia = login(app, admin, "lucia", "entrenador")
+    r = lucia.get(f"/api/training/clips/{clip['id']}/video")
+    assert r.status_code == 200 and r.json()["size"] == len(video)
+    assert TestClient(app).get(r.json()["url"]).content == video
+    # el cliente no
+    web = login(app, admin, "cliente1", "cliente", client_id=cid)
+    assert web.get(f"/api/training/clips/{clip['id']}/video").status_code == 403
+    assert web.post(f"/api/training/clips/{clip['id']}/video", json={}).status_code == 403
+    # a los días de retención, la limpieza diaria borra el video (quedan los datos y las marcas)
+    app.state.settings.cron_secret = "x" * 20
+    with app.state.Session() as s:
+        s.get(TrainingClip, clip["id"]).video_at = utcnow() - timedelta(days=app.state.settings.retention_days + 1)
+        s.commit()
+    out = TestClient(app).get("/api/cron/cleanup", headers={"Authorization": "Bearer " + "x" * 20}).json()
+    assert out["training_videos_removed"] == 1
+    gone = {c["id"]: c for c in admin.get("/api/training/clips").json()}[clip["id"]]
+    assert gone["has_video"] is False and gone["video_removed"] is True  # (la PC no lo vuelve a subir sola)
+    assert TestClient(app).get(r.json()["url"]).status_code == 404
+    # borrar el clip borra su video
+    up = admin.post(f"/api/training/clips/{clip['id']}/video", json={}).json()
+    admin.put(up["upload_url"], content=video, headers={"Content-Type": "video/mp4"})
+    url = admin.post(f"/api/training/clips/{clip['id']}/video/done") and \
+        admin.get(f"/api/training/clips/{clip['id']}/video").json()["url"]
+    assert admin.delete(f"/api/training/clips/{clip['id']}").status_code == 204
+    assert TestClient(app).get(url).status_code == 404
+    assert admin.post("/api/training/clips/999/video", json={}).status_code == 404
+
+
 @pytest.mark.parametrize("cambio, palabra", [
     ({"uuid": "con espacios"}, "uuid"), ({"uuid": "x" * 41}, "uuid"), ({"uuid": 123}, "uuid"),
     ({"name": ""}, "name"), ({"duration_s": 0}, "duration_s"), ({"duration_s": "60"}, "duration_s"),

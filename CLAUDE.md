@@ -292,8 +292,9 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     estado, quién, si el video está en esta PC); «⬆ Subir clips…» elige videos, cliente y cámara y los analiza **en la
     PC**, de a uno y en otro hilo (`agent/ia_clips.py`: YOLO con la sensibilidad de la cámara, seguimiento, postura de
     todos y bolsos, 5 cuadros/s, tope 30 min) → `POST /api/training/clips` (acepta gzip, `json_or_gzip`) con las ventanas
-    y el .json.gz de los cuadros directo al Storage (`training/clips/<uuid>.json.gz`, `data_upload`). **El video no sale
-    de la PC** (lista local en `<datos>/entrenamiento/videos.json`; uuid = sha1 del tamaño y del primer y último MB).
+    y el .json.gz de los cuadros directo al Storage (`training/clips/<uuid>.json.gz`, `data_upload`). Hasta el 7 dic el
+    video no salía de la PC (ahora va una copia liviana a la nube: ver «Video de los clips… en la nube») (lista local
+    en `<datos>/entrenamiento/videos.json`; uuid = sha1 del tamaño y del primer y último MB).
     Derecha: el clip con recuadros, número y esqueleto (sin el video en esta PC, los datos sobre fondo gris); marcar =
     «Inicio del hurto» / «Fin del hurto» en la barra + clic en la persona + «Cómo» (bolsillo, ropa, bolsa, otro); «Este
     clip es normal»; «Guardar marcas» (`PUT`); «Probar con las reglas y mandar al filtro…» abre la cámara en «🎞 Clips».
@@ -492,6 +493,24 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     (`RESEND_API_KEY` + `EMAIL_FROM` + `SYSTEM_EMAIL_TO`). `GET /api/system/watch` (admin) dice qué ve ahora. **Hasta
     que el dueño cargue esas variables en Vercel no avisa a nadie.** Pruebas: `tests/test_vigilante.py`,
     `tests/test_proteger_maquina.py`.
+- **Video de los clips de «Entrenar IA hurtos» en la nube (7 dic, el dueño mandó un video de la pestaña en otra PC:
+  «sin video: solo datos» y «me gustaría que quede el video también, para que sea más fácil para los operarios
+  entrenar»; app 1.58.0).** Al subir un clip, la app sube también una **copia liviana** del video
+  (`ia_clips.light_copy`: píxeles cuadrados, hasta 960 de ancho y 12 cuadros/s, H.264 con Media Foundation en Windows o
+  MPEG-4, con el **mismo reloj** que `analyze` —MediaClock—: el cuadro k es el primero del original en el segundo k/fps o
+  después, así los recuadros caen sobre la persona). Servidor: `training_clips.video_path/video_size/video_at`
+  (`SCHEMA_VERSION` 2026-12-07.1); `POST /api/training/clips/{id}/video` {size} → URL firmada (PUT, `video/mp4`, hasta
+  1 GB, `MAX_TRAINING_VIDEO`), `POST …/video/done` (mira que llegó y lo registra), `GET …/video` (URL firmada 1 h; solo
+  el personal); `clip_dict` trae `has_video`, `video_size`, `video_removed`. Otra PC, al elegir el clip, lo baja sola a
+  `<datos>/entrenamiento/nube/` (`Api.fetch_to`, de a pedazos; como mucho 3 GB guardados, se borran los más viejos,
+  `LocalClips.keep_cloud`) y lo reproduce con los recuadros; la lista tiene la columna «Video» («✔» en esta PC, «nube»,
+  vacío). **Los clips de antes se completan solos** (`EntrenarIA._backfill`): la PC que tiene el video original lo sube
+  sola, de a uno, al abrir la pestaña con la app nueva (hoy los 6 clips están en la PC de NicolasCordoba). La limpieza
+  diaria borra el video de la nube a los `RETENTION_DAYS` (60) de subido (Ley 18.331; quedan los datos de la IA y las
+  marcas) y queda `video_removed`, para que la PC que lo tiene no lo vuelva a subir sola. Borrar el clip o el cliente
+  borra su video. Pruebas: `tests/test_entrenar_ia_app.py` (las de Tk con el venv de python3.12 y `xvfb-run`) y
+  `tests/test_hurto_ia_servidor.py::test_el_video_queda_en_la_nube_para_verlo_desde_cualquier_pc`. Sin probar en
+  Windows: el H.264 de Media Foundation al escribir la copia (si no abre, sale en MPEG-4, ~3 veces más pesada).
 - **Prueba: Hik-Connect con el reproductor EZOPEN (2 dic, el dueño: «la competencia entra por Hik-Connect, desde su
   portal, con costos parecidos a los nuestros; probá cuánto consume y si mide igual»).** Las 4 cámaras de Hik-Connect que
   se analizaban estaban caídas (Minas 7 «Data error EVZ49999»; Minas 29 y Sanfer 145/146: la segunda calidad en H.265, que

@@ -318,8 +318,9 @@ class FilterModel(Base):
 
 
 class TrainingClip(Base):
-    """Un clip subido desde la pestaña «Entrenar IA hurtos» de la app (9 nov). **El video queda en la PC** de quien lo
-    subió: acá va solo el análisis. `windows` son los rasgos por persona y ventana de 3 s (core/hurto_ia.py,
+    """Un clip subido desde la pestaña «Entrenar IA hurtos» de la app (9 nov). El análisis va acá; desde el 7 dic
+    también una copia liviana del video (`video_path`, en el Storage: así cualquier operador lo ve desde su PC al
+    marcar; se borra a los `RETENTION_DAYS` desde `video_at`, quedan los datos y las marcas). `windows` son los rasgos por persona y ventana de 3 s (core/hurto_ia.py,
     `person_windows`: `[{"track_id", "t0", "t1", "f": [...]}]`) con los que se entrena la IA de movimientos de hurto;
     `marks` = dónde hubo hurto (`[{"start", "end", "track_id", "kind"}]`); `data_path` = el .json.gz con los cuadros
     (recuadros, esqueletos y bolsos) en el Storage, para dibujar el esqueleto en otra PC o recalcular los rasgos si
@@ -343,6 +344,10 @@ class TrainingClip(Base):
     feature_version: Mapped[int] = mapped_column(Integer, default=1)
     people: Mapped[int] = mapped_column(Integer, default=0)  # personas distintas que siguió el análisis
     data_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # la copia liviana del video (`training/clips/<uuid>.mp4`): None hasta que llega entera
+    video_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    video_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    video_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
@@ -515,7 +520,7 @@ def make_session_factory(url: str, create_schema: bool = True):
 # Subir este número cada vez que cambie el esquema (tabla o columna nueva): el servidor solo
 # vuelve a correr create_all / ALTER cuando la versión guardada en la base no coincide. Así un
 # arranque en frío en Vercel hace una sola consulta en vez de inspeccionar todas las tablas.
-SCHEMA_VERSION = "2026-11-24.1"
+SCHEMA_VERSION = "2026-12-07.1"
 
 
 class CameraMetric(Base):

@@ -302,6 +302,13 @@ def test_de_punta_a_punta_con_el_servidor_de_verdad(tmp_path, db_url):
         assert [x["uuid"] for x in listed] == [ia_clips.clip_uuid(video)] and listed[0]["n_windows"] > 0
         assert listed[0]["camera_name"] == "Pasillo" and listed[0]["created_by_name"] == "admin"
         assert listed[0]["has_data"] and listed[0]["feature_ok"]
+        # el video, en la nube (copia liviana): otra PC lo baja entero
+        assert listed[0]["has_video"] and listed[0]["video_size"] > 0
+        bajado = tmp_path / "otra-pc" / "video.mp4"
+        assert api.fetch_to(api.get(f"/api/training/clips/{clip['id']}/video")["url"], bajado) == listed[0]["video_size"]
+        cap = cv2.VideoCapture(str(bajado))
+        assert cap.isOpened() and cap.get(cv2.CAP_PROP_FRAME_WIDTH) == 960
+        cap.release()
         # los cuadros vuelven de la nube como se subieron (lo que ve otra PC)
         url = api.get(f"/api/training/clips/{clip['id']}/data")["url"]
         frames = ia_clips.unpack(api.fetch(url))["frames"]
@@ -466,6 +473,11 @@ class FakeServer:
                     "min_total": 30, "min_per_class": 8}
         if path == "/api/models":
             return self.filter_models
+        if path.startswith("/api/training/clips/") and path.endswith("/video"):
+            clip = next(c for c in self.clips if c["id"] == int(path.split("/")[4]))
+            if not clip.get("has_video"):
+                raise self.ApiError("El video de este clip no está en la nube", 404)
+            return {"url": f"/videos/{clip['uuid']}", "expires_in": 3600, "size": clip.get("video_size")}
         if path.startswith("/api/training/clips/") and path.endswith("/data"):
             cid = int(path.split("/")[4])
             clip = next(c for c in self.clips if c["id"] == cid)
@@ -485,6 +497,13 @@ class FakeServer:
                        camera_name="Pasillo bebidas" if body.get("camera_id") == 11 else None, feature_ok=True)
             self.clips.insert(0, row)
             return {**row, "data_upload": f"/files/{body['uuid']}", "data_content_type": "application/gzip"}
+        if path.startswith("/api/training/clips/") and path.endswith("/video"):
+            clip = next(c for c in self.clips if c["id"] == int(path.split("/")[4]))
+            return {"upload_url": f"/videos/{clip['uuid']}", "content_type": "video/mp4"}
+        if path.startswith("/api/training/clips/") and path.endswith("/video/done"):
+            clip = next(c for c in self.clips if c["id"] == int(path.split("/")[4]))
+            clip.update(has_video=True, video_size=len(self.files[f"/videos/{clip['uuid']}"]))
+            return dict(clip)
         if path == "/api/training/ia/run":
             if self.ia_fail:
                 raise self.ia_fail
@@ -539,6 +558,18 @@ class FakeServer:
     def fetch(self, url):
         self.calls.append(("FETCH", url, None))
         return self.files[url]
+
+    def upload_file(self, url, path, content_type):
+        self.calls.append(("UPLOAD_FILE", url, content_type))
+        self.files[url] = Path(path).read_bytes()
+
+    def fetch_to(self, url, path, progress=None):
+        self.calls.append(("FETCH_TO", url, None))
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_bytes(self.files[url])
+        if progress:
+            progress(len(self.files[url]), len(self.files[url]))
+        return len(self.files[url])
 
     def sent(self, method, path):
         return [c[2] for c in self.calls if c[0] == method and c[1] == path]
@@ -686,9 +717,18 @@ def test_subir_marcar_guardar_entrenar_y_activar(tmp_path):
         from core import hurto_ia
         assert body["windows"] and body["feature_version"] == hurto_ia.FEATURE_VERSION
         assert all(len(w["f"]) == len(hurto_ia.FEATURE_NAMES) for w in body["windows"])
-        # los cuadros, directo al almacenamiento y también en esta PC (el video no se sube)
+        # los cuadros, directo al almacenamiento y también en esta PC
         up = [c for c in server.calls if c[0] == "UPLOAD"]
         assert up == [("UPLOAD", f"/files/{body['uuid']}", "application/gzip")]
+        # y una copia liviana del video (7 dic: para verlo desde cualquier PC al marcar)
+        assert [c for c in server.calls if c[0] == "UPLOAD_FILE"] == [("UPLOAD_FILE", f"/videos/{body['uuid']}",
+                                                                       "video/mp4")]
+        copia = tmp_path / "copia.mp4"
+        copia.write_bytes(server.files[f"/videos/{body['uuid']}"])
+        cap = cv2.VideoCapture(str(copia))
+        assert (cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) == (960, 540)  # cuadrado
+        cap.release()
+        assert server.clips[0]["has_video"] and not list((tmp_path / "datos" / "entrenamiento" / "subiendo").glob("*"))
         frames = ia_clips.unpack(server.files[f"/files/{body['uuid']}"])["frames"]
         assert len(frames) >= 17 and frames[-1]["people"][0]["kp"]
         assert (tmp_path / "datos" / "entrenamiento" / f"{body['uuid']}.json.gz").is_file()
@@ -956,6 +996,121 @@ def test_desde_el_cliente_se_llega_a_la_pestana_con_ese_cliente(tmp_path):
         assert v.notebook.select() == str(off.tab_train) and tab.scope.get() == "Kiosco Sur"
         assert ("GET", "/api/training/clips", {"client_id": 2}) in server.calls
         assert ("GET", "/api/training/ia/summary", {"client_id": 2}) in server.calls
+    finally:
+        tab.close()
+        v.close()
+
+
+# ------------------------------------------------------------------ el video en la nube (7 dic)
+def test_la_copia_liviana_tiene_el_mismo_reloj_que_el_analisis(tmp_path):
+    """La copia para la nube (`light_copy`): píxeles cuadrados, a lo sumo 960 de ancho y 12 cuadros/s, y cada cuadro en
+    su segundo: la persona está donde el análisis dice que está en ese momento."""
+    video = make_video(tmp_path / "lite.mp4", fps=25.0, seconds=6.0)
+    info = ia_clips.light_copy(video, tmp_path / "copia.mp4")
+    assert (info["width"], info["height"], info["fps"]) == (960, 540, 12.0)
+    assert 6.0 * 12 - 2 <= info["frames"] <= 6.0 * 12 + 1
+    assert info["size"] == (tmp_path / "copia.mp4").stat().st_size < video.stat().st_size
+    res = ia_clips.analyze(video, ColorDetector(), None)
+    cap = cv2.VideoCapture(str(tmp_path / "copia.mp4"))
+    for rec in res["frames"][::5]:
+        cap.set(cv2.CAP_PROP_POS_MSEC, rec["t"] * 1000.0)
+        ok, frame = cap.read()
+        assert ok
+        box = _blob(frame, RED)
+        x_copy = (box[0] + box[2]) / 2 / frame.shape[1]
+        p = rec["people"][0]["box"] if rec["people"] else None
+        if p is None:
+            continue
+        x_rec = (p[0] + p[2]) / 2 / rec["w"]
+        assert abs(x_copy - x_rec) < 0.02, (rec["t"], x_copy, x_rec)  # (a lo sumo un cuadro de la copia de corrimiento)
+    cap.release()
+    # un video chico no se agranda; uno que no abre lo dice
+    chico = make_video(tmp_path / "chico.mp4", size=(320, 180), fps=8.0, seconds=2.0)
+    info = ia_clips.light_copy(chico, tmp_path / "copia2.mp4")
+    assert (info["width"], info["height"], info["fps"]) == (320, 180, 8.0)
+    roto = tmp_path / "roto.mp4"
+    roto.write_bytes(b"no es un video")
+    with pytest.raises(ia_clips.ClipError):
+        ia_clips.light_copy(roto, tmp_path / "copia3.mp4")
+
+
+def test_otra_pc_baja_el_video_de_la_nube_y_lo_ve_con_los_recuadros(tmp_path):
+    """El clip lo subió otra persona y su video está en la nube: al elegirlo se baja solo (queda en `nube/`), se ve con
+    imagen y la lista dice «✔»; borrar el clip borra esa copia (el original de la otra PC no se toca)."""
+    v, off, tab, server = _app(tmp_path)
+    try:
+        video = make_video(tmp_path / "de-marcos.mp4")
+        res = ia_clips.analyze(video, ColorDetector(), FakePose())
+        uuid = "e" * 40
+        server.files[f"/files/{uuid}"] = ia_clips.pack({"uuid": uuid}, res["frames"])
+        ia_clips.light_copy(video, tmp_path / "subida.mp4")
+        server.files[f"/videos/{uuid}"] = (tmp_path / "subida.mp4").read_bytes()
+        server.clips = [{"id": 9, "uuid": uuid, "name": "de-marcos.mp4", "client_id": 1, "client_name": "Almacén Demo",
+                         "camera_id": 11, "camera_name": "Pasillo bebidas", "duration_s": res["duration_s"],
+                         "verdict": "sin_marcar", "marks": [], "people": 1, "created_by_name": "marcos",
+                         "width": res["width"], "height": res["height"], "has_video": True,
+                         "video_size": len(server.files[f"/videos/{uuid}"])}]
+        v.notebook.select(off.tab_train)
+        v.root.update()
+        assert tab.tree.item("9")["values"][-1] == "nube"  # en la nube: se baja al abrirlo
+        tab.tree.selection_set("9")
+        v.root.update()
+        cloud = tmp_path / "datos" / "entrenamiento" / "nube" / f"{uuid}.mp4"
+        assert tab.video == str(cloud.resolve()) and cloud.is_file()
+        assert "video bajado de la nube" in tab.info.cget("text")
+        assert tab.tree.item("9")["values"][-1] == "✔"
+        _pump(v, lambda: tab.base is not None)
+        tab._goto(2.0)
+        _pump(v, lambda: abs(tab.base_t - 2.0) < 1e-6)
+        assert "sin video" not in str(tab._shown_rec) and tab._shown_rec["people"]
+        # el recuadro cae sobre la persona del video (mismo reloj)
+        p = tab._shown_rec["people"][0]["box"]
+        box = _blob(tab.base, RED)
+        k = tab.base.shape[1] / tab._shown_rec["w"]
+        assert abs((box[0] + box[2]) / 2 - (p[0] + p[2]) / 2 * k) < 0.03 * tab.base.shape[1]
+        # no se vuelve a subir lo que se bajó de la nube
+        assert not [c for c in server.calls if c[0] == "UPLOAD_FILE"]
+        # borrar el clip borra la copia bajada
+        tab.delete_clip()
+        assert not cloud.exists()
+    finally:
+        tab.close()
+        v.close()
+
+
+def test_los_clips_de_antes_suben_su_video_solos(tmp_path):
+    """Un clip subido con la app vieja (sin video en la nube) cuyo video está en esta PC: al abrir la pestaña se sube
+    solo, sin que nadie haga nada, y los demás lo ven. Uno que falla no frena a los otros ni se reintenta en cada
+    vuelta."""
+    v, off, tab, server = _app(tmp_path)
+    try:
+        videos = [make_video(tmp_path / f"viejo{i}.mp4", seconds=2.0 + i) for i in range(2)]
+        local = ia_clips.LocalClips(tmp_path / "datos" / "entrenamiento")
+        for i, vid in enumerate(videos):
+            uuid = ia_clips.clip_uuid(vid)
+            local.link(uuid, vid)
+            server.clips.append({"id": 30 + i, "uuid": uuid, "name": vid.name, "client_id": 1, "duration_s": 3.0,
+                                 "verdict": "sin_marcar", "marks": [], "people": 1, "created_by_name": "lucia",
+                                 "width": 1920, "height": 1080})
+        server.clips.append({"id": 40, "uuid": "f" * 40, "name": "de-otra-pc.mp4", "client_id": 1, "duration_s": 3.0,
+                             "verdict": "sin_marcar", "marks": [], "created_by_name": "marcos"})
+        # uno cuyo video la nube ya borró por los días: aunque esté en esta PC, no se vuelve a subir
+        viejo = make_video(tmp_path / "vencido.mp4", seconds=1.5)
+        local.link(ia_clips.clip_uuid(viejo), viejo)
+        server.clips.append({"id": 41, "uuid": ia_clips.clip_uuid(viejo), "name": "vencido.mp4", "client_id": 1,
+                             "duration_s": 1.5, "verdict": "normal", "marks": [], "created_by_name": "lucia",
+                             "video_removed": True})
+        v.notebook.select(off.tab_train)
+        v.root.update()
+        _pump(v, lambda: not tab.backfilling)
+        subidos = [c[1] for c in server.calls if c[0] == "UPLOAD_FILE"]
+        assert sorted(subidos) == sorted(f"/videos/{ia_clips.clip_uuid(x)}" for x in videos)
+        assert [c.get("has_video") for c in server.clips] == [True, True, None, None]
+        assert "2 videos subidos" in tab.up_lbl.cget("text")
+        # otra vuelta: no se vuelve a subir nada
+        tab.load()
+        v.root.update()
+        assert not tab.backfilling and len([c for c in server.calls if c[0] == "UPLOAD_FILE"]) == 2
     finally:
         tab.close()
         v.close()
