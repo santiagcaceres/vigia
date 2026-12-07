@@ -3861,8 +3861,10 @@ class Oficina:
             return self.player.clear()
         title = TYPE_NAMES.get(e["type"], e["type"])
         self.al_title.configure(text=f"{title} · {e.get('client_name')} · {e.get('camera_name')}")
-        for lab, key in ((v, k) for k, v in LABEL_KEYS.items()):  # «1 · Hurto», o «1 · Confirmada» en una agresión
-            self.al_label_buttons[lab].configure(text=f"{key} · {label_name(lab, e['type'])}")
+        buttons = getattr(self, "al_label_buttons", {})
+        for key, lab in LABEL_KEYS.items():  # «1 · Hurto», o «1 · Confirmada» en una agresión
+            if lab in buttons:
+                buttons[lab].configure(text=f"{key} · {label_name(lab, e['type'])}")
         self.al_desc.configure(text=f"{fmt_date(e['occurred_at'])} · {e.get('description') or ''}")
         cam = next((c for c in self.cameras if c["id"] == e.get("camera_id")), None)
         self.player.select(e, cam, title)

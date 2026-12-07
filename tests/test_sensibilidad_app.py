@@ -337,7 +337,7 @@ def _window(tk, root, monkeypatch, tmp_path, info, mode="vivo", videos=(), msgs=
         api=types.SimpleNamespace(put=put or (lambda path, body: sent.append((path, body)) or dict(body)),
                                   post=lambda path, body: sent.append((path, body)) or {}),
         config_saved=lambda: None, zones_changed=lambda *a, **k: None, _open_window=lambda cid: None,
-            zones_done=lambda *a, **k: None,
+        zones_done=lambda *a, **k: None, room_warning=lambda *a, **k: None,
         _clip_frame=lambda cam: None, library=lambda: types.SimpleNamespace(videos=lambda cid: list(lib)))
     agent = FakeAgent(info)
     app.agent_of = lambda: agent
