@@ -80,6 +80,8 @@ def test_la_maquina_dice_en_que_clip_cae_y_va_como_una_sola_alerta(tmp_path, db_
             _clip(c, ag, uid, off)
         item = next(e for e in c.get("/api/events").json()["items"] if e["id"] == a)
         assert [m["clip_offset_s"] for m in item["group"]] == [65.8, 119.4, 151.4]
+        # el clip que se ve: el de la última (en las de antes del 30 nov, el que llega hasta la última alerta)
+        assert item["clip_url"] == f"/api/events/{d}/clip" and c.get(item["clip_url"]).status_code in (200, 307)
         # los números cuentan videos
         counts = c.get("/api/stats/alerts").json()["cameras"]
         assert counts[str(g3["id"])]["unreviewed"] == 1 and counts[str(g3["id"])]["week"] == 1

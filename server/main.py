@@ -1520,17 +1520,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def with_groups(s, pairs: list[tuple[Event, dict]]) -> list[dict]:
         """A cada alerta que comparte el video con otras le suma `group`: todas las de ese video (ella también), en
-        orden. Una sola fila por video en la lista; la app marca cada momento en la barra."""
+        orden. Una sola fila por video en la lista; la app marca cada momento en la barra. El clip que se ve es el de
+        la última que lo tiene: desde el 30 nov es el mismo archivo para todas, y en las de antes (cada una con su clip,
+        que arrancaba en el mismo momento y terminaba en ella) es el que llega hasta la última alerta."""
         gids = {e.clip_group for e, _d in pairs if e.clip_group}
-        groups: dict[int, list[dict]] = {}
+        groups: dict[int, list[Event]] = {}
         if gids:
             for m in (s.query(Event).filter(Event.clip_group.in_(gids), Event.type.notin_(RETIRED_TYPES))
                       .order_by(Event.occurred_at, Event.id)):
-                groups.setdefault(m.clip_group, []).append(moment_dict(m))
+                groups.setdefault(m.clip_group, []).append(m)
         out = []
         for e, d in pairs:
             g = groups.get(e.clip_group) if e.clip_group else None
-            out.append({**d, "group": g} if g and len(g) > 1 else d)
+            if not g or len(g) < 2:
+                out.append(d)
+                continue
+            last = next((m for m in reversed(g) if m.clip_path), None)
+            out.append({**d, "group": [moment_dict(m) for m in g],
+                        **({"clip_url": f"/api/events/{last.id}/clip"} if last is not None else {})})
         return out
 
     def clip_start(e: Event) -> datetime | None:

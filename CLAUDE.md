@@ -565,7 +565,10 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   menos `clip_offset_s`, a menos de `CLIP_GROUP_SLACK_S` = 3 s, misma cámara, solo «vivo»): así también con las máquinas
   sin actualizar. Las de antes las juntó una vez el cron de cada 5 min (`regroup_clips`, marca `app_settings.clip_groups`).
   `/api/events` da una fila por video (`agrupar`, de fábrica: la primera alerta del grupo que entra en el filtro, con
-  `group` = todas, en orden; `total` cuenta videos); `PATCH /api/events/{id}` etiqueta a todo el grupo (también desde una
+  `group` = todas, en orden, y `clip_url` = el clip de la última: el mismo archivo desde el 30 nov, y en las de antes,
+  que tenían un clip cada una desde el mismo momento, el que llega hasta la última; `total` cuenta videos). Al
+  publicarlo se juntaron 1817 alertas de los últimos 60 días en 719 videos (335 de antes del 30 nov). `PATCH
+  /api/events/{id}` etiqueta a todo el grupo (también desde una
   app vieja); «Alertas hoy / 7 días / sin revisar», `/api/stats` y el PDF cuentan videos (`one_per_clip`); el aviso de
   Telegram al operador sale una vez por video. App: la barra marca cada momento (`other_moments`; «3 alertas»), el cartel
   y la persona en rojo salen en cada uno (también en «⬇ Guardar video») y arriba dice «En este video hay 3 alertas de la
