@@ -18,6 +18,9 @@ la opción de ver en el reproductor»).
   (zonas, personas con número y esqueleto, bolsos, la persona de la alerta en rojo con el cartel) más, abajo, el cliente,
   la cámara y la fecha y hora de cada momento. Usa lo que ya analizó la IA de esta PC: si todavía está analizando, se
   guarda solo cuando termina. También el clip original, tal cual lo mandó la máquina.
+- Varias alertas en el mismo video (7 dic, el dueño: «le di normal a esta y abajo me salió el mismo clip repetido»): la
+  máquina junta en un clip las alertas que caen mientras se graba y el servidor las manda como una sola, con `group`.
+  La barra marca cada momento (`other_moments`) y el cartel y la persona en rojo salen en cada uno.
 """
 
 from __future__ import annotations
@@ -78,6 +81,20 @@ def alert_offset(e: dict, duration: float | None) -> tuple[float, bool]:
     age = _num((e.get("features") or {}).get("track_age_s"))
     back = max(CLIP_PRE, (age or 0.0) + CLIP_LEAD)
     return clamp(min(back, CLIP_MAX - CLIP_POST)), False
+
+
+def other_moments(e: dict | None, duration: float | None) -> list[tuple[float, dict, str]]:
+    """Las otras alertas del mismo video (`group` del servidor): (segundo del clip, alerta, nombre), en orden. Solo
+    las que tienen su segundo (llega con el clip)."""
+    from .oficina import TYPE_NAMES
+    out = []
+    for m in (e or {}).get("group") or []:
+        if not isinstance(m, dict) or m.get("id") == (e or {}).get("id"):
+            continue
+        off, exact = alert_offset(m, duration)
+        if exact:
+            out.append((off, m, TYPE_NAMES.get(m.get("type"), str(m.get("type") or "alerta"))))
+    return sorted(out, key=lambda x: x[0])
 
 
 def iou(a, b) -> float:
@@ -200,10 +217,16 @@ def rec_near(records: list[dict], times: list[float], t: float | None, tol: floa
 
 
 def annotate(img: np.ndarray, t: float, records: list[dict], times: list[float], zones: list[dict],
-             alert_text: str | None, offset: float | None, exact: bool, event: dict | None) -> np.ndarray:
-    """El cuadro del segundo `t` del clip con lo que vio la IA (lo mismo en el reproductor y en el video guardado)."""
+             alert_text: str | None, offset: float | None, exact: bool, event: dict | None,
+             others: list[tuple[float, dict, str]] | None = None) -> np.ndarray:
+    """El cuadro del segundo `t` del clip con lo que vio la IA (lo mismo en el reproductor y en el video guardado).
+    `others`: las otras alertas del mismo video (`other_moments`): cerca de cada una, su cartel y su persona."""
     rec = rec_near(records, times, t)
     near = offset is not None and abs(t - offset) <= ALERT_SHOW
+    if not near and others:
+        off, m, text = min(others, key=lambda o: abs(t - o[0]))
+        if abs(t - off) <= ALERT_SHOW:
+            near, event, exact, alert_text = True, m, True, text
     pid, box = None, None
     if near and event is not None:
         if rec is not None:
@@ -250,7 +273,8 @@ class ExportError(Exception):
 
 def export_video(src: str, out: str, records: list[dict], zones: list[dict], alert_text: str | None,
                  offset: float | None, exact: bool, event: dict | None, stop: threading.Event | None = None,
-                 on_progress: Callable[[float], None] | None = None) -> dict:
+                 on_progress: Callable[[float], None] | None = None,
+                 others: list[tuple[float, dict, str]] | None = None) -> dict:
     """Escribe en `out` (MP4) el clip `src` entero con lo que vio la IA en cada momento (`records`, de
     ia_clips.analyze) y abajo cliente, cámara, fecha y hora. Mismo reloj y mismos píxeles cuadrados que la IA, así cada
     recuadro cae sobre su cuadro. Se escribe aparte y se renombra al final: si falla o se frena no queda un video a
@@ -292,7 +316,7 @@ def export_video(src: str, out: str, records: list[dict], zones: list[dict], ale
             if w > EXPORT_MAX_W:
                 frame = cv2.resize(frame, (EXPORT_MAX_W, int(round(h * EXPORT_MAX_W / w)) // 2 * 2),
                                    interpolation=cv2.INTER_AREA)
-            annotate(frame, ts, records, times, zones, alert_text, offset, exact, event)
+            annotate(frame, ts, records, times, zones, alert_text, offset, exact, event, others)
             stamp(frame, " - ".join(x for x in (head, when_text(event, ts, offset, exact)) if x))
             if writer is None:
                 size = (frame.shape[1], frame.shape[0])
@@ -335,6 +359,7 @@ class Timeline:
         self.duration = 0.0
         self.pos = 0.0
         self.alert: float | None = None
+        self.others: list[float] = []  # las otras alertas del mismo video
         self.exact = True
         self.ai_upto = 0.0
         self.c.bind("<Configure>", lambda _e: self.draw())
@@ -366,12 +391,18 @@ class Timeline:
         if self.ai_upto > 0:
             c.create_rectangle(self.PAD, mid - 3, self.x_of(min(self.ai_upto, self.duration)), mid + 3,
                                fill="#a9b8d6", outline="")
+        for o in self.others:  # (las otras alertas del mismo video: la marca, sin el texto)
+            x = self.x_of(o)
+            band = max(3.0, self.x_of(min(self.duration, o + 1.5)) - x)
+            c.create_rectangle(x - band, mid - 5, x + band, mid + 5, fill="#e5484d", outline="")
+            c.create_polygon(x - 5, 2, x + 5, 2, x, 9, fill="#c0392b", outline="")
         if self.alert is not None:
             x = self.x_of(self.alert)
             band = max(3.0, self.x_of(min(self.duration, self.alert + 1.5)) - x)
             c.create_rectangle(x - band, mid - 5, x + band, mid + 5, fill="#e5484d", outline="")
             c.create_polygon(x - 6, 1, x + 6, 1, x, 9, fill="#c0392b", outline="")
-            c.create_text(x + 9, 5, text="alerta" if self.exact else "alerta (aprox.)", anchor="w",
+            word = f"{1 + len(self.others)} alertas" if self.others else "alerta"
+            c.create_text(x + 9, 5, text=word if self.exact else f"{word} (aprox.)", anchor="w",
                           fill="#c0392b", font=("Segoe UI", 8))
         x = self.x_of(self.pos)
         c.create_oval(x - 7, mid - 7, x + 7, mid + 7, fill="#011b5d", outline="white", width=2)
@@ -426,6 +457,7 @@ class AlertPlayer:
         self.autoplay = False
         self.offset: float | None = None
         self.exact = True
+        self.others: list[tuple[float, dict, str]] = []  # las otras alertas del mismo video
         self.refined = False
         self.records: list[dict] = []
         self.times: list[float] = []
@@ -454,6 +486,7 @@ class AlertPlayer:
         self.view.configure(image="", text=text)
         self.play_btn.configure(text="▶ Reproducir")
         self.bar.duration, self.bar.alert, self.bar.ai_upto, self.bar.pos = 0.0, None, 0.0, 0.0
+        self.bar.others = []
         self.bar.draw()
         self.time_lbl.configure(text="")
         self.status.configure(text="")
@@ -490,6 +523,8 @@ class AlertPlayer:
         if cached and not self.duration:
             self.duration = cached["duration"]
         self.offset, self.exact = alert_offset(self.event, self.duration or None)
+        self.others = other_moments(self.event, self.duration or None)
+        self.bar.others = [o[0] for o in self.others]
         self.pos = max(0.0, self.offset - LEAD_IN)
         self.reader = FrameReader(path, MAX_DECODE)
         self.reader.want(self.pos)
@@ -579,6 +614,7 @@ class AlertPlayer:
             return "esperando"
         args = (self.path, dest, list(self.records), list(self.zones), self.alert_text, self.offset, self.exact,
                 dict(self.event or {}))
+        others = list(self.others)
         self.saving = True
         self._update_status()
 
@@ -591,7 +627,7 @@ class AlertPlayer:
             self.saving = False
             self._update_status()
             fail(str(exc))
-        self.app.bg.run(lambda: export_video(*args), done, failed)
+        self.app.bg.run(lambda: export_video(*args, others=others), done, failed)
         return "guardando"
 
     # ---------- el ciclo ----------
@@ -693,7 +729,7 @@ class AlertPlayer:
         img = self.base.copy()
         if self.base_t is not None:  # (la foto ya viene dibujada por la máquina)
             annotate(img, self.base_t, self.records, self.times, self.zones, self.alert_text, self.offset, self.exact,
-                     self.event)
+                     self.event, self.others)
         self.shown = img  # (lo que se ve, antes de ajustarlo al lugar: lo miran las pruebas)
         w, h = max(self.view.winfo_width(), 320), max(self.view.winfo_height(), 180)
         ih, iw = img.shape[:2]
@@ -718,7 +754,9 @@ class AlertPlayer:
             text = "Con la IA de esta PC (personas, postura, bolsos y zonas; no guarda nada)."
         else:
             text = "Analizando el clip con la IA de esta PC… (lo ya analizado se ve con recuadros)"
-        if self.offset is not None:
+        if self.offset is not None and self.others:
+            text += f"  ·  {1 + len(self.others)} alertas en este video."
+        elif self.offset is not None:
             text += f"  ·  La alerta, en el {fmt_t(self.offset)}" + ("" if self.exact else " (aproximado)") + "."
         if self.pending_save is not None:
             text += "  ·  El video con la IA se guarda cuando termine de analizar."

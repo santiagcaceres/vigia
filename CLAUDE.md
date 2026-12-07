@@ -555,6 +555,22 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   andando. **Arreglo:** `agent/__init__.py` → `tls_certs()` al importar el agente: `SSL_CERT_FILE` = los del sistema
   (`/etc/ssl/certs/ca-certificates.crt`…) o los de certifi (la app de Windows), si no estaba fijado. Las máquinas lo toman
   al actualizarse; la app, con una versión nueva. Prueba: `tests/test_tls_videos.py`.
+- **Un video = una alerta (7 dic, el dueño: «hay alertas que me las pone doble: le di normal a esta y abajo me salió el
+  mismo clip repetido»; app 1.58.1).** Desde el 30 nov las máquinas juntan en un clip las alertas que caen mientras se
+  graba (`Analyzer.merge_clips`): la persona #925 de Farmacia Pitagoras · Gondolas 3 dio bolsillo, ropa y bolsillo en 2
+  minutos y las tres llegaron con el mismo video (en 2 días, 34 de 245 clips tenían varias alertas: 26 de la misma
+  persona, 8 de dos). Ahora `events.clip_group` (`SCHEMA_VERSION` 2026-12-07.2) = el id de la primera, en todas las del
+  grupo. Se arma (`join_clip_group`) al crear la alerta si la máquina manda `clip_of` (la dueña del clip; `Finding.clip_of`,
+  las máquinas desde la actualización de la noche) y, al llegar el clip, por el momento en que arranca (hora de la alerta
+  menos `clip_offset_s`, a menos de `CLIP_GROUP_SLACK_S` = 3 s, misma cámara, solo «vivo»): así también con las máquinas
+  sin actualizar. Las de antes las juntó una vez el cron de cada 5 min (`regroup_clips`, marca `app_settings.clip_groups`).
+  `/api/events` da una fila por video (`agrupar`, de fábrica: la primera alerta del grupo que entra en el filtro, con
+  `group` = todas, en orden; `total` cuenta videos); `PATCH /api/events/{id}` etiqueta a todo el grupo (también desde una
+  app vieja); «Alertas hoy / 7 días / sin revisar», `/api/stats` y el PDF cuentan videos (`one_per_clip`); el aviso de
+  Telegram al operador sale una vez por video. App: la barra marca cada momento (`other_moments`; «3 alertas»), el cartel
+  y la persona en rojo salen en cada uno (también en «⬇ Guardar video») y arriba dice «En este video hay 3 alertas de la
+  persona #925 en el 1:05, 1:59 y 2:31: la etiqueta queda en todas» (`group_text`). Límite: dos personas distintas en el
+  mismo video también van juntas (una etiqueta para las dos). Pruebas: `tests/test_alertas_mismo_video.py`.
 - **Qué mide y de qué avisa cada cámara, a la vista (11 nov, el dueño con la app 1.43.1: «en cliente no tengo la opción
   para saber qué se mide, qué alertas salen… y dónde está lo que avisa cuando ve a alguien fuera de hora, ¿cómo lo
   desactivo?»; app 1.46.0).** Solo la app. En «Clientes», la lista de cámaras tiene siempre **«Mide»** y **«Avisa de»**

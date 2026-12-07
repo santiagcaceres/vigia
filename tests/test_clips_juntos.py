@@ -66,6 +66,9 @@ def test_dos_alertas_de_la_misma_persona_van_en_un_clip():
     c = clips[0]
     assert c.uuid == findings[0].uuid and c.also == [findings[1].uuid, findings[2].uuid]
     assert c.end_ts >= 20.0 + 2 - 0.3  # cubre los segundos de después de la última
+    # cada una le dice al servidor en qué clip cae (7 dic: así va como una sola alerta para revisar)
+    assert "clip_of" not in findings[0].meta()
+    assert [f.meta()["clip_of"] for f in findings[1:]] == [findings[0].uuid] * 2
 
 
 def test_sin_juntar_cada_alerta_tiene_su_clip():

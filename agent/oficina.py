@@ -271,6 +271,23 @@ def fmt_counts(d: dict | None) -> str:
     return f"{d.get('today', 0)} · {d.get('week', 0)} · {d.get('unreviewed', 0)}"
 
 
+def group_text(e: dict) -> str:
+    """Una alerta que lleva el mismo video que otras (el servidor las manda como una, con `group`): cuántas, en qué
+    segundo del clip y que se etiquetan juntas (7 dic: los técnicos veían «el mismo clip repetido» abajo de la que
+    acababan de etiquetar)."""
+    group = [m for m in e.get("group") or [] if isinstance(m, dict)]
+    if len(group) < 2:
+        return ""
+    people = {m.get("track_id") for m in group}
+    who = f" de la persona #{group[0].get('track_id')}" if len(people) == 1 and group[0].get("track_id") else ""
+    secs = sorted(float(m["clip_offset_s"]) for m in group if isinstance(m.get("clip_offset_s"), (int, float)))
+    at = ""
+    if len(secs) == len(group):
+        marks = [f"{int(s) // 60}:{int(s) % 60:02d}" for s in secs]
+        at = " en el " + ", ".join(marks[:-1]) + " y " + marks[-1]
+    return f"\nEn este video hay {len(group)} alertas{who}{at} (en rojo en la barra): la etiqueta queda en todas."
+
+
 def fmt_date(iso: str | None) -> str:
     if not iso:
         return "—"
@@ -3865,7 +3882,7 @@ class Oficina:
         for key, lab in LABEL_KEYS.items():  # «1 · Hurto», o «1 · Confirmada» en una agresión
             if lab in buttons:
                 buttons[lab].configure(text=f"{key} · {label_name(lab, e['type'])}")
-        self.al_desc.configure(text=f"{fmt_date(e['occurred_at'])} · {e.get('description') or ''}")
+        self.al_desc.configure(text=f"{fmt_date(e['occurred_at'])} · {e.get('description') or ''}" + group_text(e))
         cam = next((c for c in self.cameras if c["id"] == e.get("camera_id")), None)
         self.player.select(e, cam, title)
         if e.get("snapshot_url"):

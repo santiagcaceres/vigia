@@ -237,6 +237,9 @@ class Event(Base):
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     labeled_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     labeled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # alertas que llevan el mismo video (la máquina junta en un clip las que caen mientras se graba): el id de la
+    # primera, en todas las del grupo (también en ella). En la lista van como una sola y se etiquetan juntas.
+    clip_group: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
 
 
 class Alarm(Base):
@@ -520,7 +523,7 @@ def make_session_factory(url: str, create_schema: bool = True):
 # Subir este número cada vez que cambie el esquema (tabla o columna nueva): el servidor solo
 # vuelve a correr create_all / ALTER cuando la versión guardada en la base no coincide. Así un
 # arranque en frío en Vercel hace una sola consulta en vez de inspeccionar todas las tablas.
-SCHEMA_VERSION = "2026-12-07.1"
+SCHEMA_VERSION = "2026-12-07.2"
 
 
 class CameraMetric(Base):

@@ -810,6 +810,13 @@ class ClipDoneIn(BaseModel):
     offset_s: float | None = Field(None, ge=0, le=3600)
 
 
+# dos alertas de la misma cámara cuyo clip arranca a menos de esto llevan el mismo video (las máquinas juntan en un
+# clip las alertas que caen mientras se graba, `core.analyzer.Analyzer.merge_clips`: el 7 dic los técnicos veían «el
+# mismo clip repetido» una fila abajo de la que acababan de etiquetar)
+CLIP_GROUP_SLACK_S = 3.0
+CLIP_GROUP_SPAN = timedelta(minutes=10)  # (un clip dura a lo sumo 3 minutos: más lejos ya es otro video)
+
+
 class ProgressIn(BaseModel):
     progress: float = Field(ge=0, le=1)
 
@@ -1182,6 +1189,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         falsa que dice 1000 se quedaba con todas las cámaras, y sus claves, sin analizar nada)."""
         return min(a.capacity or cap, 2 * cap)
 
+    def one_per_clip(rows: list) -> list:
+        """De las filas (con `clip_group` e `id`), una por video: las alertas que llevan el mismo clip cuentan una vez
+        (la primera, si vienen en orden)."""
+        seen, out = set(), []
+        for r in rows:
+            key = r.clip_group or -r.id
+            if key not in seen:
+                seen.add(key)
+                out.append(r)
+        return out
+
     def alerts_rev(s) -> str:
         """Cambia cuando llega una alerta o alguien etiqueta una: las apps de los demás usuarios recargan su lista
         (sin escribir nada en la base: es la última alerta y la última etiqueta)."""
@@ -1490,7 +1508,95 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # mandó, y si no, el recuadro de la persona en ese momento
             "clip_offset_s": (e.meta or {}).get("clip_offset_s"),
             "bbox": (e.meta or {}).get("bbox"), "frame_size": (e.meta or {}).get("frame_size"),
+            "group": None,  # (las otras alertas del mismo video: `with_groups`)
         }
+
+    def moment_dict(m: Event) -> dict:
+        """Una alerta dentro de un video con varias: lo que hace falta para marcarla en la barra del reproductor."""
+        meta = m.meta or {}
+        return {"id": m.id, "type": m.type, "track_id": m.track_id, "occurred_at": iso(m.occurred_at),
+                "description": m.description, "label": m.label, "clip_offset_s": meta.get("clip_offset_s"),
+                "bbox": meta.get("bbox"), "frame_size": meta.get("frame_size")}
+
+    def with_groups(s, pairs: list[tuple[Event, dict]]) -> list[dict]:
+        """A cada alerta que comparte el video con otras le suma `group`: todas las de ese video (ella también), en
+        orden. Una sola fila por video en la lista; la app marca cada momento en la barra."""
+        gids = {e.clip_group for e, _d in pairs if e.clip_group}
+        groups: dict[int, list[dict]] = {}
+        if gids:
+            for m in (s.query(Event).filter(Event.clip_group.in_(gids), Event.type.notin_(RETIRED_TYPES))
+                      .order_by(Event.occurred_at, Event.id)):
+                groups.setdefault(m.clip_group, []).append(moment_dict(m))
+        out = []
+        for e, d in pairs:
+            g = groups.get(e.clip_group) if e.clip_group else None
+            out.append({**d, "group": g} if g and len(g) > 1 else d)
+        return out
+
+    def clip_start(e: Event) -> datetime | None:
+        """Cuándo arranca el clip de la alerta (la hora de la alerta menos su segundo en el clip)."""
+        off = finite((e.meta or {}).get("clip_offset_s"))
+        if off is None or not e.clip_path or e.occurred_at is None:
+            return None
+        return e.occurred_at - timedelta(seconds=off)
+
+    def join_clip_group(s, ev: Event) -> None:
+        """Si `ev` lleva el mismo video que otras alertas de su cámara, quedan en un grupo (`Event.clip_group` = el id
+        de la primera). Lo sabe la máquina (`clip_of`: la alerta dueña del clip, desde que se juntan) o, con una
+        máquina sin actualizar y las alertas de antes, se ve cuando llega el clip: arranca en el mismo momento."""
+        if ev.source != "vivo" or ev.id is None:
+            return
+        members = {ev.id: ev}
+        host_uuid = (ev.meta or {}).get("clip_of")
+        if host_uuid:
+            host = s.query(Event).filter(Event.uuid == host_uuid, Event.camera_id == ev.camera_id).first()
+            if host is not None:
+                members[host.id] = host
+        start = clip_start(ev)
+        if start is not None:
+            for c in s.query(Event).filter(Event.camera_id == ev.camera_id, Event.id != ev.id,
+                                           Event.source == "vivo", Event.clip_path.isnot(None),
+                                           Event.occurred_at >= ev.occurred_at - CLIP_GROUP_SPAN,
+                                           Event.occurred_at <= ev.occurred_at + CLIP_GROUP_SPAN):
+                cs = clip_start(c)
+                if cs is not None and abs((cs - start).total_seconds()) <= CLIP_GROUP_SLACK_S:
+                    members[c.id] = c
+        # (las que ya tenían grupo traen a las demás de su grupo)
+        gids = {m.clip_group for m in members.values() if m.clip_group}
+        if gids:
+            for m in s.query(Event).filter(Event.clip_group.in_(gids)):
+                members[m.id] = m
+        if len(members) < 2:
+            return
+        leader = min(members)
+        for m in members.values():
+            m.clip_group = leader
+
+    def regroup_clips(s, since: datetime) -> int:
+        """Junta las alertas de antes que llevan el mismo video (una vez, al publicar esto): de cada cámara, las que
+        tienen clip y arrancan a menos de `CLIP_GROUP_SLACK_S` una de otra. Devuelve cuántas quedaron en un grupo."""
+        rows = s.query(Event.id, Event.camera_id, Event.occurred_at, Event.meta, Event.clip_path).filter(
+            Event.source == "vivo", Event.clip_path.isnot(None), Event.occurred_at >= since).all()
+        starts = []
+        for eid, cam, at, meta, path in rows:
+            off = finite((meta or {}).get("clip_offset_s")) if isinstance(meta, dict) else None
+            if off is not None and at is not None:
+                starts.append((cam, at - timedelta(seconds=off), eid))
+        starts.sort()
+        groups: list[list[int]] = []
+        prev = None
+        for cam, at, eid in starts:
+            if prev is not None and prev[0] == cam and (at - prev[1]).total_seconds() <= CLIP_GROUP_SLACK_S:
+                groups[-1].append(eid)
+            else:
+                groups.append([eid])
+            prev = (cam, at)
+        n = 0
+        for g in groups:
+            if len(g) > 1:
+                s.execute(update(Event).where(Event.id.in_(g)).values(clip_group=min(g)))
+                n += len(g)
+        return n
 
     def import_dict(i: VideoImport, cam_name=None) -> dict:
         return {"id": i.id, "client_id": i.client_id, "camera_id": i.camera_id, "camera_name": cam_name,
@@ -3456,13 +3562,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                    video_ts=finite(m.get("video_ts")) or 0.0, occurred_at=parse_occurred_at(m.get("occurred_at")),
                    features=clean_features(m.get("features")),
                    meta={"bbox": num_list(m.get("bbox"), 4), "frame_size": num_list(m.get("frame_size"), 2),
+                         # la alerta dueña del clip en el que cae esta (la máquina las junta: el mismo video)
+                         **({"clip_of": str(m["clip_of"])} if isinstance(m.get("clip_of"), str)
+                            and m["clip_of"].isalnum() and len(m["clip_of"]) <= 40 else {}),
                          **({"alarm": {"id": alarm.id, "dvr_event": alarm.event_type, "triggers": alarm.triggers,
                                        "stats": clean_status(m.get("clip_stats") or {})
                                        if isinstance(m.get("clip_stats"), dict) else {}}} if alarm else {})},
                    score=finite(m.get("score")), alert=bool(m.get("alert", True)), snapshot_path=snap_path)
         s.add(ev)
         s.commit()
-        if ev.alert and source in ("vivo", "alarma"):
+        if (ev.meta or {}).get("clip_of"):
+            join_clip_group(s, ev)
+            s.commit()
+        # (una alerta que cae en el video de otra no avisa de nuevo: es el mismo clip para revisar)
+        if ev.alert and source in ("vivo", "alarma") and ev.clip_group in (None, ev.id):
             operator_alerts.new_clip(s.get(Client, cam.client_id).name, cam.name, ev, data)
         return {"id": ev.id}
 
@@ -3484,6 +3597,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ev.clip_path, ev.clip_source = path, body.source
         if body.offset_s is not None:
             ev.meta = {**(ev.meta or {}), "clip_offset_s": round(body.offset_s, 2)}
+        s.flush()
+        join_clip_group(s, ev)
         s.commit()
         return {"ok": True}
 
@@ -3867,8 +3982,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     source: Literal["vivo", "importado", "alarma", "prueba", "ajuste"] | None = None,
                     alert: bool | None = None, since: datetime | None = None, until: datetime | None = None,
                     import_id: int | None = None, order: Literal["reciente", "antiguo"] = "reciente",
-                    limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0),
+                    limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0), agrupar: bool = True,
                     user: User = Depends(sees_alerts), s=Depends(db)) -> dict:
+        """Las alertas, de a una por video (`agrupar`): las que llevan el mismo clip van como la primera de ellas que
+        entra en el filtro, con `group` (todas las de ese video). `total` cuenta videos."""
         client_id = scope_client(user, client_id)
         conds = []
         if client_id is not None:
@@ -3897,13 +4014,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             conds.append(Event.occurred_at <= _naive_utc(until))
         if import_id is not None:
             conds.append(Event.import_id == import_id)
-        total = s.scalar(select(func.count()).select_from(Event).where(*conds)) or 0
+        if agrupar:  # una fila por video: la primera alerta de cada grupo que entra en el filtro
+            first = func.row_number().over(partition_by=func.coalesce(Event.clip_group, -Event.id),
+                                           order_by=(Event.occurred_at, Event.id)).label("n")
+            picked = select(Event.id.label("eid"), first).where(*conds).subquery()
+            total = s.scalar(select(func.count()).select_from(picked).where(picked.c.n == 1)) or 0
+            conds = [Event.id.in_(select(picked.c.eid).where(picked.c.n == 1))]
+        else:
+            total = s.scalar(select(func.count()).select_from(Event).where(*conds)) or 0
         ordering = (Event.occurred_at.desc(), Event.id.desc()) if order == "reciente" else (Event.occurred_at, Event.id)
         rows = s.execute(select(Event, Camera.name, Client.name).join(Camera, Camera.id == Event.camera_id)
                          .join(Client, Client.id == Event.client_id).where(*conds)
                          .order_by(*ordering).limit(limit).offset(offset)).all()
-        return {"items": [event_dict(e, cn, kn, user) for e, cn, kn in rows], "total": total, "limit": limit,
-                "offset": offset}
+        items = with_groups(s, [(e, event_dict(e, cn, kn, user)) for e, cn, kn in rows])
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
 
     @app.post("/api/events/manual", status_code=201)
     def manual_event(meta: str = Form(...), snapshot: UploadFile = File(...), user: User = Depends(staff),
@@ -3958,15 +4082,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_event(eid: int, user: User = Depends(sees_alerts), s=Depends(db)) -> dict:
         e = get_or_404(s, Event, eid, "Evento")
         event_visible(user, e)
-        return event_dict(e, s.get(Camera, e.camera_id).name, s.get(Client, e.client_id).name, user)
+        return with_groups(s, [(e, event_dict(e, s.get(Camera, e.camera_id).name, s.get(Client, e.client_id).name,
+                                              user))])[0]
 
     @app.patch("/api/events/{eid}")
     def label_event(eid: int, body: LabelIn, user: User = Depends(staff), s=Depends(db)) -> dict:
+        """Etiqueta la alerta y, si lleva el mismo video que otras, a todas (se revisa el video una vez)."""
         e = get_or_404(s, Event, eid, "Evento")
-        e.label, e.note = body.label, body.note
-        e.labeled_by, e.labeled_at = (user.id, utcnow()) if body.label else (None, None)
+        targets = s.query(Event).filter(Event.clip_group == e.clip_group).all() if e.clip_group else [e]
+        when = utcnow()
+        for t in targets:
+            t.label, t.note = body.label, body.note
+            t.labeled_by, t.labeled_at = (user.id, when) if body.label else (None, None)
         s.commit()
-        return event_dict(e, s.get(Camera, e.camera_id).name, s.get(Client, e.client_id).name)
+        return with_groups(s, [(e, event_dict(e, s.get(Camera, e.camera_id).name, s.get(Client, e.client_id).name))])[0]
 
     @app.get("/api/events/{eid}/snapshot")
     def event_snapshot(eid: int, user: User = Depends(sees_alerts), s=Depends(db)):
@@ -4177,11 +4306,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             tz = ZoneInfo(client.timezone)
             start = d1.replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
             end = (d2 + timedelta(days=1)).replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
-            rows = (s.query(Event.type, Event.label, func.count(Event.id))
-                    .filter(Event.client_id == client.id, Event.alert.is_(True),
-                            Event.source.in_(("vivo", "alarma", "prueba")), Event.type.notin_(RETIRED_TYPES),
-                            Event.occurred_at >= start, Event.occurred_at < end)
-                    .group_by(Event.type, Event.label).all())
+            rows = Counter((r.type, r.label) for r in one_per_clip(
+                s.query(Event.type, Event.label, Event.clip_group, Event.id)
+                .filter(Event.client_id == client.id, Event.alert.is_(True),
+                        Event.source.in_(("vivo", "alarma", "prueba")), Event.type.notin_(RETIRED_TYPES),
+                        Event.occurred_at >= start, Event.occurred_at < end)
+                .order_by(Event.occurred_at, Event.id).all()))
+            rows = [(kind, label, n) for (kind, label), n in rows.items()]
             if "hurto" in plans:  # las de hurto, sin las agresiones ni las caídas (van aparte)
                 alerts = {}
                 for kind, label, n in rows:
@@ -4213,8 +4344,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 d = cams.setdefault(cam_id, {"client_id": client_id, "today": 0, "week": 0, "unreviewed": 0})
                 d[key] += n
 
-        def q():
-            return s.query(Event.camera_id, Event.client_id, func.count(Event.id)).filter(*base)
+        def q():  # (cuenta videos: las alertas que llevan el mismo clip son una para revisar)
+            return s.query(Event.camera_id, Event.client_id,
+                           func.count(func.distinct(func.coalesce(Event.clip_group, -Event.id)))).filter(*base)
 
         add(q().filter(Event.occurred_at >= now - timedelta(days=7)), "week")
         add(q().filter(Event.label.is_(None), Event.occurred_at >= now - timedelta(days=60)), "unreviewed")
@@ -4313,13 +4445,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def stats(client_id: int | None = None, days: int = Query(30, ge=1, le=365),
               user: User = Depends(current_user), s=Depends(db)) -> dict:
         client_id = scope_client(user, client_id)
-        q = (select(Event.type, Event.label, Event.alert, Event.occurred_at, Camera.name)
+        q = (select(Event.type, Event.label, Event.alert, Event.occurred_at, Camera.name, Event.clip_group, Event.id)
              .join(Camera, Camera.id == Event.camera_id)
              .where(Event.occurred_at >= utcnow() - timedelta(days=days), Event.source.in_(("vivo", "alarma", "prueba")),
                     Event.type.notin_(RETIRED_TYPES)))
         if client_id is not None:
             q = q.where(Event.client_id == client_id)
-        rows = s.execute(q).all()
+        rows = one_per_clip(s.execute(q.order_by(Event.occurred_at, Event.id)).all())  # (cada video, una vez)
         by_day = Counter(r.occurred_at.date().isoformat() for r in rows)
         theft = [r for r in rows if r.type not in AGGRESSION_TYPES]
         security = [r for r in rows if r.type in AGGRESSION_TYPES]  # plan «Violencia y acoso»: agresiones y caídas
@@ -5144,6 +5276,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if s.get_bind().dialect.name == "postgresql" and \
                 not s.execute(select(func.pg_try_advisory_xact_lock(727002))).scalar():
             return {"skipped": True}  # (otra vuelta corriendo)
+        if setting(s, "clip_groups", "") != "1":  # una vez: juntar las alertas de antes que llevan el mismo video
+            try:
+                n = regroup_clips(s, utcnow() - timedelta(days=st.retention_days))
+                set_setting(s, "clip_groups", "1")
+                s.commit()
+                log.info("Alertas del mismo video juntadas: %d", n)
+            except Exception:  # noqa: BLE001 - no puede frenar los avisos del sistema
+                s.rollback()
+                log.exception("No se pudieron juntar las alertas del mismo video")
         return watch_once(s)
 
     @app.get("/api/system/watch")

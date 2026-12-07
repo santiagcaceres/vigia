@@ -54,6 +54,8 @@ class Finding:
     score: float | None
     alert: bool
     snapshot_jpg: bytes
+    # la alerta dueña del clip en el que cae esta (`merge_clips`: el mismo video): el servidor las muestra como una
+    clip_of: str | None = None
 
     def meta(self) -> dict:
         return {
@@ -62,6 +64,7 @@ class Finding:
             "occurred_at": self.wall_time.isoformat() if self.wall_time else None,
             "bbox": [round(v, 1) for v in self.bbox], "frame_size": list(self.frame_size),
             "features": self.features, "score": self.score, "alert": self.alert,
+            **({"clip_of": self.clip_of} if self.clip_of else {}),
         }
 
 
@@ -348,6 +351,7 @@ class Analyzer:
             host = self._host_clip(start, ts) if self.merge_clips else None
             if host is not None:  # cae adentro de un clip abierto: el mismo video, y sigue mientras se la vea
                 host.also.append(f.uuid)
+                f.clip_of = host.uuid
                 host.track_ids.update((ev.track_id, *ev.others))
                 host.end_ts = max(host.end_ts, ts + self.clip_post)
             else:  # (en una agresión, el clip sigue mientras se vea a cualquiera de las dos personas)
