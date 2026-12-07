@@ -468,6 +468,30 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     --videos salida [--ajuste grab_seconds=1.0 …]` (lo mismo que la máquina; dice por clase cuántas avisó, cuántas se
     perdió y falsas alarmas por hora, y guarda los videos con lo que vio). Los videos actuados no van al repo. Las
     máquinas lo usan desde la actualización de la noche. Prueba: `tests/test_plan_violencia.py`.
+- **40 horas sin analizar por el driver de la placa, y avisos del sistema (7 dic, el dueño: «hoy no generó ninguna alerta»
+  y después «hay que prever esto: que si pasa algo avise o se haga automático»).** El 5 dic a las 03:46 de Uruguay las
+  actualizaciones automáticas de Ubuntu cambiaron las librerías del driver de NVIDIA (580.178 → 580.196) sin reiniciar;
+  needrestart reinició el análisis, el `ExecStartPre=nvidia-smi -L` falló («Driver/library version mismatch») y las 8
+  partes quedaron reintentando cada 10 s: **ninguna cámara analizada del 5 a las 03:46 al 6 a las 21:15** (métricas
+  perdidas). Nadie se enteró (la app lo muestra solo a quien la tiene abierta; no había canal de avisos). Se arregló
+  reiniciando la máquina por Session Manager. Desde ahí:
+  - **La máquina se cuida sola** (`deploy/maquina-analisis/proteger.sh`, lo corre `instalar.sh`; en la de AWS, una vez a
+    mano): con placa, el driver de NVIDIA y el núcleo fuera de las actualizaciones automáticas
+    (`/etc/apt/apt.conf.d/51vigia-placa`; se actualizan a mano reiniciando, ver `deploy/aws/TIGO.md`), needrestart no
+    reinicia `vigia-*`, y `placa-ok.sh` (`ExecStartPre=+/usr/local/sbin/vigia-placa-ok`) reinicia la máquina si la
+    placa quedó desparejada; en todas, `guardia.sh` (`vigia-guardia.timer`, cada 5 min) reinicia si ninguna parte anda
+    y alguna falla hace 15 min (no si se pararon a mano) o si no llega al servidor hace 30. Como mucho un reinicio cada
+    6 h (marca compartida); pausa: `/etc/vigia/sin-guardia`.
+  - **El servidor avisa** (`server/vigilante.py`, Python puro; `/api/cron/vigilante` cada 5 min en `vercel.json`, con
+    candado `pg_try_advisory_xact_lock(727002)`; estado en `app_settings.vigilante`): máquina que no se comunica (5 min;
+    no si se vació para apagarla), una parte de la máquina caída con las otras andando (15 min), cámaras con el local
+    abierto sin analizar (5 min), 5 o más y el 30 % de las cámaras caídas (15 min) o todas las de un cliente (30 min; no
+    si ya hay un aviso general). Recuerda cada 4 h (cliente: 24 h) y dice «✔ Volvió». Si no salió, reintenta la vuelta
+    siguiente. Al cargar los canales manda un saludo (así se sabe que llega). Canales: Telegram (`TELEGRAM_BOT_TOKEN` +
+    `SYSTEM_TELEGRAM_CHAT_ID`, varios con coma; **no** `OPERATOR_TELEGRAM_CHAT_ID`, que manda cada alerta) o mail
+    (`RESEND_API_KEY` + `EMAIL_FROM` + `SYSTEM_EMAIL_TO`). `GET /api/system/watch` (admin) dice qué ve ahora. **Hasta
+    que el dueño cargue esas variables en Vercel no avisa a nadie.** Pruebas: `tests/test_vigilante.py`,
+    `tests/test_proteger_maquina.py`.
 - **Prueba: Hik-Connect con el reproductor EZOPEN (2 dic, el dueño: «la competencia entra por Hik-Connect, desde su
   portal, con costos parecidos a los nuestros; probá cuánto consume y si mide igual»).** Las 4 cámaras de Hik-Connect que
   se analizaban estaban caídas (Minas 7 «Data error EVZ49999»; Minas 29 y Sanfer 145/146: la segunda calidad en H.265, que

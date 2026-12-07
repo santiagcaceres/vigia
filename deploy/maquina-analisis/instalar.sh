@@ -186,13 +186,11 @@ HILOS=$(( $(nproc) / PROCESOS )); [ "$HILOS" -ge 1 ] || HILOS=1
 chown root:vigia /etc/vigia/maquina.env && chmod 640 /etc/vigia/maquina.env
 cp /opt/vigia/deploy/maquina-analisis/vigia-actualizar.service /opt/vigia/deploy/maquina-analisis/vigia-maquina@.service \
    /etc/systemd/system/
-if [ "$GPU" = "si" ]; then
-  # si un día el driver de la placa no carga (por ejemplo, después de una actualización de Ubuntu), el análisis no
-  # arranca y la máquina figura «sin conexión» en la app, en vez de analizar con el procesador a la décima parte
-  mkdir -p /etc/systemd/system/vigia-maquina@.service.d
-  printf '[Service]\nExecStartPre=%s -L\n' "$(command -v nvidia-smi)" \
-    > /etc/systemd/system/vigia-maquina@.service.d/placa.conf
-fi
+# con placa: si un día el driver no carga, el análisis no arranca y la máquina figura «sin conexión» en la app (en vez
+# de analizar con el procesador a la décima parte); Ubuntu no actualiza solo el driver ni el núcleo, y si igual quedan
+# desparejados la máquina se reinicia sola. En todas: la guardia la reinicia si el análisis no arranca o no llega al
+# servidor (proteger.sh)
+VIGIA_PLACA=$GPU VIGIA_SYSTEMD=/etc/systemd/system bash /opt/vigia/deploy/maquina-analisis/proteger.sh
 if [ "${ACTUALIZAR_DIARIO:-no}" = "si" ]; then
   cp /opt/vigia/deploy/maquina-analisis/vigia-actualizar-diario.service /etc/systemd/system/
   sed "s/^OnCalendar=.*/OnCalendar=*-*-* ${ACTUALIZAR_HORA:-07:30}:00 UTC/" \

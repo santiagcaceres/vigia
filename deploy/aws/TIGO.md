@@ -297,6 +297,43 @@ Lo que hay que pasar es el bloque «RESULTADO» del final (también queda en `/v
 muestra claves ni links. Con una cámara de un grabador con el cifrado de video prendido, sumar `--codigo` (pide el código
 de verificación de la etiqueta del grabador; no se muestra ni se guarda). Borrar todo: `sudo rm -rf /var/lib/vigia/ezopen`.
 
+### La placa sin andar después de una actualización de Ubuntu (5 dic 2026)
+
+El 5 dic a las 03:46 de Uruguay, las actualizaciones automáticas de Ubuntu cambiaron las librerías del driver de NVIDIA
+(580.178 → 580.196). La parte del driver que corre dentro del sistema sigue siendo la vieja hasta reiniciar, así que la
+placa dejó de andar («Failed to initialize NVML: Driver/library version mismatch»): Ubuntu reinició el análisis, la
+comprobación de la placa falló y las 8 partes quedaron reintentando cada 10 s. **40 horas sin analizar ninguna cámara y
+nadie se enteró** (se arregló reiniciando la máquina). Desde entonces:
+
+- **La máquina se cuida sola** (`deploy/maquina-analisis/proteger.sh`, lo corre `instalar.sh`; en esta máquina, una vez
+  a mano con el comando de abajo):
+  - el driver de NVIDIA y el núcleo ya no se actualizan solos (`/etc/apt/apt.conf.d/51vigia-placa`; las demás
+    actualizaciones de seguridad siguen solas) y needrestart no reinicia el análisis;
+  - si igual quedan desparejados, se reinicia sola cuando el análisis intenta arrancar (`/usr/local/sbin/vigia-placa-ok`);
+  - la guardia (`vigia-guardia.timer`, cada 5 minutos): si el análisis no puede arrancar hace 15 minutos o la máquina
+    no llega al servidor hace 30, la reinicia.
+  Como mucho un reinicio cada 6 horas (si después sigue mal, no queda en bucle). Para trabajar en la máquina sin que la
+  guardia la reinicie: `sudo touch /etc/vigia/sin-guardia` (y borrarlo al terminar).
+- **El servidor avisa** (`server/vigilante.py`, cada 5 minutos) por Telegram o mail: máquina que no se comunica,
+  cámaras con el local abierto sin analizar, muchas cámaras caídas a la vez o todas las de un cliente, y cuando vuelven.
+  Variables en Vercel: `TELEGRAM_BOT_TOKEN` + `SYSTEM_TELEGRAM_CHAT_ID` (uno o varios, separados por coma), o
+  `RESEND_API_KEY` + `EMAIL_FROM` + `SYSTEM_EMAIL_TO`.
+
+Una vez en una máquina ya instalada:
+
+```bash
+sudo -u vigia git -C /opt/vigia pull --ff-only && sudo bash /opt/vigia/deploy/maquina-analisis/proteger.sh
+```
+
+**Actualizar el driver y el núcleo** (una vez por mes, con los locales cerrados; cuesta 3 minutos sin analizar):
+
+```bash
+sudo apt-get update && sudo apt-get -y upgrade && sudo reboot
+```
+
+Para mirar si la placa anda: `nvidia-smi` (si dice «mismatch», reiniciar). Qué hizo la guardia:
+`sudo journalctl -u vigia-guardia -n 30 --no-pager`.
+
 ## 1. Antes de crear nada (con Tigo)
 
 1. Cuenta de AWS con nosotros como administradores, en **N. Virginia (`us-east-1`)**.
@@ -407,7 +444,8 @@ cree a una máquina más del doble de ese número por proceso.
 ## 9. El día a día
 
 - **Actualizaciones:** las dos máquinas bajan la última versión del programa cada noche a las 04:30 de Uruguay y
-  cada vez que prenden. No hay que reiniciar nada a mano.
+  cada vez que prenden. No hay que reiniciar nada a mano. El driver de la placa y el núcleo de Linux no se actualizan
+  solos: una vez por mes, a mano y reiniciando (ver «La placa sin andar después de una actualización de Ubuntu»).
 - **Si la máquina fija se cae**, se cae también el encendedor: la segunda no se prende sola. Prenderla a mano (EC2 →
   `vigia-segunda` → Start): recibe las cámaras en un par de minutos. Después, prender la fija.
 - **Si AWS no tiene lugar para prender la segunda** (pasa a veces con las máquinas con placa), el encendedor

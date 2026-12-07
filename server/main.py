@@ -38,12 +38,12 @@ from core.rules import (EVENT_TYPES, FUERA_DE_HORARIO, NEW_ZONE_TYPES, NO_WAIT_T
 from core.schedule import DEFAULT_MARGIN_MIN, normalize_hours
 from core.scorer import FEATURE_NAMES, LABELS
 
-from . import hikconnect, hpp, nube, objetos, pool, probe, training
+from . import hikconnect, hpp, nube, objetos, pool, probe, training, vigilante
 from .db import (ROLES, Agent, Alarm, AppSetting, Camera, CameraMetric, Client, ClientReport, CredentialAccess, Event,
                  FilterModel, Incident, LoginFailure, ObjectImage, ObjectJob, ObjectModel, ObjectVersion, SessionToken,
                  TheftModel, TrainingClip, User, VideoImport, iso, make_session_factory, utcnow)
 from .security import SecretBox, hash_password, needs_rehash, new_token, password_problem, token_hash, verify_password
-from .services import ClientNotifier, OperatorAlerts, active_model, notice_tag, parse_occurred_at
+from .services import ClientNotifier, OperatorAlerts, _telegram, active_model, notice_tag, parse_occurred_at
 from .storage import LocalStorage, Storage, StorageError, SupabaseStorage
 
 log = logging.getLogger("vigia.server")
@@ -100,6 +100,9 @@ class Settings:
     # Aviso interno al operador (equipo propio) de que hay clips para revisar
     operator_chat_id: str | None = None
     operator_webhook: str | None = None
+    # Avisos del sistema (máquina de análisis caída, cámaras que no se analizan: server/vigilante.py), al equipo
+    system_telegram_chats: list[str] = field(default_factory=list)
+    system_emails: list[str] = field(default_factory=list)
     # Canales para avisar al cliente (opcionales, se activan si están configurados)
     twilio_sid: str | None = None
     twilio_token: str | None = None
@@ -144,6 +147,8 @@ class Settings:
             on_vercel=bool(os.getenv("VERCEL")),
             operator_chat_id=os.getenv("OPERATOR_TELEGRAM_CHAT_ID") or None,
             operator_webhook=os.getenv("OPERATOR_WEBHOOK_URL") or None,
+            system_telegram_chats=[x.strip() for x in os.getenv("SYSTEM_TELEGRAM_CHAT_ID", "").split(",") if x.strip()],
+            system_emails=[x.strip() for x in os.getenv("SYSTEM_EMAIL_TO", "").split(",") if x.strip()],
             twilio_sid=os.getenv("TWILIO_ACCOUNT_SID") or None,
             twilio_token=os.getenv("TWILIO_AUTH_TOKEN") or None,
             twilio_whatsapp_from=os.getenv("TWILIO_WHATSAPP_FROM") or None,
@@ -4981,6 +4986,113 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     get_or_404=get_or_404, plan_names=PLAN_NAMES, max_video_bytes=st.max_import_bytes)
 
     # ------------------------------------------------------------ limpieza diaria (Vercel Cron)
+    # ------------------------------------------------------------ avisos del sistema (server/vigilante.py)
+    def watch_snapshot(s, now: datetime) -> tuple[list[vigilante.Cam], list[vigilante.Proc]]:
+        """Las cámaras que se analizan en las máquinas (y si ahora toca mirarlas) y los procesos de las máquinas."""
+        cams, (w_now,) = camera_weights(s, [now])
+        agents = server_agents(s)
+        by_id = {a.id: a for a in agents}
+        status: dict[int, dict] = {}  # cámara → lo que informó la máquina que la tiene
+        for a in agents:
+            for cs in (a.last_status or {}).get("cameras") or []:
+                if isinstance(cs, dict) and isinstance(cs.get("camera_id"), int):
+                    status.setdefault(a.id, {})[cs["camera_id"]] = cs
+        names = dict(s.query(Client.id, Client.name).filter(Client.id.in_({c.client_id for c in cams}))) if cams else {}
+
+        def num(v) -> float | None:
+            return float(v) if type(v) in (int, float) else None
+
+        out = []
+        for c in cams:
+            a = by_id.get(c.agent_id) if c.agent_id else None
+            cs = (status.get(c.agent_id) or {}).get(c.id) or {}
+            out.append(vigilante.Cam(
+                c.id, c.name, c.client_id, names.get(c.client_id) or f"cliente {c.client_id}",
+                should_run=w_now.get(c.id, 0.0) > 0, agent_id=a.id if a else None,
+                agent_online=bool(a and is_online(a, now) and not is_leaving(a)),
+                state=cs.get("state") if isinstance(cs.get("state"), str) else None,
+                state_age_s=num(cs.get("state_age_s")), frame_age_s=num(cs.get("last_frame_age_s"))))
+        procs = [vigilante.Proc(a.id, a.name, a.instance_id or f"agente-{a.id}", is_online(a, now), a.last_seen,
+                                draining=bool(a.draining), leaving=is_leaving(a)) for a in agents]
+        return out, procs
+
+    def system_send(text: str) -> bool:
+        """Manda un aviso del sistema por Telegram y mail. True si llegó por algún lado."""
+        ok = False
+        if st.telegram_token:
+            for chat in st.system_telegram_chats:
+                try:
+                    _telegram(st.telegram_token, chat, text[:4000], None, 8.0)
+                    ok = True
+                except Exception as exc:  # noqa: BLE001 — un canal caído no frena los otros
+                    log.warning("aviso del sistema por Telegram no salió: %s", type(exc).__name__)
+        if st.resend_api_key and st.email_from and st.system_emails:
+            try:
+                first = text.split("\n\n", 2)[1] if "\n\n" in text else text
+                r = httpx.post("https://api.resend.com/emails", headers={"Authorization": f"Bearer {st.resend_api_key}"},
+                               json={"from": st.email_from, "to": st.system_emails, "text": text,
+                                     "subject": "Analítica Crítica: " + first.split("\n")[0][:120]}, timeout=8.0)
+                r.raise_for_status()
+                ok = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("aviso del sistema por mail no salió: %s", type(exc).__name__)
+        return ok
+
+    def system_channels() -> list[str]:
+        out = []
+        if st.telegram_token and st.system_telegram_chats:
+            out.append("telegram")
+        if st.resend_api_key and st.email_from and st.system_emails:
+            out.append("mail")
+        return out
+
+    def watch_once(s, now: datetime | None = None) -> dict:
+        now = now or utcnow()
+        cams, procs = watch_snapshot(s, now)
+        found = vigilante.problems(cams, procs, now)
+        try:
+            state = json.loads(setting(s, "vigilante", "{}") or "{}")
+        except ValueError:
+            state = {}
+        new_state, notice = vigilante.step(state if isinstance(state, dict) else {}, found, now)
+        channels = system_channels()
+        lines = list(notice.lines)
+        key = vigilante.channels_key(st.system_telegram_chats, st.system_emails) if channels else ""
+        hello = bool(channels) and new_state.get("_canales") != key
+        if hello:
+            lines.insert(0, vigilante.HELLO + ("" if found else " Ahora está todo andando."))
+        delivered = bool(lines) and bool(channels) and system_send(vigilante.Notice(lines).text())
+        if delivered:
+            new_state["_canales"] = key
+        elif notice:  # no salió: se vuelve a intentar en la próxima vuelta (no queda como avisado)
+            for k, rec in new_state.items():
+                if not k.startswith("_"):
+                    rec["sent"] = (state.get(k) or {}).get("sent")
+            for k, prev in state.items():  # lo que volvió y no se pudo avisar: se avisa la próxima vez
+                if not k.startswith("_") and k not in new_state and isinstance(prev, dict) and prev.get("sent"):
+                    new_state[k] = {**prev, "gone": True}
+        set_setting(s, "vigilante", json.dumps(new_state, ensure_ascii=False))
+        s.commit()
+        return {"problems": {k: p.text for k, p in found.items()}, "sent": delivered, "messages": len(lines),
+                "channels": channels}
+
+    @app.get("/api/cron/vigilante")
+    def cron_watch(authorization: str = Header(""), s=Depends(db)) -> dict:
+        if not st.cron_secret or not secrets.compare_digest(authorization, f"Bearer {st.cron_secret}"):
+            raise HTTPException(401, "No autorizado")
+        if s.get_bind().dialect.name == "postgresql" and \
+                not s.execute(select(func.pg_try_advisory_xact_lock(727002))).scalar():
+            return {"skipped": True}  # (otra vuelta corriendo)
+        return watch_once(s)
+
+    @app.get("/api/system/watch")
+    def system_watch(_: User = Depends(admin_only), s=Depends(db)) -> dict:
+        """Qué ve el vigilante ahora (sin avisar ni cambiar nada) y por dónde avisaría."""
+        now = utcnow()
+        cams, procs = watch_snapshot(s, now)
+        return {"problems": {k: p.text for k, p in vigilante.problems(cams, procs, now).items()},
+                "channels": system_channels()}
+
     @app.get("/api/cron/cleanup")
     def cron_cleanup(authorization: str = Header(""), s=Depends(db)) -> dict:
         if not st.cron_secret or not secrets.compare_digest(authorization, f"Bearer {st.cron_secret}"):

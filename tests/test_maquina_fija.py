@@ -261,7 +261,8 @@ def _instalar(tmp: Path, env: dict, *, placa: bool = True, nucleos: int = 4, med
         _stub(binp / "dpkg-query", 'case "$*" in *Package*) echo libnvidia-compute-580-server;; '
                                    '*Version*) printf 580.178.04-0ubuntu0.24.04.1;; esac')
     r = subprocess.run(["bash", str(t / "instalar.sh")], capture_output=True, text=True, timeout=120,
-                       env={"PATH": f"{binp}:/usr/bin:/bin", "HOME": str(t), **env})
+                       env={"PATH": f"{binp}:/usr/bin:/bin", "HOME": str(t), "VIGIA_SBIN": str(t / "sbin"),
+                            "VIGIA_ETC": str(t / "etc"), **env})
     return r.returncode, r.stdout + r.stderr, t
 
 
@@ -291,7 +292,12 @@ def test_instalar_maquina_fija_con_placa_y_encendedor(tmp_path):
     assert ("install --no-install-recommends libnvidia-decode-580-server=580.178.04-0ubuntu0.24.04.1 "
             "libnvidia-encode-580-server=580.178.04-0ubuntu0.24.04.1") in pedidos, pedidos
     # si el driver de la placa no carga, el análisis no arranca (no queda analizando con el procesador)
-    assert "ExecStartPre=" in (t / "systemd/vigia-maquina@.service.d/placa.conf").read_text(encoding="utf-8")
+    assert (t / "systemd/vigia-maquina@.service.d/placa.conf").read_text(encoding="utf-8") == \
+        f"[Service]\nExecStartPre=+{t}/sbin/vigia-placa-ok\n"
+    assert os.access(t / "sbin/vigia-placa-ok", os.X_OK)
+    # Ubuntu no actualiza solo el driver de la placa ni el núcleo (5 dic: 40 horas sin analizar)
+    apt = (t / "etc/apt/apt.conf.d/51vigia-placa").read_text(encoding="utf-8")
+    assert all(f'"{p}";' in apt for p in ("nvidia-", "libnvidia-", "linux-")), apt
     assert "OnCalendar=*-*-* 06:15:00 UTC" in (t / "systemd/vigia-actualizar-diario.timer").read_text(encoding="utf-8")
 
 
@@ -322,7 +328,8 @@ def test_instalar_segunda_maquina_grande_y_maquina_sin_placa(tmp_path):
     assert maq["VIGIA_CAPACIDAD"] == "15" and "VIGIA_FIJA" not in maq
     pedidos = (t / "pedidos.log").read_text(encoding="utf-8")
     assert "enable --now vigia-maquina@4" in pedidos and "vigia-escalador" not in pedidos
-    assert not (t / "etc/vigia/escalador.env").exists() and "timer" not in pedidos
+    assert not (t / "etc/vigia/escalador.env").exists() and "vigia-actualizar-diario.timer" not in pedidos
+    assert "enable --now vigia-guardia.timer" in pedidos  # (la guardia va en todas las máquinas)
     # sin placa (como la de Google Cloud): mide con el procesador, sin tope, un modelo por núcleo
     code, out, t = _instalar(tmp_path / "b", {"VIGIA_POOL_KEY": "vgm_clave-de-prueba"}, placa=False,
                              medir={"cameras": 6.7, "device": "procesador"})
