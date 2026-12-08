@@ -98,26 +98,21 @@ def test_la_maquina_dice_en_que_clip_cae_y_va_como_una_sola_alerta(tmp_path, db_
         assert {c.get(f"/api/events/{eid}").json()["label"] for eid in (a, b, d)} == {"sospechoso"}
 
 
-def test_con_una_maquina_sin_actualizar_se_juntan_cuando_llega_el_clip(tmp_path, db_url):
-    """Una máquina que no manda `clip_of`: el clip de las dos arranca en el mismo momento (la hora de la alerta menos
-    su segundo en el clip). Otro clip de la misma cámara, más tarde, va aparte."""
+def test_sin_clip_of_cada_alerta_va_sola_aunque_los_clips_arranquen_juntos(tmp_path, db_url):
+    """Desde el 8 dic cada alerta tiene su clip corto (el dueño: «de a un tipo de alerta por clip»): solo se juntan
+    las que la máquina dice que comparten el video (`clip_of`). Dos alertas cuyo clip arranca en el mismo momento son
+    dos clips distintos (antes se adivinaba por eso: con clips de 16 s ya no sirve)."""
     with TestClient(_app(tmp_path, db_url)) as c:
         ag, (g3, _caja) = _setup(c)
         a = _event(c, ag, g3, "a" * 32, at("13:52:48.158"))
-        b = _event(c, ag, g3, "b" * 32, at("13:53:41.727"), "mano_ropa")
-        later = _event(c, ag, g3, "c" * 32, at("14:10:00"), track=1000)
-        assert c.get("/api/events").json()["total"] == 3  # (sin el clip todavía no se sabe)
-        # alguien etiquetó una mirando la foto, antes de que llegara el clip
-        c.patch(f"/api/events/{b}", json={"label": "normal"})
-        _clip(c, ag, "a" * 32, 65.8)
-        _clip(c, ag, "b" * 32, 119.4)  # 13:51:42,33 contra 13:51:42,36: el mismo video
-        _clip(c, ag, "c" * 32, 20.0)
+        b = _event(c, ag, g3, "b" * 32, at("13:52:50.158"), "mano_ropa", track=1000)
+        _clip(c, ag, "a" * 32, 10.0)
+        _clip(c, ag, "b" * 32, 12.0)  # los dos clips arrancan a las 13:52:38,158
         res = c.get("/api/events").json()
-        assert res["total"] == 2 and [e["id"] for e in res["items"]] == [later, a]
-        assert [m["id"] for m in res["items"][1]["group"]] == [a, b]
-        # sin revisar: el video, porque una de sus alertas no se revisó
-        todo = c.get("/api/events", params={"label": "sin_etiqueta"}).json()["items"]
-        assert [e["id"] for e in todo] == [later, a]
+        assert res["total"] == 2 and [e["id"] for e in res["items"]] == [b, a]
+        assert all(not e.get("group") for e in res["items"])
+        c.patch(f"/api/events/{b}", json={"label": "normal"})  # etiquetar una no toca la otra
+        assert c.get(f"/api/events/{a}").json()["label"] is None
 
 
 def test_las_alertas_de_antes_se_juntan_una_vez(tmp_path, db_url):

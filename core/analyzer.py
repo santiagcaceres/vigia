@@ -219,10 +219,11 @@ def clip_interpolation(width: int, target: int) -> int:
 class Analyzer:
     """Detecta, sigue, aplica reglas y arma los clips.
 
-    El clip de una alerta cubre **toda la estadía de la persona**: arranca unos segundos antes de
-    que apareciera (`clip_pre` como mínimo) y sigue mientras se la vea, hasta `clip_post` después
-    de que se fue, con tope `clip_max`. Para poder volver hasta 3 minutos atrás sin gastar memoria,
-    el buffer guarda los cuadros ya comprimidos en JPEG (640 px, ~40 KB: 3 min a 5 fps ≈ 36 MB).
+    El clip de una alerta arranca unos segundos antes de que apareciera la persona (`clip_pre` como mínimo) y sigue
+    mientras se la vea, hasta `clip_post` después de que se fue, con tope `clip_max`. Las máquinas reciben del
+    servidor `clip_max` = `clip_pre` + `clip_post` (10 + 6 s desde el 8 dic): el clip queda fijo, de `clip_pre` antes
+    a `clip_post` después de la alerta. El buffer guarda los cuadros ya comprimidos en JPEG (640 px, ~40 KB) hasta
+    `clip_max` atrás (con 3 minutos, ≈ 36 MB a 5 fps).
 
     Con la IA de movimientos de hurto (`config["ia_hurto"]`, core/hurto_ia.py) y la postura cargada, mira la postura de
     todas las personas (aunque la cámara no tenga gestos) y cada aviso de la IA es un hallazgo `hurto_ia`. Sin modelo,

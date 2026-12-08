@@ -101,7 +101,8 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   (~100 MB por hora de visualización por cámara; el plan gratis tiene 5 GB/mes → Supabase Pro si se mira
   mucho). Si el CDN de Supabase devolviera cuadros viejos, pasar a `GET /api/cameras/{id}/live-frame`
   con redirección firmada por cuadro (cuesta invocaciones de Vercel).
-- **Clips de estadía completa (22 oct):** el clip de una alerta en modo vivo arranca cuando la persona
+- **Clips de estadía completa (22 oct; reemplazado el 8 dic por clips cortos de 16 s, ver «Clips cortos, una
+  alerta por clip»):** el clip de una alerta en modo vivo arranca cuando la persona
   **apareció** (`RuleEvent.track_start_ts`, con 3 s de margen; mínimo `clip_pre`) y sigue **mientras se la
   vea** hasta `clip_post` después de que se fue, con tope `clip_max_seconds` (180, env `CLIP_MAX_SECONDS`,
   viaja en `settings` al agente). El buffer del `Analyzer` guarda JPEG de 640 px (3 min ≈ 36 MB por cámara);
@@ -583,6 +584,21 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     imagen (mostradores y silla incluidos) y ninguna de personal; en «perfumería», 128 de 259 alertas de 7 días salieron
     del mismo lugar (el mostrador del fondo), casi todas «normal». Entrenar el filtro no las separa: en 60 días, 1838
     alertas (1524 normal, 288 falsa alarma, 17 reales) con las mismas medidas (gesto 0,66-0,90 s en las tres).
+- **Clips cortos, una alerta por clip (8 dic, el dueño: «quiero que las alertas salgan como antes, con clips más
+  cortos y de a un tipo de alerta por clip, es mejor así»).** Desde el 22 oct el clip iba desde que apareció la persona
+  hasta que se fue (tope 180 s): en los 12 días anteriores la alerta caía en el segundo 50-120 del video (mediana) y en
+  el 174 una de cada diez; y desde el 30 nov las alertas que caían en un clip abierto compartían ese video (15 % de las
+  alertas en un grupo). Ahora: el servidor manda `clip_pre_seconds` 10, `clip_post_seconds` 6 y `clip_max_seconds` 16
+  (`Settings`; env `CLIP_*_SECONDS`, no cargadas en Vercel): con tope = antes + después, el `Analyzer` arma un clip fijo
+  de 10 s antes (se ve cuando agarró la cosa: un gesto mira hasta 10 s atrás) a 6 s después de la alerta, aunque la
+  persona siga a la vista, sin tocar el código del análisis. Las máquinas ya no juntan alertas
+  (`agent.worker.merge_clips`, de fábrica no; `VIGIA_CLIPS_JUNTOS=si` lo vuelve a prender) y el servidor ya no adivina
+  grupos por el momento en que arranca el clip (`join_clip_group`, solo `clip_of`; con clips de 16 s, dos alertas de la
+  misma cámara a menos de 3 s serían dos clips distintos agrupados). Las alertas de antes siguen agrupadas (comparten el
+  archivo). Gasta **menos** máquina: un clip de 16 s en vez de 1-3 min (menos para comprimir y bajar del grabador; buffer
+  de 16 s en vez de 3 min por cámara). Las máquinas lo toman al reiniciarse (actualización de la noche; ya: `sudo
+  systemctl start vigia-actualizar-diario.service`): `settings` no cuenta para reconectar. Pruebas:
+  `tests/test_clips_cortos.py`.
 - **Un video = una alerta (7 dic, el dueño: «hay alertas que me las pone doble: le di normal a esta y abajo me salió el
   mismo clip repetido»; app 1.58.1).** Desde el 30 nov las máquinas juntan en un clip las alertas que caen mientras se
   graba (`Analyzer.merge_clips`): la persona #925 de Farmacia Pitagoras · Gondolas 3 dio bolsillo, ropa y bolsillo en 2
@@ -1925,8 +1941,8 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
       procesadores. Lo que más pesaba: **las alertas de Mayorista** (Frente Caja 95 en 2 h, Caja 82, camara 15 38; casi
       todas «mano en la bolsa»; ~350 en 2 h) con clip bajado del grabador cada una (`externos` 0,7 en una parte). Arreglos
       (las máquinas los toman al actualizarse):
-      - **Alertas que caen adentro de un clip abierto comparten ese clip** (`Analyzer(merge_clips=True)`, en las
-        máquinas de fábrica; `VIGIA_CLIPS_JUNTOS=no` = cada una con el suyo): si el clip abierto ya arranca a lo sumo 2 s
+      - **Alertas que caen adentro de un clip abierto comparten ese clip** (`Analyzer(merge_clips=True)`; de fábrica
+        en las máquinas del 30 nov al 8 dic, ahora solo con `VIGIA_CLIPS_JUNTOS=si`: ver «Clips cortos»): si el clip abierto ya arranca a lo sumo 2 s
         después de lo que pide la nueva (`MERGE_SLACK_S`) y el tope (`clip_max`) le alcanza para sus segundos de después,
         la alerta se suma (`ClipReady.also`), el clip sigue mientras se vea a cualquiera de sus personas, se baja del
         grabador **una vez** (desde el comienzo hasta la última alerta + `clip_post`) y cada alerta recibe el mismo

@@ -92,9 +92,13 @@ class Settings:
     retention_days: int = 60
     max_import_bytes: int = 5 * 1024**3
     session_days: int = 14
-    clip_pre_seconds: float = 6.0   # mínimo antes de la alerta (el clip arranca cuando apareció la persona)
-    clip_post_seconds: float = 6.0  # después de que la persona se fue
-    clip_max_seconds: float = 180.0  # tope de duración de un clip
+    # el clip de una alerta: 10 s antes (se ve cuando agarró la cosa: un gesto mira hasta 10 s atrás) y 6 s después,
+    # fijo. Con el tope = antes + después, la máquina no lo estira mientras se vea a la persona (8 dic, el dueño: «clips
+    # más cortos y de a un tipo de alerta por clip»; del 22 oct al 8 dic el clip iba desde que apareció la persona
+    # hasta que se fue, hasta 3 minutos, y la alerta quedaba en la mitad del video)
+    clip_pre_seconds: float = 10.0
+    clip_post_seconds: float = 6.0
+    clip_max_seconds: float = 16.0
     serve_public: bool = True
     on_vercel: bool = False
     # Aviso interno al operador (equipo propio) de que hay clips para revisar
@@ -139,9 +143,9 @@ class Settings:
             admin_password=os.getenv("ADMIN_PASSWORD") or None,
             cron_secret=os.getenv("CRON_SECRET") or None,
             retention_days=int(os.getenv("RETENTION_DAYS", "60")),
-            clip_pre_seconds=float(os.getenv("CLIP_PRE_SECONDS", "6")),
+            clip_pre_seconds=float(os.getenv("CLIP_PRE_SECONDS", "10")),
             clip_post_seconds=float(os.getenv("CLIP_POST_SECONDS", "6")),
-            clip_max_seconds=float(os.getenv("CLIP_MAX_SECONDS", "180")),
+            clip_max_seconds=float(os.getenv("CLIP_MAX_SECONDS", "16")),
             alarm_merge_seconds=float(os.getenv("ALARM_MERGE_SECONDS", "20")),
             alarm_max_window_seconds=float(os.getenv("ALARM_MAX_WINDOW_SECONDS", "120")),
             on_vercel=bool(os.getenv("VERCEL")),
@@ -810,11 +814,11 @@ class ClipDoneIn(BaseModel):
     offset_s: float | None = Field(None, ge=0, le=3600)
 
 
-# dos alertas de la misma cámara cuyo clip arranca a menos de esto llevan el mismo video (las máquinas juntan en un
-# clip las alertas que caen mientras se graba, `core.analyzer.Analyzer.merge_clips`: el 7 dic los técnicos veían «el
-# mismo clip repetido» una fila abajo de la que acababan de etiquetar)
+# las alertas de antes del 8 dic cuyo clip arranca a menos de esto llevan el mismo video (del 30 nov al 8 dic las
+# máquinas juntaban en un clip las alertas que caían mientras se grababa, `core.analyzer.Analyzer.merge_clips`: el
+# 7 dic los técnicos veían «el mismo clip repetido» una fila abajo de la que acababan de etiquetar). Lo usa solo
+# `regroup_clips`, una vez
 CLIP_GROUP_SLACK_S = 3.0
-CLIP_GROUP_SPAN = timedelta(minutes=10)  # (un clip dura a lo sumo 3 minutos: más lejos ya es otro video)
 
 
 class ProgressIn(BaseModel):
@@ -1540,17 +1544,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         **({"clip_url": f"/api/events/{last.id}/clip"} if last is not None else {})})
         return out
 
-    def clip_start(e: Event) -> datetime | None:
-        """Cuándo arranca el clip de la alerta (la hora de la alerta menos su segundo en el clip)."""
-        off = finite((e.meta or {}).get("clip_offset_s"))
-        if off is None or not e.clip_path or e.occurred_at is None:
-            return None
-        return e.occurred_at - timedelta(seconds=off)
-
     def join_clip_group(s, ev: Event) -> None:
-        """Si `ev` lleva el mismo video que otras alertas de su cámara, quedan en un grupo (`Event.clip_group` = el id
-        de la primera). Lo sabe la máquina (`clip_of`: la alerta dueña del clip, desde que se juntan) o, con una
-        máquina sin actualizar y las alertas de antes, se ve cuando llega el clip: arranca en el mismo momento."""
+        """Si `ev` lleva el mismo video que otra alerta de su cámara, quedan en un grupo (`Event.clip_group` = el id
+        de la primera). Lo dice la máquina (`clip_of`: la alerta dueña del clip), solo cuando junta alertas en un clip
+        (`VIGIA_CLIPS_JUNTOS=si`; de fábrica, desde el 8 dic, cada alerta tiene su clip corto y va sola). Ya no se
+        adivina por el momento en que arranca el clip: con clips de 16 s, dos alertas de la misma cámara a menos de
+        3 s una de otra son dos clips (y dos tipos de alerta) distintos."""
         if ev.source != "vivo" or ev.id is None:
             return
         members = {ev.id: ev}
@@ -1559,15 +1558,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             host = s.query(Event).filter(Event.uuid == host_uuid, Event.camera_id == ev.camera_id).first()
             if host is not None:
                 members[host.id] = host
-        start = clip_start(ev)
-        if start is not None:
-            for c in s.query(Event).filter(Event.camera_id == ev.camera_id, Event.id != ev.id,
-                                           Event.source == "vivo", Event.clip_path.isnot(None),
-                                           Event.occurred_at >= ev.occurred_at - CLIP_GROUP_SPAN,
-                                           Event.occurred_at <= ev.occurred_at + CLIP_GROUP_SPAN):
-                cs = clip_start(c)
-                if cs is not None and abs((cs - start).total_seconds()) <= CLIP_GROUP_SLACK_S:
-                    members[c.id] = c
         # (las que ya tenían grupo traen a las demás de su grupo)
         gids = {m.clip_group for m in members.values() if m.clip_group}
         if gids:

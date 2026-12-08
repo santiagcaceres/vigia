@@ -238,9 +238,11 @@ DECODE_BUSY = 0.6  # si leer el video se lleva más de esto de un procesador dur
 
 
 def merge_clips() -> bool:
-    """¿Las alertas que caen adentro de un clip abierto de la misma cámara comparten ese clip? (`Analyzer.merge_clips`;
-    de fábrica sí; `VIGIA_CLIPS_JUNTOS=no`, cada alerta con el suyo, como antes del 30 nov)."""
-    return (os.getenv("VIGIA_CLIPS_JUNTOS") or "si").strip().lower() not in ("no", "0", "false", "off")
+    """¿Las alertas que caen adentro de un clip abierto de la misma cámara comparten ese clip? (`Analyzer.merge_clips`).
+    De fábrica no: cada alerta con su clip corto (8 dic, el dueño: «quiero que las alertas salgan como antes, con
+    clips más cortos y de a un tipo de alerta por clip»). `VIGIA_CLIPS_JUNTOS=si` las vuelve a juntar (del 30 nov al
+    8 dic fue así)."""
+    return (os.getenv("VIGIA_CLIPS_JUNTOS") or "no").strip().lower() in ("si", "sí", "1", "true", "on", "yes")
 
 
 def lean_opencv() -> None:
@@ -347,9 +349,10 @@ class CameraWorker:
         # solo métricas (contar gente, tiempos): menos cuadros y sin clips; para hurto, mínimo 5 fps
         self.metrics_only = bool(cam_cfg.get("metrics_only"))
         self.process_fps = max(1.0 if self.metrics_only else 5.0, float(cam_cfg.get("process_fps") or 5))
-        self.clip_pre = float(settings.get("clip_pre_seconds", 6))
+        # (el servidor manda tope = antes + después: un clip fijo alrededor de la alerta, como `server.main.Settings`)
+        self.clip_pre = float(settings.get("clip_pre_seconds", 10))
         self.clip_post = float(settings.get("clip_post_seconds", 6))
-        self.clip_max = float(settings.get("clip_max_seconds", 180))
+        self.clip_max = float(settings.get("clip_max_seconds", 16))
         # la postura (gestos, IA de hurtos) se engancha en el hilo de la cámara (`_sync_pose`): cargar el modelo la
         # primera vez tarda un momento y no tiene que trabar a quien arma la cámara (la ventana)
         self._analysis: dict = cam_cfg.get("analysis") or {}

@@ -78,7 +78,7 @@ PROFILES = {
 }
 DEFAULT_MIX = "576:60,1088:25,480:15"
 CAM_ID0 = 900000  # (ids que no existen en producción)
-SETTINGS = {"clip_pre_seconds": 6, "clip_post_seconds": 6, "clip_max_seconds": 180}
+SETTINGS = {"clip_pre_seconds": 10, "clip_post_seconds": 6, "clip_max_seconds": 16}  # (como manda el servidor)
 # lo que se saca del entorno de producción para la prueba (propio de cada parte, o del servidor)
 ENV_SKIP = {"VIGIA_PROCESO", "VIGIA_AGENT_DATA", "VIGIA_SERVER", "VIGIA_POOL_KEY", "VIGIA_CAPACIDAD", "VIGIA_FIJA",
             "VIGIA_PY_ENTRENAR", "VIGIA_AGENT_TOKEN", "VIGIA_SESSION"}

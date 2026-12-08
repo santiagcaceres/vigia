@@ -94,9 +94,10 @@ def test_no_se_junta_si_el_tope_no_alcanza_o_si_pide_segundos_de_antes():
 def test_el_worker_baja_un_solo_tramo_y_se_lo_da_a_las_dos(tmp_path, monkeypatch):
     cfg = {"id": 3, "name": "Frente Caja", "connection": {"host": "dvr", "brand": "hikvision"}, "analysis": {}}
     out = worker_mod.Outbox(tmp_path, None)
+    monkeypatch.setenv("VIGIA_CLIPS_JUNTOS", "si")
     w = CameraWorker(cfg, Someone(), None, out, None, None, {"clip_pre_seconds": 2, "clip_post_seconds": 2})
     a = w.analyzer
-    assert a.merge_clips  # en las máquinas, de fábrica
+    assert a.merge_clips
     a.engine = Rules({5.0: -1, 9.0: -1})
     findings, clips = run(a, 15)
     for f in findings:
@@ -146,11 +147,16 @@ def test_sin_grabador_el_clip_del_buffer_tambien_se_comparte(tmp_path, monkeypat
     assert (tmp_path / findings[1].uuid / "clip.mp4").exists()
 
 
-def test_se_puede_apagar(monkeypatch):
+def test_de_fabrica_cada_alerta_con_su_clip_y_se_puede_volver_a_juntar(monkeypatch):
+    """8 dic, el dueño: «de a un tipo de alerta por clip». Juntar queda solo con `VIGIA_CLIPS_JUNTOS=si`."""
+    monkeypatch.delenv("VIGIA_CLIPS_JUNTOS", raising=False)
+    assert not worker_mod.merge_clips()
+    cfg = {"id": 5, "name": "Góndola", "connection": {"host": "dvr", "brand": "hikvision"}, "analysis": {}}
+    assert not CameraWorker(cfg, Someone(), None, None, None, None, {}).analyzer.merge_clips
+    monkeypatch.setenv("VIGIA_CLIPS_JUNTOS", "si")
+    assert worker_mod.merge_clips()
     monkeypatch.setenv("VIGIA_CLIPS_JUNTOS", "no")
     assert not worker_mod.merge_clips()
-    monkeypatch.delenv("VIGIA_CLIPS_JUNTOS")
-    assert worker_mod.merge_clips()
 
 
 # ---- los clips del grabador con la placa entera (`VIGIA_CLIPS_ESCALA=placa`): los cuadros no bajan a la memoria
