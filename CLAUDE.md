@@ -555,6 +555,34 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   andando. **Arreglo:** `agent/__init__.py` → `tls_certs()` al importar el agente: `SSL_CERT_FILE` = los del sistema
   (`/etc/ssl/certs/ca-certificates.crt`…) o los de certifi (la app de Windows), si no estaba fijado. Las máquinas lo toman
   al actualizarse; la app, con una versión nueva. Prueba: `tests/test_tls_videos.py`.
+- **Sin alertas de cosas que no son personas (8 dic, el dueño mandó dos alertas de Farmacia Pitagoras: «Mano al
+  bolsillo» sobre una silla vacía junto a la caja y «Mano en la ropa» sobre un exhibidor de cartón de Schick; «quiero que
+  deje de mandar alertas de cosas que no son personas»).** La máquina siguió a una «persona» ahí 30-37 s, con postura
+  (pose_ok 0,96-1). Sobre las fotos de la pantalla, el detector no ve persona en la silla ni en la caja (ni a 0,15) y el
+  modelo de postura les da 0,02-0,03 de puntaje de persona (las personas del mostrador, chicas: 0,82-0,84). Ahora:
+  - `core/tracker.py`: cada persona vista lleva `motion` (qué parte de su recuadro cambió contra la imagen de ~1 s antes:
+    un punto de cada `ceil(ancho/192)` en gris con un desenfoque de 3x3, umbral 20; ~0,2 ms por cuadro con gente, nada
+    sin gente; se guarda una imagen chica cada 0,2 s durante 2,5 s), `conf` (la del detector) y `kpts_score`.
+  - `core/pose.py`: el puntaje de persona del modelo de postura (`_scored`, `estimate(..., with_score=True)`; `look`
+    lo pone en `t.kpts_score`; los estimadores de prueba dan solo los puntos y queda None).
+  - `core/gestos.py`: un gesto se descarta (`not_a_person`, sale en «por qué no dio») si en los últimos 4 s
+    (`MOTION_WINDOW`, con 3 medidas o más) nada cambió más que el 0,6 % del recuadro (`MOTION_MIN`) —«no se movió nada en
+    la imagen (¿una cosa y no una persona?)»— o si la mediana del puntaje de postura de los últimos 2 s es menor que 0,45
+    (`PERSON_MIN`) —«la postura no ve una persona ahí»—. Sin esas medidas (agentes viejos, pruebas) no descarta nada.
+  - `core/rules.py`: lo que nunca se movió desde que se lo sigue (`_TrackState.still_thing`, 3 medidas o más) no da
+    alertas de zona (restringida, fuera de horario, salida sin pago) ni de violencia o caídas; una persona quieta da la
+    alerta apenas se mueve.
+  - Medido acá: una cosa quieta da 0 aun con ruido fuerte (σ 9 y JPEG 35 sobre las fotos de la farmacia); un antebrazo
+    que baja al bolsillo, 1-3 % del recuadro de una persona grande. **Nunca con el video real de esas alertas** (el clip
+    está en el Storage y la sesión no tiene la clave): no se sabe qué puntaje de postura daba la silla en la máquina.
+    No frena una «persona» falsa que sí cambia: una pantalla, un reflejo, o alguien que pasa delante de la cosa.
+  - Para medir después: las alertas guardan `det_conf`, `img_motion` y `pose_person` (`core.rules.EXTRA_FEATURES`; el
+    servidor las acepta, el filtro de alertas no las usa). Las pruebas con personas de mentira usan
+    `core.synthetic.alive_frame` (sobre una imagen quieta ya no hay gesto). Prueba: `tests/test_no_es_persona.py`.
+  - Lo que también se vio ese día: las 16 cámaras de la farmacia tienen una sola zona «góndola» que tapa casi toda la
+    imagen (mostradores y silla incluidos) y ninguna de personal; en «perfumería», 128 de 259 alertas de 7 días salieron
+    del mismo lugar (el mostrador del fondo), casi todas «normal». Entrenar el filtro no las separa: en 60 días, 1838
+    alertas (1524 normal, 288 falsa alarma, 17 reales) con las mismas medidas (gesto 0,66-0,90 s en las tres).
 - **Un video = una alerta (7 dic, el dueño: «hay alertas que me las pone doble: le di normal a esta y abajo me salió el
   mismo clip repetido»; app 1.58.1).** Desde el 30 nov las máquinas juntan en un clip las alertas que caen mientras se
   graba (`Analyzer.merge_clips`): la persona #925 de Farmacia Pitagoras · Gondolas 3 dio bolsillo, ropa y bolsillo en 2

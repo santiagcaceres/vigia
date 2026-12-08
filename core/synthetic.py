@@ -118,3 +118,13 @@ def write_video(frames: list[np.ndarray], path: str | Path, fps: int = FPS) -> P
         vw.write(f)
     vw.release()
     return path
+
+
+def alive_frame(h: int, w: int, i: int, fps: float = 5.0) -> np.ndarray:
+    """Un cuadro que cambia de uno a otro (rayas que se corren): lo que ve la cámara cuando alguien se mueve. Las
+    pruebas de gestos con personas de mentira lo usan, porque sobre una imagen quieta el análisis da por hecho que lo
+    que sigue no es una persona (core/tracker: `motion`)."""
+    x = np.arange(w, dtype=np.float32)
+    shift = i * 37.0 / max(fps, 1.0)  # 37 px por segundo sobre rayas de 64: no se repite al segundo
+    row = (120 + 80 * np.sin(2 * np.pi * (x + shift) / 64.0)).astype(np.uint8)
+    return np.repeat(np.repeat(row[None, :, None], h, axis=0), 3, axis=2)

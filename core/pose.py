@@ -110,15 +110,19 @@ class PoseEstimator:
         return canvas, (bbox, cx1, cy1, r, ox, oy)
 
     def _keypoints(self, out: np.ndarray, geo: tuple) -> np.ndarray | None:
+        return self._scored(out, geo)[0]
+
+    def _scored(self, out: np.ndarray, geo: tuple) -> tuple[np.ndarray | None, float | None]:
         """De la salida del modelo (56, N: cx, cy, w, h, puntaje, 17 x (x, y, conf)), los puntos de la persona del
-        recuadro, en píxeles del cuadro."""
+        recuadro, en píxeles del cuadro, y el puntaje con que el modelo de postura ve ahí a una persona (una persona
+        clara da 0,8-0,95; una silla o una caja que el detector confundió, mucho menos)."""
         (x1, y1, x2, y2), cx1, cy1, r, ox, oy = geo
         if out.shape[0] > out.shape[1]:
             out = out.T
         scores = out[4]
         cand = np.flatnonzero(scores >= self.min_conf)
         if not len(cand):
-            return None
+            return None, (float(scores.max()) if scores.size else 0.0)
         # la persona del recuadro (en el recorte puede haber otras): la que más se superpone, pesada por el puntaje
         want = ((x1 - cx1) * r + ox, (y1 - cy1) * r + oy, (x2 - cx1) * r + ox, (y2 - cy1) * r + oy)
         best, best_val = -1, 0.0
@@ -129,29 +133,31 @@ class PoseEstimator:
             if val > best_val:
                 best, best_val = int(i), val
         if best < 0 or best_val < 0.1:
-            return None
+            return None, float(scores[cand].max())
         kp = out[5:, best].reshape(17, 3).astype(np.float32)
         kp[:, 0] = (kp[:, 0] - ox) / r + cx1
         kp[:, 1] = (kp[:, 1] - oy) / r + cy1
-        return kp
+        return kp, float(scores[best])
 
-    def estimate(self, frame: np.ndarray, bbox: BBox) -> np.ndarray | None:
+    def estimate(self, frame: np.ndarray, bbox: BBox, with_score: bool = False):
+        """Los puntos de la persona (o None); con `with_score`, (puntos, puntaje de persona)."""
         ready = self._prepare(frame, bbox)
         if ready is None:
-            return None
-        return self._keypoints(self._run(ready[0]), ready[1])
+            return (None, None) if with_score else None
+        res = self._scored(self._run(ready[0]), ready[1])
+        return res if with_score else res[0]
 
-    def estimate_many(self, frame: np.ndarray, bboxes: list[BBox]) -> list[np.ndarray | None]:
+    def estimate_many(self, frame: np.ndarray, bboxes: list[BBox], with_score: bool = False) -> list:
         """La postura de varias personas del mismo cuadro: lo mismo que `estimate` de a una, pero con una sola tanda
         del modelo (25 nov: en la máquina de AWS cada llamada al modelo cuesta procesador aunque el trabajo lo haga la
         placa; con 3 personas a la vista eran 3 llamadas por cuadro)."""
         ready = [self._prepare(frame, b) for b in bboxes]
         idx = [i for i, r in enumerate(ready) if r is not None]
-        out: list[np.ndarray | None] = [None] * len(bboxes)
+        out: list = [(None, None)] * len(bboxes)
         if idx:
             for i, res in zip(idx, self._run_many([ready[i][0] for i in idx])):
-                out[i] = self._keypoints(res, ready[i][1])
-        return out
+                out[i] = self._scored(res, ready[i][1])
+        return out if with_score else [kp for kp, _s in out]
 
 
 class _CpuRunner:
@@ -186,12 +192,20 @@ def look(estimator: PoseEstimator | None, frame: np.ndarray, tracks: list, min_p
     chosen = pick(tracks, min_px=min_px) if estimator is not None else []
     for t in tracks:
         t.kpts = None
-    many = getattr(estimator, "estimate_many", None)  # (un estimador de prueba puede tener solo `estimate`)
-    found = (many(frame, [t.bbox for t in chosen]) if many is not None and len(chosen) > 1
-             else [estimator.estimate(frame, t.bbox) for t in chosen])
-    for t, kp in zip(chosen, found):
-        t.kpts = kp
-    return sum(kp is not None for kp in found)
+        t.kpts_score = None
+    if not chosen:
+        return 0
+    if isinstance(estimator, PoseEstimator):  # con el puntaje de persona (los de prueba dan solo los puntos)
+        found = (estimator.estimate_many(frame, [t.bbox for t in chosen], with_score=True) if len(chosen) > 1
+                 else [estimator.estimate(frame, t.bbox, with_score=True) for t in chosen])
+    else:
+        many = getattr(estimator, "estimate_many", None)  # (un estimador de prueba puede tener solo `estimate`)
+        kps = (many(frame, [t.bbox for t in chosen]) if many is not None and len(chosen) > 1
+               else [estimator.estimate(frame, t.bbox) for t in chosen])
+        found = [(kp, None) for kp in kps]
+    for t, (kp, score) in zip(chosen, found):
+        t.kpts, t.kpts_score = kp, score
+    return sum(kp is not None for kp, _s in found)
 
 
 def detect_with_bags(detector, frame: np.ndarray, bags: bool) -> tuple[list, list]:

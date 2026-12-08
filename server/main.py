@@ -32,8 +32,8 @@ from core.agresion import AGGRESSION_TYPES, AggressionConfig
 from core.deteccion import DetectionConfig
 from core.gestos import ACTIVE_GESTURES, GESTURE_TYPES, RETIRED_GESTURES, GestureConfig
 from core.metrics import empty_bucket, merge_bucket, post_stats, restrict_bucket, table_stats, wait_stats
-from core.rules import (EVENT_TYPES, FUERA_DE_HORARIO, NEW_ZONE_TYPES, NO_WAIT_TYPES, RETIRED_TYPES, RULE_TYPES,
-                        TABLE_ZONE_TYPES, UNFILTERED_TYPES,
+from core.rules import (EVENT_TYPES, EXTRA_FEATURES, FUERA_DE_HORARIO, NEW_ZONE_TYPES, NO_WAIT_TYPES, RETIRED_TYPES,
+                        RULE_TYPES, TABLE_ZONE_TYPES, UNFILTERED_TYPES,
                         SEVERITY, clean_rules, parse_config)
 from core.schedule import DEFAULT_MARGIN_MIN, normalize_hours
 from core.scorer import FEATURE_NAMES, LABELS
@@ -2456,7 +2456,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def event_features() -> frozenset:
         """Las del filtro (core/scorer.py) y, en las alertas de la IA de movimientos, sus rasgos y su puntaje."""
         if not feature_names:
-            names = set(FEATURE_NAMES) | {"ia_score"}
+            names = set(FEATURE_NAMES) | {"ia_score"} | set(EXTRA_FEATURES)
             try:
                 names |= set(ia_mod().FEATURE_NAMES)
             except ImportError:  # (sin la IA de hurtos se guardan las de siempre)

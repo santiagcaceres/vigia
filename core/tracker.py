@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 
 from typing import TYPE_CHECKING
@@ -23,6 +24,11 @@ class Track:
     hist: np.ndarray | None = field(default=None, repr=False)  # colores de la ropa (para reconocerla)
     at_border: bool = False  # la última vez se la vio tocando el borde de la imagen (saliendo)
     kpts: np.ndarray | None = field(default=None, repr=False)  # postura (17x3) de este cuadro, si se miró
+    kpts_score: float | None = None  # qué tan seguro está el modelo de postura de que en el recorte hay una persona
+    conf: float | None = None  # confianza del detector en la última detección
+    # qué parte del recuadro cambió en la imagen contra ~1 s antes (0 a 1; None si no se pudo medir). Una cosa que el
+    # detector confunde con una persona (una silla, un exhibidor) no cambia nada: sirve para no dar alertas de cosas
+    motion: float | None = None
     # dónde se la detectó por primera vez (el seguimiento la informa recién a la tercera detección): la línea de
     # entrada lo usa para saber de qué lado apareció quien la cruza apenas entra en la imagen
     first_bbox: BBox | None = None
@@ -63,6 +69,15 @@ def similarity(a: np.ndarray | None, b: np.ndarray | None) -> float | None:
     return float(cv2.compareHist(a.astype(np.float32), b.astype(np.float32), cv2.HISTCMP_CORREL))
 
 
+# movimiento dentro de cada persona (8 dic: alertas de gestos sobre una silla vacía y un exhibidor de cartón): la imagen
+# en gris achicada a este ancho, comparada contra la de ~1 s antes; cuenta un punto que cambió más que MOTION_DELTA
+MOTION_WIDTH = 192
+MOTION_DELTA = 20
+MOTION_REF_SECONDS = 1.0
+MOTION_KEEP_SECONDS = 2.5
+MOTION_STEP_SECONDS = 0.2  # se guarda a lo sumo una imagen chica cada tanto (acota la memoria a 15 cuadros/s)
+
+
 class CentroidTracker:
     """Seguimiento por distancia entre centros (asignación voraz), con dos ayudas para que la misma
     persona no cambie de número cuando el detector la pierde unos segundos (la tapa una góndola, se
@@ -90,6 +105,7 @@ class CentroidTracker:
         self.border = border
         self._tracks: dict[int, Track] = {}
         self._next_id = 1
+        self._thumbs: deque = deque()  # (ts, imagen chica en gris) de los últimos segundos con alguien a la vista
 
     @property
     def active(self) -> bool:
@@ -128,6 +144,7 @@ class CentroidTracker:
                 t.hits += 1
                 t.missed = 0
                 t.last_ts = ts
+                t.conf = d.conf
                 t.at_border = at_border[di]
                 if hists[di] is not None:  # la ropa se va actualizando de a poco
                     t.hist = hists[di] if t.hist is None else 0.8 * t.hist + 0.2 * hists[di]
@@ -174,6 +191,8 @@ class CentroidTracker:
             t = self._tracks[tid]
             t.missed += 1
             t.kpts = None
+            t.kpts_score = None
+            t.motion = None
             confirmed = t.hits >= self.min_hits
             gone = (not confirmed and t.missed > 2) \
                 or (t.at_border and t.missed > self.max_missed) \
@@ -185,7 +204,47 @@ class CentroidTracker:
             if di in used_d:
                 continue
             self._tracks[self._next_id] = Track(id=self._next_id, bbox=d.bbox, label=d.label, first_ts=ts, last_ts=ts,
-                                                hist=hists[di], at_border=at_border[di])
+                                                hist=hists[di], at_border=at_border[di], conf=d.conf)
             self._next_id += 1
 
+        if frame is not None:
+            self._measure_motion(frame, ts)
         return [t for t in self._tracks.values() if t.hits >= self.min_hits]
+
+    def _measure_motion(self, frame: np.ndarray, ts: float) -> None:
+        """`motion` de cada persona vista en este cuadro: qué parte de su recuadro cambió contra la imagen de ~1 s
+        antes. Sin nadie a la vista no se mide nada (no gasta)."""
+        import cv2
+
+        seen = [t for t in self._tracks.values() if t.missed == 0]
+        if not seen:  # (las imágenes guardadas se descartan solas cuando quedan viejas)
+            return
+        if self._thumbs and ts < self._thumbs[-1][0]:  # el reloj volvió atrás (otro video, o se reconectó)
+            self._thumbs.clear()
+        h, w = frame.shape[:2]
+        # un punto de cada `step` (casi gratis: achicar la imagen entera costaba ~1 ms por cuadro en 960x540) y
+        # después un desenfoque chico, para que el ruido de la compresión y de la imagen nocturna no cuente
+        step = max(1, -(-w // MOTION_WIDTH))
+        k = 1.0 / step
+        sub = np.ascontiguousarray(frame[::step, ::step])
+        small = sub if sub.ndim == 2 else cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY)
+        small = cv2.GaussianBlur(small, (3, 3), 0)
+        while self._thumbs and ts - self._thumbs[0][0] > MOTION_KEEP_SECONDS:
+            self._thumbs.popleft()
+        ref = None
+        for t0, img in self._thumbs:  # la más nueva que tenga al menos MOTION_REF_SECONDS
+            if ts - t0 >= MOTION_REF_SECONDS:
+                ref = img
+        sh, sw = small.shape[:2]
+        for t in seen:
+            t.motion = None
+            if ref is None or ref.shape != small.shape:
+                continue
+            x1, y1 = max(0, int(t.bbox[0] * k)), max(0, int(t.bbox[1] * k))
+            x2, y2 = min(sw, int(round(t.bbox[2] * k))), min(sh, int(round(t.bbox[3] * k)))
+            if x2 - x1 < 2 or y2 - y1 < 2:
+                continue
+            diff = cv2.absdiff(small[y1:y2, x1:x2], ref[y1:y2, x1:x2])
+            t.motion = float(np.count_nonzero(diff > MOTION_DELTA)) / diff.size
+        if not self._thumbs or ts - self._thumbs[-1][0] >= MOTION_STEP_SECONDS:
+            self._thumbs.append((ts, small))

@@ -4,6 +4,7 @@
 import numpy as np
 import pytest
 
+from core import synthetic
 from core.analyzer import Analyzer
 from core.detectors import Detection
 from core.gestos import (ACTIVE_GESTURES, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA, RETIRED_GESTURES, GestureConfig,
@@ -315,10 +316,9 @@ def test_analyzer_mira_la_postura_y_dibuja_el_esqueleto():
     frames = [pose()] * 10 + [pose(**REACH_R)] * 3 + [pose(rw=(95, 150), re=(70, 140))] + [pose(**POCKET_R)] * 8
     cfg = {"zones": [], "gestures": {"enabled": list(ALL)}}
     an = Analyzer(cfg, _Det(), pose=_Pose(frames))
-    img = np.zeros((420, 200, 3), np.uint8)
     found = []
-    for i in range(len(frames) + 2):
-        found += an.process(img, i * 0.2)
+    for i in range(len(frames) + 2):  # (la imagen cambia: sobre una imagen quieta no hay gesto)
+        found += an.process(synthetic.alive_frame(420, 200, i), i * 0.2)
     assert [f.type for f in found] == [MANO_BOLSILLO]
     assert found[0].snapshot_jpg[:2] == b"\xff\xd8"
     # sin modelo de postura (o sin gestos activados) no se mira la postura

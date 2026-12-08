@@ -3,6 +3,7 @@ seguimiento, postura, zonas, gestos) solo para mostrar cómo la capta. No guarda
 
 import numpy as np
 
+from core import synthetic
 from core.detectors import Detection
 from tests.test_ajuste_gestos import ALL, BBOX, H, POCKET_R, TAKE, W, pose
 
@@ -37,9 +38,9 @@ def test_dibuja_lo_que_ve_la_ia_sin_guardar_nada():
     w.detector, w.pose = w._detector_factory(), w._pose_factory()  # (en la app lo hace su hilo)
     from core.rules import RuleEngine
     w.engine = RuleEngine(w.zones, w.rule_cfg)
-    frame = np.full((H, W, 3), 60, np.uint8)
-    out = None
-    for i in range(len(TAKE) + 10):
+    out = frame = None
+    for i in range(len(TAKE) + 10):  # (la imagen cambia: sobre una imagen quieta no hay gesto)
+        frame = synthetic.alive_frame(H, W, i)
         out = w.process(frame, i / 5, __import__("datetime").datetime(2026, 10, 30, 10, 0, i % 60))
     assert out is not None and out.shape[0] > 0 and not np.array_equal(out[: frame.shape[0]], frame[: out.shape[0]])
     assert w.people == 1 and det.calls == len(TAKE) + 10

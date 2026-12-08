@@ -277,6 +277,22 @@ class _TrackState:
     pending_zone: str | None = None
     pending_dwell: float = 0.0
     fired: set[tuple[str, str | None]] = field(default_factory=set)
+    # cuánto cambió la imagen dentro de la persona (core/tracker: `motion`): lo más y cuántas veces se midió
+    moved_max: float = 0.0
+    moved_n: int = 0
+
+    def still_thing(self) -> bool:
+        """Lo que se sigue no se movió nada en todo el rato (con medidas suficientes): una cosa que el detector
+        confundió con una persona (una silla, un exhibidor), no alguien que entró caminando."""
+        return self.moved_n >= STILL_THING_SAMPLES and self.moved_max < STILL_THING_MOTION
+
+
+# (8 dic) algo que desde que se lo sigue nunca cambió más que esto de su recuadro (con al menos STILL_THING_SAMPLES
+# medidas) no da alertas de zona, de violencia ni de caídas: es lo mismo que pide un gesto
+# (core/gestos.GestureEngine.MOTION_MIN). Una persona de verdad que está quieta da la alerta apenas se mueve: la regla
+# no se gasta mientras tanto
+STILL_THING_MOTION = 0.006
+STILL_THING_SAMPLES = 3
 
 
 class RuleEngine:
@@ -320,6 +336,9 @@ class RuleEngine:
                 continue
             dt = min(max(ts - st.last_ts, 0.0), 1.0)
             st.last_ts = ts
+            motion = getattr(t, "motion", None)
+            if motion is not None:
+                st.moved_max, st.moved_n = max(st.moved_max, motion), st.moved_n + 1
 
             fx, fy = bbox_foot(t.bbox)
             nx, ny = fx / w, fy / h
@@ -387,7 +406,7 @@ class RuleEngine:
         for hit in self.aggression.update(ts, people, size):
             t = by_id.get(hit.actor)
             st = self._states.get(hit.actor)
-            if t is None or st is None:
+            if t is None or st is None or st.still_thing():  # (una cosa que no se mueve no se cae ni pelea)
                 continue
             fx, fy = bbox_foot(t.bbox)
             zone = next((z.name for z in self.zones if w and h and z.contains(fx / w, fy / h)), None)
@@ -409,7 +428,8 @@ class RuleEngine:
         hits = self.gestures.step(t.id, t.kpts, t.bbox, ts, near_shelf=near,
                                   at_checkout=any(z.type == "checkout" for z in now.values()),
                                   staff=any(z.type == "staff" for z in now.values()), bags=mine,
-                                  others=others, frame_h=size[1])
+                                  others=others, frame_h=size[1], motion=getattr(t, "motion", None),
+                                  person=getattr(t, "kpts_score", None))
         person = self.gestures.people.get(t.id)
         if person is not None and person.take_ts == ts and st.last_shelf is not None and not st.pending_items:
             # una toma de verdad (brazo al estante y vuelta) frente a una góndola: «tomó algo»
@@ -422,6 +442,8 @@ class RuleEngine:
 
     def _emit(self, events, rule, t, st, zone, ts, description, visible, size, wall) -> None:
         if rule not in self.cfg.enabled_rules:
+            return
+        if st.still_thing():  # una cosa que el detector confunde con una persona (de noche, en un depósito…)
             return
         key = (rule, zone)
         if key in st.fired:
@@ -453,6 +475,11 @@ class RuleEngine:
                 for t in tracks if t.visible and t.id in self._states}
 
 
+# medidas que se guardan con la alerta para estudiar después si separan lo que no es una persona (8 dic); el filtro de
+# alertas no las usa (no están en core/scorer.FEATURE_NAMES)
+EXTRA_FEATURES = ("det_conf", "img_motion", "pose_person")
+
+
 def track_features(t: Track, st: _TrackState, ts: float, visible: int,
                    size: tuple[int, int], wall: datetime | None) -> dict[str, float]:
     age = max(ts - st.first_ts, 0.0)
@@ -479,6 +506,8 @@ def track_features(t: Track, st: _TrackState, ts: float, visible: int,
         hour = wall.hour + wall.minute / 60.0
         feats.update(has_time=1.0, hour_sin=math.sin(2 * math.pi * hour / 24),
                      hour_cos=math.cos(2 * math.pi * hour / 24))
+    if getattr(t, "conf", None) is not None:  # (para medir si separa lo que no es una persona: el filtro no la usa)
+        feats["det_conf"] = t.conf
     return {k: round(float(v), 4) for k, v in feats.items()}
 
 

@@ -72,7 +72,8 @@ class _Pose:
 
 def _video(path, n: int) -> str:
     path.mkdir(parents=True, exist_ok=True)
-    return str(synthetic.write_video([np.zeros((H, W, 3), np.uint8)] * n, path / "clip.mp4", fps=5))
+    # (la imagen cambia: sobre una imagen quieta no hay gesto, lo que se sigue sería una cosa)
+    return str(synthetic.write_video([synthetic.alive_frame(H, W, i) for i in range(n)], path / "clip.mp4", fps=5))
 
 
 def _cfg(gestures=ALL, zones=(), **extra) -> dict:

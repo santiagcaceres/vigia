@@ -158,6 +158,8 @@ class _Person:
     first_ts: float = 0.0
     last_ok: float = -1e9  # último cuadro en que se le vio bien la postura
     feet: deque = field(default_factory=lambda: deque(maxlen=40))  # (ts, x, y, alto) de las caderas, en píxeles
+    # (ts, movimiento en la imagen, puntaje de persona de la postura) de los últimos cuadros: ¿es una persona de verdad?
+    looks: deque = field(default_factory=lambda: deque(maxlen=90))
 
     def speed(self, ts: float, window: float = 1.0) -> float:
         """Cuánto se movió en el último segundo, en altos de su cuerpo por segundo (0,2 = casi quieta). Se divide
@@ -262,6 +264,17 @@ class GestureEngine:
     GAP_SECONDS = 1.0  # sin verla (tapada, fuera de cuadro) más que esto, las permanencias arrancan de nuevo
     STILL_SPEED = 0.35  # «parada»: las caderas se mueven menos de tanto (altos de su cuerpo por segundo)
     SETTLE_SECONDS = 1.5  # recién aparecida, una persona no «toma» nada todavía
+    # ¿es una persona? (8 dic, Farmacia Pitagoras: alertas sobre una silla vacía y un exhibidor de cartón que el
+    # detector confundió con personas). Un gesto mueve la mano: si en los últimos MOTION_WINDOW segundos no cambió casi
+    # nada de la imagen dentro del recuadro, no hubo gesto. Y el modelo de postura, que mira el recorte de cerca, tiene
+    # que ver ahí a una persona (una clara da 0,8-0,95)
+    MOTION_WINDOW = 4.0
+    # parte del recuadro que cambió: medido con las fotos de la farmacia, una cosa quieta da 0 aun con ruido fuerte de
+    # cámara y compresión; un antebrazo que baja al bolsillo, entre 1 y 3 % de una persona grande
+    MOTION_MIN = 0.006
+    MOTION_SAMPLES = 3  # con menos medidas no se decide nada (no se descarta)
+    PERSON_WINDOW = 2.0
+    PERSON_MIN = 0.45
 
     def __init__(self, cfg: GestureConfig):
         self.cfg = cfg
@@ -272,15 +285,20 @@ class GestureEngine:
             del self.people[tid]
 
     def step(self, tid: int, kp, bbox, ts: float, *, near_shelf: bool, at_checkout: bool, staff: bool,
-             bags: list | None = None, others: list | None = None, frame_h: float | None = None) -> list[GestureHit]:
+             bags: list | None = None, others: list | None = None, frame_h: float | None = None,
+             motion: float | None = None, person: float | None = None) -> list[GestureHit]:
         """Un cuadro de la persona `tid` (con `kp=None` si no se la vio o no se le miró la postura). `near_shelf`:
         está (o estuvo hace poco) en una góndola, o la cámara no tiene góndolas marcadas. `bags`: recuadros de bolsos,
         carteras o mochilas que ve el detector. `others`: recuadros de las otras personas (estirar el brazo hacia
-        otra persona, pasarle algo, no es tomar). `frame_h`: alto del cuadro (el tamaño mínimo es relativo)."""
+        otra persona, pasarle algo, no es tomar). `frame_h`: alto del cuadro (el tamaño mínimo es relativo).
+        `motion`: qué parte del recuadro cambió en la imagen contra ~1 s antes (core/tracker); `person`: el puntaje con
+        que el modelo de postura ve ahí a una persona (core/pose). Sin ellos no se descarta nada por eso."""
         cfg = self.cfg
         if tid not in self.people:
             self.people[tid] = _Person(first_ts=ts)
         p = self.people[tid]
+        if motion is not None or person is not None:
+            p.looks.append((ts, motion, person))
         if kp is None or not cfg.enabled or bbox[3] - bbox[1] < cfg.min_height(frame_h):
             self._lost(p, ts)
             return []
@@ -366,7 +384,7 @@ class GestureEngine:
             if dwell + 1e-6 < need or h.frames < 3:
                 continue
             since_take = self._since_take(p, h.since)
-            why = self._suppress(p, h, side, gesture, dwell, since_take, at_checkout, staff, near_shelf)
+            why = self._suppress(p, h, side, gesture, dwell, since_take, at_checkout, staff, near_shelf, ts)
             h.why = why
             if why:
                 p.suppressed[why] = p.suppressed.get(why, 0) + 1
@@ -375,7 +393,7 @@ class GestureEngine:
             if (last is not None and ts - last < cfg.cooldown_seconds) or ts - p.last_fire < 10.0:
                 continue
             p.fired[gesture], p.last_fire = ts, ts
-            hits.append(self._hit(tid, p, h, side, gesture, dwell, since_take, weak_bag, body, kp))
+            hits.append(self._hit(tid, p, h, side, gesture, dwell, since_take, weak_bag, body, kp, ts))
         return hits
 
     # ------------------------------------------------------------------ geometría
@@ -457,11 +475,32 @@ class GestureEngine:
         return bool(bags) and self._in_bag(_pt(kp, SIDES[side][2]), body, bags)
 
     # ------------------------------------------------------------------ descartes y aviso
+    def looks(self, p: _Person, ts: float) -> tuple[float | None, float | None]:
+        """Lo más que cambió la imagen dentro de la persona en los últimos MOTION_WINDOW segundos (None con menos de
+        MOTION_SAMPLES medidas) y la mediana del puntaje de persona de la postura en los últimos PERSON_WINDOW (None con
+        menos de 3)."""
+        mot = [m for t0, m, _s in p.looks if m is not None and ts - t0 <= self.MOTION_WINDOW]
+        sco = sorted(s for t0, _m, s in p.looks if s is not None and ts - t0 <= self.PERSON_WINDOW)
+        return (max(mot) if len(mot) >= self.MOTION_SAMPLES else None,
+                sco[len(sco) // 2] if len(sco) >= 3 else None)
+
+    def not_a_person(self, p: _Person, ts: float) -> str | None:
+        """Por qué lo que se sigue no parece una persona (o None)."""
+        moved, person = self.looks(p, ts)
+        if moved is not None and moved < self.MOTION_MIN:
+            return "no se movió nada en la imagen (¿una cosa y no una persona?)"
+        if person is not None and person < self.PERSON_MIN:
+            return "la postura no ve una persona ahí (¿una cosa?)"
+        return None
+
     def _suppress(self, p: _Person, h: _Hand, side: str, gesture: str, dwell: float, since_take: float | None,
-                  at_checkout: bool, staff: bool, near_shelf: bool) -> str | None:
+                  at_checkout: bool, staff: bool, near_shelf: bool, ts: float | None = None) -> str | None:
         cfg = self.cfg
         if staff:
             return "zona de personal"
+        thing = self.not_a_person(p, ts) if ts is not None else None
+        if thing:
+            return thing
         if gesture == MANO_BOLSILLO and at_checkout:
             return "en la caja (pagar)"
         if dwell >= self.POSTURE_SECONDS:
@@ -483,7 +522,8 @@ class GestureEngine:
                 return "la toma fue hace mucho"
         return None
 
-    def _hit(self, tid, p: _Person, h: _Hand, side, gesture, dwell, since_take, weak_bag, body, kp) -> GestureHit:
+    def _hit(self, tid, p: _Person, h: _Hand, side, gesture, dwell, since_take, weak_bag, body, kp,
+             ts: float | None = None) -> GestureHit:
         mano = "mano " + SIDE_NAMES[side]
         what = {MANO_BOLSILLO: f"{mano} al bolsillo", MANO_ROPA: f"{mano} dentro de la ropa",
                 MANO_BOLSA: f"{mano} en la bolsa" + ("" if not weak_bag else " o a la cintura")}[gesture]
@@ -495,6 +535,11 @@ class GestureEngine:
                  "takes": float(p.takes), "reaches": float(p.reaches), "wrist_conf_drop": p.conf_drop,
                  "torso_px": body.T, "bag_seen": 0.0 if weak_bag or gesture != MANO_BOLSA else 1.0,
                  "pose_ok_ratio": p.frames_ok / max(1, p.frames_seen)}
+        moved, person = self.looks(p, ts) if ts is not None else (None, None)
+        if moved is not None:  # (para medir después si separa: no las usa el filtro todavía)
+            feats["img_motion"] = moved
+        if person is not None:
+            feats["pose_person"] = person
         return GestureHit(gesture, side, dwell, since_take, desc, {k: round(float(v), 4) for k, v in feats.items()})
 
     def _lost(self, p: _Person, ts: float) -> None:
