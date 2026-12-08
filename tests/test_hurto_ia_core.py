@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from core import hurto_ia as hi
+from core import synthetic
 from core.detectors import Detection
 from core.rules import EVENT_TYPES, HURTO_IA, HURTO_IA_NAME, MANO_BOLSA, RULE_PRIORITY, SEVERITY, Zone, parse_zones
 from core.tracker import Track
@@ -508,10 +509,9 @@ class _Pose:
 
 
 def _run_analyzer(an, seconds=12.0, fps=5.0):
-    img = np.zeros((H, W, 3), np.uint8)
     found = []
-    for i in range(int(seconds * fps)):
-        found += an.process(img, i / fps)
+    for i in range(int(seconds * fps)):  # (la imagen cambia: sobre una imagen quieta no hay gesto)
+        found += an.process(synthetic.alive_frame(H, W, i, fps), i / fps)
     return found
 
 

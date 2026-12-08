@@ -11,6 +11,7 @@ import numpy as np
 
 import agent.worker as worker_mod
 from agent.worker import CameraWorker
+from core import synthetic
 from core.analyzer import Analyzer
 from core.detectors import Detection
 
@@ -81,14 +82,13 @@ def test_un_clip_abierto_se_cierra_si_el_reloj_vuelve_atras():
 
     zone = {"name": "deposito", "type": "restricted", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}
     a = Analyzer({"zones": [zone], "rules": {}}, OneAlways(), clip_pre=1, clip_post=1, clip_max=5)
-    frame = np.zeros((72, 128, 3), np.uint8)
-    ts = 100.0
+    ts, n = 100.0, 0
     while not a._pending:  # hasta que salte la alerta y quede un clip abierto
-        ts += 0.2
-        a.process(frame, ts)
+        ts, n = ts + 0.2, n + 1
+        a.process(synthetic.alive_frame(72, 128, n), ts)  # (la imagen cambia: algo quieto no da alertas)
         assert ts < 200
     for i in range(50):  # el reloj volvió a cero (otra fuente que reinicia): el clip abierto no sigue juntando
-        a.process(frame, i * 0.2)
+        a.process(synthetic.alive_frame(72, 128, i), i * 0.2)
     assert not a._pending
     assert len(a.take_ready_clips()) >= 1
     assert all(t <= 50 * 0.2 for t, _ in a._buffer)

@@ -158,11 +158,10 @@ def test_el_clip_cubre_toda_la_estadia_de_la_persona():
     zones = [{"name": "g", "type": "restricted", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}]
     rules = {"restricted_min_seconds": 20, "cooldown_seconds": {"zona_restringida": 100}}
     a = Analyzer({"zones": zones, "rules": rules}, det, clip_pre=2, clip_post=3, clip_max=60)
-    frame = np.zeros((360, 640, 3), np.uint8)
     found = []
-    for i in range(50 * 5):  # 50 s a 5 fps
+    for i in range(50 * 5):  # 50 s a 5 fps (la imagen cambia: algo que no se mueve no da alertas)
         det.t = i / 5
-        found += a.process(frame, i / 5)
+        found += a.process(synthetic.alive_frame(360, 640, i), i / 5)
     clips = a.flush()
     assert [f.type for f in found] == ["zona_restringida"] and 19 <= found[0].ts <= 22
     c = clips[0]
