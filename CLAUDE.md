@@ -470,6 +470,64 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     --videos salida [--ajuste grab_seconds=1.0 …]` (lo mismo que la máquina; dice por clase cuántas avisó, cuántas se
     perdió y falsas alarmas por hora, y guarda los videos con lo que vio). Los videos actuados no van al repo. Las
     máquinas lo usan desde la actualización de la noche. Prueba: `tests/test_plan_violencia.py`.
+- **Taxis y remises: investigación para llevar «Violencia y acoso» a los autos (10 dic, el dueño: «vamos a aplicar el
+  sistema para detectar acoso en taxis y remises: qué cámaras, en qué calidad y cuántos datos; se usan 15 horas por
+  día»). Sin código todavía.** Hecha con 4 agentes de búsqueda. **Se agotó el cupo de búsquedas y la sesión no pudo
+  abrir las páginas de fabricantes, operadores ni del Estado: casi todo sale de resúmenes del buscador. Confirmar antes
+  de comprar o contratar.**
+  - **Reglas (sin leer el texto oficial):** en Montevideo la mampara sigue obligatoria y una cámara en el habitáculo de
+    un taxi pide autorización previa de la Intendencia (Digesto, R.507.2); la inspección de 2026 controla que no haya
+    cámaras sin autorizar. La gremial (CPATU) propuso en 2026 cámaras para que la mampara sea opcional (una foto del
+    pasajero al subir, sin grabación continua); el sindicato (SUATT) se opone y la Intendencia no decide sin acuerdo.
+    Remises y autos de aplicaciones: no se encontró norma (tampoco se confirmó que no la haya). URCDP: Res. 58/021,
+    guía «Videovigilancia en taxis, camiones…» y Dictamen 1/026: el responsable de la base es el titular del vehículo
+    (inscribirla, cartel a la vista); una finalidad distinta de la videovigilancia puede pedir otra inscripción
+    (Dictamen 3/021). Audio de pasajeros: sin criterio hallado.
+  - **Cómo llegaría el video sin desarrollo nuevo:** cámara IP Hikvision chica con infrarrojo + router 4G común + SIM,
+    por Hik-Connect (la marca `hikconnect` que ya anda: la cámara llama a la nube y nosotros pedimos el video; H.264,
+    sin cifrado, sin puertos en ningún lado). Otras: SIM con IP pública fija (un integrador local las vende, 250 GB) +
+    link RTSP como un local (deja usar H.265); dashcam Hikvision AE-DI5052-G40 PRO (4G; su ficha nombra Hik-Connect
+    for Teams, sin confirmar que la OpenAPI entregue su video); Jimi JC400P (dos lentes, la de adentro con infrarrojo;
+    empuja RTMP: pide un servidor nuestro que escuche). Teltonika DashCam no da vivo. Precios vistos solo en tiendas de
+    afuera (cámara US$ 95-190, router 4G para vehículo hasta US$ 280); en Uruguay sin consultar.
+  - **Calidad, medida acá** con una escena simulada (no un taxi real): dos personas de medio cuerpo, temblor, ruido,
+    ventanillas con paisaje que pasa, de día y con infrarrojo, cerca y a mitad de tamaño; 180 variantes codificadas
+    «como una cámara» (x264/x265, bitrate fijo, 8 cuadros/s) y el detector + la postura contra el video sin comprimir.
+    A 640x360 el detector ve al 98-100 % de las personas desde 96-128 kbps (a 48-64 pierde gente y aparecen personas
+    de más). Hombros, codos y muñecas a menos del 5 % del alto de la persona: 72-76 % de las veces a 128 kbps, 76-78 %
+    a 192, 77-79 % a 256, 79 % a 384 (sin comprimir a 640x360: 92 %). Con el mismo bitrate, 480x270 y 352x198 no
+    mejoran. H.265 dio casi igual que H.264. El codificador gastó ~10 % más que lo pedido. **Recomendado: 640x360, 8
+    cuadros/s, 192-256 kbps, sin audio; piso 128.**
+  - **Datos:** kbps × 0,45 = MB por hora. 128 → 58 MB/h (26 GB por mes a 15 h por día), 192 → 86 (39), 256 → 115 (52),
+    384 → 173 (78); sumar ~10 %. Precios leídos el 10 dic (dólar a $41,3; IVA incluido salvo Tigo sin confirmar): Antel
+    «Internet móvil» 60 GB $870 y 150 GB $1.390; Tigo (ex Movistar, marca desde abril 2026) 50/100 GB $600/$950; Claro
+    50/100 GB $550/$1.070. Con 192 kbps: $1,2-1,9 por hora de auto. M2M, APN privado e IP fija: sin precio publicado.
+  - **Máquina:** el 10 dic la de AWS tenía 63 cámaras asignadas (54 en línea), 2,4 de 8 procesadores y la placa al
+    41-46 %: entran unos 20 autos sin sumar máquina. Por el NAT de Tigo cada auto serían 40-55 GB por mes.
+  - **Lo que falta para que sirva en un auto:** `core/agresion.py` pide hombros y caderas a la vista (`posed`) para
+    que una persona pueda agarrar o golpear, y sentada en un auto las caderas no se ven (en la foto de prueba de medio
+    cuerpo quedaron en el límite: confianza 0,39-0,62 contra 0,4). Hay que medir en anchos de hombros, marcar asientos
+    (conductor, acompañante, atrás), sacar las caídas, que un auto apagado no cuente como cámara caída («Inicio» y el
+    vigilante) y grabar escenas actuadas en un auto con la cámara del piloto. No escucha.
+- **Entrar más fácil a los grabadores y bajar el costo por cámara (10 dic, misma investigación; nada implementado).**
+  - **Hik-Connect oficial** (guía de la OpenAPI de Teams V2.15.0, marzo 2026, copia en SYSCOM-Labs/API-DOCS): HLS y
+    RTMP solo con H.264 y sin cifrado; un equipo que está en otra cuenta da EVZ20013 (el team tiene que ser el dueño).
+    Que un equipo **compartido** desde la app a nuestro team salga en la API: sin probar (10 minutos con un equipo
+    propio). `isapi/proxypass` acepta PUT: se podría dejar la segunda calidad en H.264 desde el servidor (sin probar).
+  - **No oficiales** (existen, vistos en GitHub; no probados): clientes del relay de la app de Hik-Connect
+    (cloud-cam-viewer, MIT: entra con una cuenta común como la app, sirve RTSP local con MediaMTX, descifra con el
+    código de verificación, H.264 y H.265, 16 a la vez por cuenta; hikcloudstream) y del P2P de Dahua por número de
+    serie (dh-fwd, dh-p2p). Harían lo que pide el dueño («que el cliente comparta desde la app»), pero el fabricante
+    los puede cortar o bloquear la cuenta: para probar con equipos propios, no como base del servicio.
+  - **El grabador nos llama:** ISUP anda con CG-NAT pero en los NVR series I y M apaga Hik-Connect (el cliente pierde
+    su app), el SDK se pide en el programa de socios y hacen falta puertos de entrada nuestros. GB28181: no se sabe si
+    el firmware de acá lo trae. Dahua «Auto Register» + NetSDK: ídem puertos.
+  - **Cajita con WireGuard saliente** (MikroTik hAP lite o GL.iNet Mango, ~US$ 25-30 de lista; en Uruguay sin
+    consultar): cualquier marca, sin tocar el router del local, sin DDNS, sin puertos abiertos en el local, anda con
+    CG-NAT. Pide un nodo nuestro con IP pública y un puerto UDP (no en las máquinas de análisis: el acta de Tigo).
+  - **Costo por cámara hoy:** la máquina va a la mitad (llenarla es lo que más lo baja); el NAT de Tigo cobra cada GB
+    (subred pública pendiente); Cristino manda 9 cámaras en calidad principal (1280x720 y 960x1088 a 15 cuadros/s);
+    Farmacia Pitagoras y Ancap San Luis tienen cámaras a 20-25 cuadros/s; solo Mayorista Alberto y Minas tienen horario.
 - **40 horas sin analizar por el driver de la placa, y avisos del sistema (7 dic, el dueño: «hoy no generó ninguna alerta»
   y después «hay que prever esto: que si pasa algo avise o se haga automático»).** El 5 dic a las 03:46 de Uruguay las
   actualizaciones automáticas de Ubuntu cambiaron las librerías del driver de NVIDIA (580.178 → 580.196) sin reiniciar;
