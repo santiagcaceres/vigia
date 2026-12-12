@@ -8,6 +8,9 @@
   zonas, segundos en cada zona, la marcha de los gestos y, si el personal activó un modelo, la IA de movimientos de
   hurto con el puntaje de cada persona), solo para mostrar cómo la capta. No guarda ni manda nada: ni alertas, ni
   métricas, ni imágenes. Si una regla, un gesto o la IA de hurtos salta, se ve un cartel de prueba en la imagen.
+- `PrivateViewWorker` (pestaña «Identidad reservada», 12 dic): abre el video del grabador y tapa las caras en esta PC
+  (core/caras.py) antes de mostrar cada cuadro. Nunca pone en pantalla un cuadro sin tapar: mientras carga la IA, o si
+  falla, no se ve la imagen. No guarda ni manda nada.
 - `RemoteView`: la cámara la analiza una máquina de análisis. No se le pide otra transmisión al grabador (por
   Hik-Connect da pocas a la vez): se muestra la imagen que sube la máquina, 1 por segundo y con los recuadros de
   la IA, con el mismo latido que usa el panel web (`POST /api/cameras/{id}/live`).
@@ -103,6 +106,7 @@ class ViewWorker:
     """Mirar una cámara que no se analiza."""
 
     remote = False
+    keep_raw = True  # dejar el último cuadro sin dibujos en `raw` (la foto para marcar zonas)
 
     def __init__(self, cfg: dict):
         self.id: int = cfg["id"]
@@ -194,7 +198,8 @@ class ViewWorker:
             self._last_ts = ts
             if self._sar:
                 frame = square_pixels(frame, self._sar, shrink=True)
-            self.raw = frame
+            if self.keep_raw:  # («Identidad reservada» no guarda el cuadro sin tapar: nadie lo puede pedir)
+                self.raw = frame
             now = time.monotonic()
             self._frame(frame, ts, self.pacer.due(ts, now))
             self._shown = [t for t in self._shown if now - t < 5] + [now]
@@ -455,6 +460,149 @@ class AIViewWorker(ViewWorker):
         small = frame if w <= WIDTH else cv2.resize(frame, (WIDTH, int(h * WIDTH / w)), interpolation=cv2.INTER_AREA)
         return draw(small, sample, progress, zones, rule_cfg, self._hot,
                     f"{wall:%H:%M:%S}  IA en esta PC (no guarda nada)", counts=metrics.live_counts())
+
+
+PRIVATE_FPS = 8.0  # «Identidad reservada»: hasta tantos cuadros por segundo tapados (cada uno pasa por la IA)
+# confianza más baja que la de siempre (0,23 contra 0,35): mejor tapar algo que no era una cara que dejar una a la vista
+PRIVATE_SENSITIVITY = 8
+
+
+class PrivateViewWorker(ViewWorker):
+    """Mirar una cámara con las caras tapadas (pestaña «Identidad reservada»; ver core/caras.py).
+
+    El video se lee como en «En vivo» (RTSP o Hik-Connect, con el reloj del video si llega en ráfagas); cada cuadro que
+    se va a mostrar pasa por el detector de personas y la postura de la app (los mismos, compartidos) y se tapan las
+    cabezas. **Nunca se muestra un cuadro sin tapar:** el cuadro crudo no va a la pantalla ni queda en `raw`; mientras
+    la IA carga, o si falla, la celda muestra solo el motivo; si un cuadro da error, se saltea. `active` = la pestaña
+    está a la vista: si no, no se analiza nada (el video sigue abierto para volver enseguida)."""
+
+    keep_raw = False
+
+    def __init__(self, cfg: dict, detector_factory: Callable[[], object],
+                 pose_factory: Callable[[], object] | None, far: bool = False):
+        super().__init__(cfg)
+        from core.caras import FaceFilter
+
+        self.active = True
+        self.far = far  # «Buscar también caras lejanas»: el detector mira además 4 partes agrandadas (más lento)
+        self.filter = FaceFilter()
+        self._detector_factory, self._pose_factory = detector_factory, pose_factory
+        self.detector = self.pose = None
+        self._tuned_key: tuple | None = None
+        self._tuned = None
+        self.ai_error: str | None = None
+        self.ai_fps = 0.0
+        self.ai_ms = 0.0
+        self.people = 0
+        self._q: deque = deque(maxlen=4)
+        self._qlock = threading.Lock()
+        self._new = threading.Event()
+        self._done: list[float] = []
+        self._took: deque = deque(maxlen=20)
+        self._summary_at: float | None = None
+        self.ai_thread = threading.Thread(target=self._ai_loop, name=f"ver-privado-{self.id}", daemon=True)
+
+    def start(self) -> None:
+        super().start()
+        self.ai_thread.start()
+
+    def stop(self) -> None:
+        super().stop()
+        self._new.set()
+
+    def text(self) -> str:
+        if self.ai_error:
+            return f"No se puede tapar las caras ({self.ai_error}): la imagen no se muestra"
+        if self.state != "en_linea":
+            return super().text()
+        if self.detector is None:
+            return "Preparando el filtro de caras (la imagen se ve recién con las caras tapadas)..."
+        if not self.active:
+            return "En pausa"
+        who = f"{self.people} persona{'s' if self.people != 1 else ''}" + (" · lejos" if self.far else "")
+        if self.ai_fps and self.ai_fps < 0.6 * PRIVATE_FPS and self.ai_ms > 1000.0 / PRIVATE_FPS:
+            # (la PC no llega a 8 por segundo: la imagen se ve más a los saltos, pero siempre tapada)
+            return f"Caras tapadas · {who} · {self.ai_fps:.1f}/s (lenta: {self.ai_ms:.0f} ms)"
+        return f"Caras tapadas · {who} · {self.ai_fps:.1f}/s"
+
+    def _ready(self) -> bool:
+        return self.detector is not None and not self.ai_error
+
+    def _every(self) -> float:
+        return 1.0 / PRIVATE_FPS
+
+    def _wants(self, ts: float) -> bool:
+        # sin la IA lista o con la pestaña oculta no se toma el cuadro (ni se decodifica en colores: sale barato)
+        return self.active and self._ready() and super()._wants(ts)
+
+    def _frame(self, frame: np.ndarray, ts: float, due: float) -> None:
+        with self._qlock:  # nunca derecho a la pantalla: primero se tapan las caras (`_drain`)
+            self._q.append((frame, ts, due))
+        self._new.set()
+
+    def _ai_loop(self) -> None:
+        try:
+            self.detector = self._detector_factory()
+            self.pose = self._pose_factory() if self._pose_factory else None
+        except Exception as exc:  # noqa: BLE001 - sin modelo no se puede tapar nada: no se muestra la imagen
+            log.warning("[%s] Identidad reservada: no se pudo cargar el detector (%s)", self.name, exc)
+            self.ai_error = str(exc) or "sin el modelo de personas"
+            return
+        while not self._stop.is_set():
+            self._new.wait(1.0)
+            self._new.clear()
+            self._drain()
+
+    def _drain(self) -> None:
+        while not self._stop.is_set():
+            with self._qlock:
+                if not self._q:
+                    return
+                frame, ts, due = self._q.popleft()
+                newer = len(self._q)
+            if newer and due < time.monotonic() - LATE:  # quedó viejo (la PC no da abasto): al siguiente
+                continue
+            t0 = time.monotonic()
+            try:
+                out = self.process(frame, ts)
+            except Exception as exc:  # noqa: BLE001 - un cuadro que no se pudo tapar no se muestra
+                log.debug("[%s] Identidad reservada: %s", self.name, exc)
+                continue
+            now = time.monotonic()
+            self.pacer.put(out, due)
+            self._took.append(now - t0)
+            self.ai_ms = 1000.0 * sum(self._took) / len(self._took)
+            self._done = [t for t in self._done if now - t < 5] + [now]
+            self.ai_fps = len(self._done) / 5.0
+            if self._summary_at is None:
+                self._summary_at = now + 30.0
+            elif now >= self._summary_at > 0:
+                self._summary_at = -1.0
+                log.info("[%s] Identidad reservada: %.1f cuadros/s con las caras tapadas, %.0f ms por cuadro "
+                         "(detector en %s)", self.name, self.ai_fps, self.ai_ms, getattr(self.detector, "device", "?"))
+
+    def _detector_for(self):
+        from core.detectors import tuned
+
+        cfg = DetectionConfig(sensitivity=PRIVATE_SENSITIVITY, far=bool(self.far))
+        key = (id(self.detector), cfg)
+        if key != self._tuned_key:
+            self._tuned_key, self._tuned = key, tuned(self.detector, cfg)
+        return self._tuned
+
+    def process(self, frame: np.ndarray, ts: float) -> np.ndarray:
+        """Un cuadro con las caras tapadas: personas (YOLO), su postura y el filtro (que recuerda las de recién)."""
+        dets = [d for d in self._detector_for().detect(frame) if getattr(d, "label", "persona") == "persona"]
+        boxes = [d.bbox for d in dets]
+        kps: list = [None] * len(boxes)
+        if self.pose is not None and boxes:
+            try:
+                kps = self.pose.estimate_many(frame, boxes)
+            except Exception as exc:  # noqa: BLE001 - sin postura igual se tapa (la parte de arriba del recuadro)
+                log.debug("[%s] Identidad reservada: postura (%s)", self.name, exc)
+        out, _n = self.filter.apply(frame, list(zip(boxes, kps)), ts)
+        self.people = len(boxes)
+        return out
 
 
 class RemoteView:

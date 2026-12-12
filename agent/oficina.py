@@ -1516,6 +1516,7 @@ class Oficina:
             notebook.add(self.tab_admin, text="  Administración  ")
             self._build_machines(self.tab_mq)
             self._build_admin()
+        self._install_identity(notebook)
         # «Inicio» (20 nov, pedido del dueño): el resumen de alertas, clientes y cámaras con problemas, primera y elegida
         # al abrir; avisa con un cartel rojo cuando una cámara que se analiza deja de andar (agent/inicio.py)
         from .inicio import install as install_home
@@ -1543,6 +1544,14 @@ class Oficina:
                 menu.insert_separator(2)
             self.v.root.after(4000, self._check_update)
 
+    def _install_identity(self, notebook) -> None:
+        """«Identidad reservada» (12 dic, pedido del dueño): las cámaras en vivo con las caras tapadas en esta PC, justo
+        después de «En vivo» (agent/identidad.py). Para todos los que tienen «En vivo» (también el vendedor)."""
+        if getattr(self.v, "live_tab", None) is None:
+            return
+        from .identidad import install as install_identity
+        self.identity = install_identity(self, notebook)
+
     # ---------- vendedor: «Reportes» ----------
     def _build_seller(self, notebook) -> None:
         """El vendedor (2 dic, pedido del dueño: «solamente ver en vivo y sacar reportes de clientes»): «En vivo» (la arma
@@ -1551,6 +1560,7 @@ class Oficina:
         tk, ttk = self.tk, self.ttk
         tab = ttk.Frame(notebook, padding=8)
         notebook.add(tab, text="  Reportes  ")
+        self._install_identity(notebook)
         left = ttk.Frame(tab)
         left.pack(side="left", fill="y")
         ttk.Label(left, text="Clientes", style="Subtitulo.TLabel").pack(anchor="w")

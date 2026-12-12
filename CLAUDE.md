@@ -470,6 +470,42 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     --videos salida [--ajuste grab_seconds=1.0 …]` (lo mismo que la máquina; dice por clase cuántas avisó, cuántas se
     perdió y falsas alarmas por hora, y guarda los videos con lo que vio). Los videos actuados no van al repo. Las
     máquinas lo usan desde la actualización de la noche. Prueba: `tests/test_plan_violencia.py`.
+- **Pestaña «Identidad reservada»: las cámaras con las caras tapadas (12 dic, el dueño: «un apartado "filtro de cara":
+  que nos llegue el video y censurar las caras de las personas, como borroso»; «en vivo, pero en otra sección, que se
+  llamará Identidad reservada, en tiempo real al video que nos llega por RTSP»; app 1.59.0).** Solo la app: el servidor
+  no cambió.
+  - **`core/caras.py`**, sin un detector de caras aparte: el YOLO de personas y la postura de siempre. `head_box`:
+    - con la cara a la vista, se centra en la nariz, los ojos y las orejas, con el tamaño que dan los hombros, las
+      orejas o los ojos;
+    - de espaldas, va arriba de los hombros;
+    - sin postura, tapa la parte de arriba del recuadro (22 % si está parada, 38 % si es de medio cuerpo).
+
+    `blur` achica la cara a ~6 px y la desenfoca, así no se puede revertir. `FaceFilter`: una cara que se deja de ver
+    se sigue tapando `KEEP_S` (1 s), creciendo hasta un 60 %.
+  - **`agent/vista.py` `PrivateViewWorker`:** abre el video como «En vivo» (RTSP o Hik-Connect).
+    - Cada cuadro pasa por el detector compartido de la app, con sensibilidad 8 (confianza 0,23: mejor tapar de más),
+      y por la postura (`estimate_many`) antes de mostrarse.
+    - **Nunca va a la pantalla un cuadro sin tapar:** `_frame` solo encola y no queda `raw` (`keep_raw=False`).
+      Mientras carga la IA, o si falla, la celda dice el motivo; un cuadro que da error se saltea.
+    - Hasta 8 cuadros/s (`PRIVATE_FPS`). «Buscar también caras lejanas» es el «Personas lejos» del detector (más
+      lento).
+  - **`agent/identidad.py`:** la pestaña va después de «En vivo», para admin, operador y vendedor
+    (`Oficina._install_identity`).
+    - Lista todas las cámaras de `/api/agent/catalog`. Las elegidas piden la conexión con `/api/agent/view` (queda en
+      `credential_access`, como «En vivo») y se abren en esta PC: es otra transmisión del grabador.
+    - Con la pestaña oculta no se analiza (`active`). Si pasa más de 60 s oculta (`HIDE_STOP_S`), cierra el video y
+      lo vuelve a abrir solo al volver.
+    - Al cerrar la app espera hasta 2 s a que la IA termine el cuadro que está tapando. Si el proceso sale con un hilo
+      dentro del modelo, onnxruntime lo aborta («terminate called…»): visto acá en la prueba.
+    - No guarda ni manda nada, y no da alertas ni métricas.
+  - **Medido acá** (procesador de 4 núcleos, sin placa): 2 cámaras a la vez (960x540 con 2 personas y 640x854 con 4)
+    a ~4,6 cuadros/s cada una, 220 ms por cuadro. En una PC con placa (DirectML) debería ir más rápido: sin probar.
+  - **Límite honesto:** una persona que el detector no ve (muy chica, casi toda tapada, a contraluz) queda con la cara a
+    la vista, y la pestaña lo dice. Se probó con las fotos de prueba de Ultralytics y la escena de taxi simulada del 10
+    dic, nunca con la cámara de un cliente. Un detector de caras propio (YuNet de OpenCV, licencia libre) taparía
+    también las caras de gente cuyo cuerpo no se ve: sin hacer.
+  - Pruebas: `tests/test_identidad_reservada.py`. Con `MEDIAMTX` y `VIGIA_TEST_FOTO` corre de punta a punta por RTSP
+    con la IA de verdad; las de Tk, con el venv de python3.12 y `xvfb-run`.
 - **Taxis y remises: investigación para llevar «Violencia y acoso» a los autos (10 dic, el dueño: «vamos a aplicar el
   sistema para detectar acoso en taxis y remises: qué cámaras, en qué calidad y cuántos datos; se usan 15 horas por
   día»). Sin código todavía.** Hecha con 4 agentes de búsqueda. **Se agotó el cupo de búsquedas y la sesión no pudo

@@ -383,7 +383,8 @@ def test_de_punta_a_punta_con_el_servidor_y_una_maquina(tmp_path, db_url):
         v.root.update()
         # «Inicio» va primera y es la que se ve al abrir
         assert v.notebook.tabs()[0] == str(off.tab_home) and v.notebook.select() == str(off.tab_home)
-        assert [v.notebook.tab(t, "text").strip() for t in v.notebook.tabs()][:3] == ["Inicio", "En vivo", "Clientes"]
+        assert [v.notebook.tab(t, "text").strip() for t in v.notebook.tabs()][:4] == ["Inicio", "En vivo",
+                                                                                      "Identidad reservada", "Clientes"]
         off._auto_refresh()
         v.root.update()
         assert home.tiles["ok"][1].cget("text") == "2 de 2" and home.tiles["bad"][1].cget("text") == "0"
