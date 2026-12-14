@@ -666,6 +666,16 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   - **Arreglo del día:** `nvr_clips = false` en esas 7 cámaras (SQL + `config_rev`). Desde las 15:45 sus alertas
     llevan el clip de la máquina. Volver atrás, cuando el técnico revise la hora del grabador: `update cameras set
     nvr_clips = true where id in (211,212,213,214,215,216,217)` y subir `config_rev`.
+    - Comprobado ese día en esas 7 cámaras: de 08:05 a 15:40 (clip del grabador), 36 «falsa alarma» de 68 alertas;
+      de 16:03 a 18:00 (clip de la máquina), 0 de 9 revisadas (11 alertas).
+    - Los tres que revisan marcaban parecido (5 días): con el clip de ese grabador, 49-73 % «falsa alarma»; con el
+      de la máquina, en la misma farmacia, 16-20 %; en Ancap 1-4 %, Mayorista 4-7 %, Cristino 0 %.
+  - **Lo que queda en la farmacia con el clip bueno (sin resolver):** 16-20 % «falsa alarma», más que en los otros
+    clientes. «pasillo» (165) junta 65 de 316 en 5 días (21 %) y «depo 4» (158) 7 de 29. Tienen las mismas medidas
+    que las «normal» (persona de medio cuadro de alto, confianza 0,75-0,78, movimiento 0,44-0,47, seguida 36-65 s,
+    en los mismos lugares de la imagen): no son cosas quietas. Sin ver los clips no se sabe si es «el gesto no fue
+    tal» o el recuadro rojo que el reproductor viejo dejaba fijo mientras la persona se iba. Las zonas de la
+    farmacia siguen sin marcar bien (una sola «góndola» que tapa casi todo, sin zona de personal).
   - **Máquinas: el clip del grabador se comprueba antes de usarlo** (`core/cotejo.py`, `agent/grabador.py`,
     `CameraWorker._recorder_clip`; rige desde la actualización de la noche).
     - `cotejo.compare`: compara lo que **se mueve** en los cuadros que analizó la máquina (cada uno contra el de
@@ -699,7 +709,7 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
       momento: si diera menos de 0,45, esos clips pasarían a ser los de la máquina (se ve en `nvr_n`). Tampoco se
       sabe si los grabadores de acá mandan la cabecera «Date» ni si el usuario de la cámara puede leer la hora por la
       página. Mirar `nvr_n` y `nvr_score` al otro día y ajustar `MATCH` con esos números.
-  - **App 1.59.1.**
+  - **App 1.59.1** (Windows y Mac; GitHub canceló la de Mac por no tener una Mac libre y se sumó con `solo_mac`).
     - Reproductor de «Alertas» (`alerta_video.alert_person`): la persona de la alerta se busca en lo que vio la IA
       de la PC a 0,6 s del momento y va en rojo **ella** (por su número), aunque se corra del recuadro. Si la IA ya
       miró ese momento y ahí no ve a nadie, el recuadro de la máquina va punteado en naranja con «la IA de esta PC no
