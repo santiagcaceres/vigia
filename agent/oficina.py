@@ -1263,6 +1263,25 @@ def video_text(st: dict | None) -> tuple[str, int]:
     return txt, times
 
 
+def nvr_text(st: dict | None) -> str:
+    """Cómo vienen los clips que la máquina le baja al grabador de esta cámara (`nvr` y `nvr_shift_s` del estado: la
+    máquina compara cada clip con lo que analizó, `agent/grabador.py`). Vacío si andan bien o todavía no se sabe."""
+    st = st or {}
+    note, shift = st.get("nvr"), st.get("nvr_shift_s")
+    if note in ("no_coincide", "pausa"):
+        return ("Clips del grabador: ⚠ lo que entrega el grabador no coincide con lo que analizó la máquina (puede ser "
+                "que el grabador tenga mal la hora: conviene revisarla y poner en hora el grabador). Mientras tanto "
+                "las alertas llevan el clip que arma la máquina.")
+    # (menos de medio minuto puede no ser el reloj: el grabador arranca el tramo un poco antes; se corrige y listo)
+    if note == "corregido" and isinstance(shift, (int, float)) and not isinstance(shift, bool) and abs(shift) >= 30:
+        secs = abs(int(shift))
+        span = (f"{secs} s" if secs < 90 else f"{round(secs / 60)} min" if secs < 3600
+                else f"{secs // 3600} h {round(secs % 3600 / 60)} min")
+        return (f"Clips del grabador: el reloj del grabador está {span} {'adelantado' if shift > 0 else 'atrasado'}; "
+                "la máquina se los pide con esa diferencia. Conviene ponerlo en hora.")
+    return ""
+
+
 def num_es(x: float) -> str:
     """«31,2», «30» (con coma y sin decimales de más)."""
     return f"{float(x):.1f}".replace(".", ",").removesuffix(",0")
@@ -2290,6 +2309,8 @@ class Oficina:
                 "(640×360 a 8 cuadros por segundo). "
                 + ("Está en calidad principal: probá la secundaria en «Editar»." if cam.get("detect_stream") == "main"
                    else "Pedí que bajen la segunda calidad en el grabador.") if times else ""))
+        if nvr_text(st):  # el grabador entrega otro momento (su reloj): se ve acá, para el técnico
+            lines.append(nvr_text(st))
         self._set_info("\n".join(lines), title=cam["name"], step=self._next_step(cam, owner))
 
     def _show_preview(self, cam: dict | None) -> None:

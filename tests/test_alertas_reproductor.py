@@ -2,6 +2,7 @@
 una barra para ver por dónde va y dónde sería el hurto, y opciones de iniciar y pausar el video; sacá la opción de ver en
 el reproductor»): agent/alerta_video.py, y el segundo de la alerta que mandan las máquinas."""
 
+import contextlib
 import os
 import tempfile
 import threading
@@ -100,6 +101,49 @@ def test_el_dibujo_marca_a_la_persona_de_la_alerta():
     img2 = np.zeros((360, 640, 3), np.uint8)
     av.draw_overlay(img2, rec, [], None, None)
     assert tuple(img2[175, 100]) == av.GREEN and not img2[5, 5].any()  # lejos de la alerta: verde y sin cartel
+
+
+def _has(img, color) -> bool:
+    return bool((img == np.array(color, np.uint8)).all(axis=2).any())
+
+
+def test_el_rojo_sigue_a_la_persona_de_la_alerta():
+    # la persona camina; la máquina la marcó a los 7 s. Un segundo y medio antes ya no pisa ese recuadro, pero es la
+    # misma (#1): va en rojo ella, no el lugar donde va a estar
+    recs = [_rec(round(i * 0.2, 1), [20 + i * 8, 100, 80 + i * 8, 300]) for i in range(60)]
+    times = [r["t"] for r in recs]
+    e = {"bbox": list(recs[35]["people"][0]["box"]), "frame_size": [640, 360]}
+    assert av.alert_person(recs, times, 7.0, e) == (1, True)
+    img = av.annotate(np.zeros((360, 640, 3), np.uint8), 5.4, recs, times, [], "Mano al bolsillo", 7.0, True, e)
+    now, then = recs[27]["people"][0]["box"], e["bbox"]
+    assert tuple(img[200, now[0]]) == av.RED  # ella, donde está a los 5,4 s
+    assert not img[200, then[2]].any()  # y nada en el borde del recuadro de la máquina
+    assert not _has(img, av.ORANGE)
+
+
+def test_si_la_ia_no_ve_a_nadie_donde_marco_la_maquina_no_lo_dibuja_como_una_persona():
+    # 14 dic: el clip del grabador mostraba otro momento. Hay alguien en otro lado y, donde la máquina marcó la
+    # alerta, nadie: el recuadro va punteado y lo dice, en vez de un recuadro rojo sobre un lugar vacío
+    recs = [_rec(round(i * 0.2, 1), [500, 100, 560, 300], pid=9) for i in range(60)]
+    times = [r["t"] for r in recs]
+    e = {"bbox": [100, 50, 200, 300], "frame_size": [640, 360]}
+    assert av.alert_person(recs, times, 7.0, e) == (None, True)
+    for t in (5.4, 7.0, 8.8):  # todo el rato que se ve el cartel
+        img = av.annotate(np.zeros((360, 640, 3), np.uint8), t, recs, times, [], "Mano al bolsillo", 7.0, True, e)
+        assert tuple(img[5, 5]) == (0, 0, 170)  # el cartel de la alerta sigue
+        assert not _has(img[30:], av.RED) and _has(img, av.ORANGE)
+        assert tuple(img[175, 500]) == av.GREEN  # (la otra persona, en verde)
+    # la IA todavía no llegó a ese momento: el recuadro de la máquina, como siempre
+    early = [r for r in recs if r["t"] < 3.0]
+    assert av.alert_person(early, [r["t"] for r in early], 7.0, e) == (None, False)
+    img = av.annotate(np.zeros((360, 640, 3), np.uint8), 7.0, early, [r["t"] for r in early], [], "Mano", 7.0, True, e)
+    assert tuple(img[175, 100]) == av.RED and not _has(img, av.ORANGE)
+    # con el momento estimado no se afirma nada (ni recuadro ni aviso)
+    img = av.annotate(np.zeros((360, 640, 3), np.uint8), 7.0, recs, times, [], "Mano", 7.0, False, e)
+    assert not _has(img[30:], av.RED) and not _has(img, av.ORANGE)
+    # sin recuadro en la alerta, o sin nada analizado, tampoco
+    assert av.alert_person(recs, times, 7.0, {}) == (None, True)
+    assert av.alert_person([], [], 7.0, e) == (None, False) and av.alert_person(recs, times, None, e) == (None, False)
 
 
 # ---------------------------------------------------------------- la pestaña, con Tk
@@ -450,3 +494,82 @@ def test_guardar_video_desde_la_pestana(tmp_path, monkeypatch):
     finally:
         cached.unlink(missing_ok=True)
         root.destroy()
+
+
+def test_el_reproductor_avisa_si_el_clip_no_muestra_a_la_persona(tmp_path):
+    tk, root = _tk()
+    from tkinter import ttk
+
+    import agent.oficina as of
+    from agent import estilo
+    ids = [910000 + os.getpid() % 80000, 990000 + os.getpid() % 9000]
+    for eid in ids:
+        (Path(tempfile.gettempdir()) / f"vigia_clip_{eid}.mp4").unlink(missing_ok=True)
+    try:
+        root.geometry("1366x698+0+0")
+        estilo.aplicar(root)
+        nb = ttk.Notebook(root)
+        nb.pack(fill="both", expand=True)
+        clip = _video(tmp_path / "c.mp4")
+        o = of.Oficina.__new__(of.Oficina)
+        o.tk, o.ttk = tk, ttk
+        o.v = types.SimpleNamespace(root=root, notebook=nb)
+        o.clients, o.cameras = [], [{"id": 3, "zones": []}]
+        o.api = types.SimpleNamespace(download=lambda url: clip)
+        o.bg = types.SimpleNamespace(run=lambda fn, done=None, fail=None: done(fn()) if done else fn())
+        o.load_alerts = lambda *a, **k: None
+        o.agent_of = None
+        o.tab_alerts = ttk.Frame(nb, padding=8)
+        nb.add(o.tab_alerts, text="Alertas")
+        o._build_alerts()
+        nb.select(o.tab_alerts)
+        root.update()
+        p = o.player
+
+        def analyze(path, detector, pose, fps=5.0, detection=None, stop=None, on_frame=None, **kw):
+            recs = []
+            for i in range(50):  # la IA de esta PC ve a una sola persona, que camina (la del video)
+                t = round(i * 0.2, 1)
+                x = 20 + int(t * 40)
+                recs.append(_rec(t, [x, 100, x + 60, 300], pid=7))
+                on_frame(recs[-1])
+            return {"frames": recs, "duration_s": 10.0}
+        p.analyze_fn, p.ai_setup = analyze, lambda: (None, None)
+
+        def alerta(eid, box):
+            return {"id": eid, "type": "mano_bolsillo", "client_name": "Farmacia", "camera_name": "Salón",
+                    "camera_id": 3, "occurred_at": "2026-12-14T14:20:00", "description": "Persona #5: mano al bolsillo",
+                    "source": "vivo", "video_ts": 4000.0, "clip_offset_s": 5.0, "features": {}, "bbox": box,
+                    "frame_size": [640, 360], "clip_url": f"/api/events/{eid}/clip", "snapshot_url": None,
+                    "label": None}
+        # 1) la máquina marcó a la persona arriba a la derecha, donde en este clip no hay nadie (otro momento)
+        vacia, bien = alerta(ids[0], [480, 20, 600, 90]), alerta(ids[1], [220, 100, 280, 300])
+        o.alerts = [vacia, bien]
+        for e in o.alerts:
+            o.al_tree.insert("", "end", iid=str(e["id"]), values=("", "", "", "", ""))
+        o.al_tree.selection_set(str(ids[0]))
+        assert _pump(root, lambda: p.reader is not None and p.ai_done)
+        assert p.exact and p.offset == pytest.approx(5.0)
+        assert p.missing is True
+        assert str(p.status.cget("text")).startswith("⚠ La IA de esta PC no ve a nadie")
+        assert str(p.status.cget("style")) == "Aviso.TLabel"
+        p.seek(5.0)
+        assert _pump(root, lambda: p.shown is not None and _has(p.shown, av.ORANGE))
+        assert not _has(p.shown[30:], av.RED)  # ningún recuadro rojo sobre el lugar vacío
+        # 2) otra alerta, con la persona donde la marcó la máquina: sin aviso y en rojo
+        o.al_tree.selection_set(str(ids[1]))
+        assert _pump(root, lambda: p.event is bien and p.reader is not None and p.ai_done)
+        assert p.missing is False and "⚠" not in str(p.status.cget("text"))
+        assert str(p.status.cget("style")) == "Suave.TLabel"
+        p.seek(5.0)
+        assert _pump(root, lambda: p.shown is not None and _has(p.shown[30:], av.RED))
+        assert not _has(p.shown, av.ORANGE)
+        # 3) volver a la primera (lo analizado quedó en memoria): el aviso vuelve
+        o.al_tree.selection_set(str(ids[0]))
+        assert _pump(root, lambda: p.event is vacia and p.reader is not None and p.missing)
+    finally:
+        with contextlib.suppress(Exception):
+            o.player.clear()
+        root.destroy()
+        for eid in ids:
+            (Path(tempfile.gettempdir()) / f"vigia_clip_{eid}.mp4").unlink(missing_ok=True)

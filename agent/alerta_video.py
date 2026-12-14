@@ -54,6 +54,11 @@ REFINE_IOU = 0.35
 POLL_MS = 40
 CACHE = 6  # lo que vio la IA en las últimas alertas (volver a una no la vuelve a analizar)
 GREEN, RED, VIOLET, WHITE = (0, 200, 0), (40, 40, 230), (230, 80, 230), (255, 255, 255)
+ORANGE = (0, 150, 255)
+PERSON_WINDOW = 0.6  # a la persona de la alerta se la busca en lo que vio la IA hasta 0,6 s antes y después
+MISSING_TEXT = "la IA de esta PC no ve a nadie aca"
+MISSING_NOTE = ("⚠ La IA de esta PC no ve a nadie donde la máquina marcó la alerta: si el lugar se ve vacío, el clip "
+                "puede no mostrar ese momento.")
 ZONE_BGR = {"shelf": (0, 200, 255), "aisle": (255, 255, 120), "table": (40, 110, 200), "checkout": (0, 200, 0), "exit": (255, 150, 0),
             "restricted": (48, 48, 255), "entrance": (255, 0, 200), "pump": (0, 120, 255), "shop": (200, 200, 0),
             "staff": (138, 138, 138)}
@@ -130,6 +135,35 @@ def match_person(rec: dict | None, bbox, frame_size) -> tuple[int | None, float]
     return best, best_iou
 
 
+def alert_person(records: list[dict], times: list[float], offset: float | None,
+                 event: dict | None) -> tuple[int | None, bool]:
+    """Quién es, para la IA de esta PC, la persona de la alerta: la que más pisa el recuadro que marcó la máquina, en
+    los cuadros analizados a menos de `PERSON_WINDOW` del momento de la alerta. Devuelve (su número o None, si la IA
+    ya miró ese momento). (None, True) = la IA miró y ahí no ve a nadie: el clip puede no mostrar ese momento (14 dic:
+    un grabador con el reloj corrido entregaba otro rato y el recuadro quedaba sobre un lugar vacío)."""
+    if offset is None or event is None or not times:
+        return None, False
+    lo = bisect.bisect_left(times, offset - PERSON_WINDOW)
+    hi = bisect.bisect_right(times, offset + PERSON_WINDOW)
+    best, best_v = None, 0.0
+    for rec in records[lo:hi]:
+        pid, v = match_person(rec, event.get("bbox"), event.get("frame_size"))
+        if pid is not None and v > best_v:
+            best, best_v = pid, v
+    return (best if best_v >= 0.2 else None), hi > lo
+
+
+def _dashed_box(img: np.ndarray, box, color, dash: int = 9, gap: int = 6) -> None:
+    """Un recuadro punteado (OpenCV no trae)."""
+    x1, y1, x2, y2 = (int(v) for v in box)
+    for a, b in (((x1, y1), (x2, y1)), ((x2, y1), (x2, y2)), ((x2, y2), (x1, y2)), ((x1, y2), (x1, y1))):
+        length = int(np.hypot(b[0] - a[0], b[1] - a[1]))
+        for d in range(0, max(length, 1), dash + gap):
+            k1, k2 = d / max(length, 1), min(1.0, (d + dash) / max(length, 1))
+            cv2.line(img, (int(a[0] + (b[0] - a[0]) * k1), int(a[1] + (b[1] - a[1]) * k1)),
+                     (int(a[0] + (b[0] - a[0]) * k2), int(a[1] + (b[1] - a[1]) * k2)), color, 2, cv2.LINE_AA)
+
+
 def refine_offset(frames: list[dict], guess: float, bbox, frame_size, window: float = REFINE_WINDOW) -> float | None:
     """Corrige la estimación con lo que vio la IA: el momento, cerca de lo estimado, en que alguien está donde estaba la
     persona de la alerta. Con empate (la persona quieta), el más cercano a lo estimado. None si no aparece."""
@@ -157,9 +191,11 @@ def clip_duration(path: str) -> float | None:
 
 
 def draw_overlay(img: np.ndarray, rec: dict | None, zones: list[dict], alert: str | None, alert_pid: int | None,
-                 alert_box=None) -> np.ndarray:
+                 alert_box=None, missing: bool = False) -> np.ndarray:
     """Las zonas de la cámara, y lo que vio la IA en ese cuadro: personas (número y esqueleto), bolsos y, cerca del
-    momento de la alerta, la persona de la alerta en rojo con el cartel arriba."""
+    momento de la alerta, la persona de la alerta en rojo con el cartel arriba. `missing`: la IA de esta PC ya miró el
+    momento de la alerta y no ve a nadie donde la marcó la máquina: el recuadro va punteado y lo dice (no se dibuja
+    como si ahí hubiera una persona)."""
     h, w = img.shape[:2]
     for z in zones or []:
         pts = np.array([[int(x * w), int(y * h)] for x, y in z.get("polygon") or []], np.int32)
@@ -195,8 +231,15 @@ def draw_overlay(img: np.ndarray, rec: dict | None, zones: list[dict], alert: st
             cv2.putText(img, f"#{pid}", (x1 + 2, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1,
                         cv2.LINE_AA)
     if alert is not None:
-        if alert_pid is None and alert_box is not None:  # (la IA todavía no llegó o no la encontró: el recuadro de la
-            x1, y1, x2, y2 = (int(v) for v in alert_box)  # máquina)
+        if alert_pid is None and alert_box is not None and missing:
+            _dashed_box(img, alert_box, ORANGE)
+            x1, y1, x2, y2 = (int(v) for v in alert_box)
+            (tw, th), _b = cv2.getTextSize(MISSING_TEXT, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+            tx, ty = max(2, min(w - tw - 4, x1)), (y2 + th + 8 if y2 + th + 12 < h else max(40, y1 - 8))
+            cv2.rectangle(img, (tx - 2, ty - th - 4), (tx + tw + 2, ty + 4), (0, 0, 0), -1)
+            cv2.putText(img, MISSING_TEXT, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.45, ORANGE, 1, cv2.LINE_AA)
+        elif alert_pid is None and alert_box is not None:  # (la IA todavía no llegó a ese momento: el recuadro de
+            x1, y1, x2, y2 = (int(v) for v in alert_box)  # la máquina)
             cv2.rectangle(img, (x1, y1), (x2, y2), RED, 2)
         cv2.rectangle(img, (0, 0), (w, 26), (0, 0, 170), -1)
         cv2.putText(img, ascii_text(f"ALERTA: {alert}"), (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, WHITE, 1,
@@ -223,18 +266,24 @@ def annotate(img: np.ndarray, t: float, records: list[dict], times: list[float],
     `others`: las otras alertas del mismo video (`other_moments`): cerca de cada una, su cartel y su persona."""
     rec = rec_near(records, times, t)
     near = offset is not None and abs(t - offset) <= ALERT_SHOW
+    at = offset
     if not near and others:
         off, m, text = min(others, key=lambda o: abs(t - o[0]))
         if abs(t - off) <= ALERT_SHOW:
-            near, event, exact, alert_text = True, m, True, text
-    pid, box = None, None
+            near, event, exact, alert_text, at = True, m, True, text, off
+    pid, box, missing = None, None, False
     if near and event is not None:
-        if rec is not None:
+        # la persona de la alerta, por su número (así el rojo la sigue aunque se corra del recuadro de la máquina)
+        pid, looked = alert_person(records, times, at, event) if exact else (None, False)
+        if pid is None and not looked and rec is not None:
+            # (la IA todavía no pasó por el momento de la alerta, o ese momento es estimado: quien esté en el
+            # recuadro en este cuadro)
             pid, v = match_person(rec, event.get("bbox"), event.get("frame_size"))
             pid = pid if v >= 0.2 else None
         fake = {"w": img.shape[1], "h": img.shape[0]}
         box = _scaled_bbox(event.get("bbox"), event.get("frame_size"), fake) if exact else None
-    return draw_overlay(img, rec, zones, alert_text if near else None, pid, box)
+        missing = looked and pid is None
+    return draw_overlay(img, rec, zones, alert_text if near else None, pid, box, missing)
 
 
 def when_text(event: dict | None, t: float, offset: float | None, exact: bool) -> str:
@@ -459,6 +508,8 @@ class AlertPlayer:
         self.exact = True
         self.others: list[tuple[float, dict, str]] = []  # las otras alertas del mismo video
         self.refined = False
+        # la IA de esta PC ya miró el momento de la alerta y no ve a nadie donde la marcó la máquina
+        self.missing = False
         self.records: list[dict] = []
         self.times: list[float] = []
         self.ai_done = False
@@ -533,6 +584,7 @@ class AlertPlayer:
             self.records, self.times = cached["records"], [r["t"] for r in cached["records"]]
             self.ai_done = True
             self._refine()
+            self._check_person()
         else:
             self._start_ai()
         self._update_status()
@@ -702,6 +754,7 @@ class AlertPlayer:
                     fail(f"la IA no pudo analizar el clip ({data})")
         if changed:
             self._refine()
+            self._check_person()
         return changed
 
     def _refine(self) -> None:
@@ -717,6 +770,18 @@ class AlertPlayer:
             self.offset, self.exact = t, True
             self.bar.alert, self.bar.exact = t, True
             self._update_bar()
+            self._update_status()
+
+    def _check_person(self) -> None:
+        """¿La IA de esta PC ve a alguien donde la máquina marcó la alerta? Cuando ya pasó por ese momento y no ve a
+        nadie, lo dice: el clip puede no mostrar el momento de la alerta (14 dic: un grabador con el reloj corrido)."""
+        missing = False
+        if self.exact and self.event is not None and self.offset is not None and not self.ai_error:
+            pid, looked = alert_person(self.records, self.times, self.offset, self.event)
+            upto = self.times[-1] if self.times else 0.0
+            missing = looked and pid is None and (self.ai_done or upto >= self.offset + PERSON_WINDOW)
+        if missing != self.missing:
+            self.missing = missing
             self._update_status()
 
     def _rec_at(self, t: float | None) -> dict | None:
@@ -762,4 +827,6 @@ class AlertPlayer:
             text += "  ·  El video con la IA se guarda cuando termine de analizar."
         elif self.saving:
             text += "  ·  Guardando el video con la IA…"
-        self.status.configure(text=text)
+        if self.missing:  # (primero: el renglón puede cortarse)
+            text = MISSING_NOTE + "  ·  " + text
+        self.status.configure(text=text, style="Aviso.TLabel" if self.missing else "Suave.TLabel")

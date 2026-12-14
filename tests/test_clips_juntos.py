@@ -95,6 +95,7 @@ def test_el_worker_baja_un_solo_tramo_y_se_lo_da_a_las_dos(tmp_path, monkeypatch
     cfg = {"id": 3, "name": "Frente Caja", "connection": {"host": "dvr", "brand": "hikvision"}, "analysis": {}}
     out = worker_mod.Outbox(tmp_path, None)
     monkeypatch.setenv("VIGIA_CLIPS_JUNTOS", "si")
+    monkeypatch.setenv("VIGIA_COTEJO", "no")  # (acá el «video» del grabador es de mentira: no hay con qué comparar)
     w = CameraWorker(cfg, Someone(), None, out, None, None, {"clip_pre_seconds": 2, "clip_post_seconds": 2})
     a = w.analyzer
     assert a.merge_clips

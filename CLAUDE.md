@@ -650,6 +650,68 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   andando. **Arreglo:** `agent/__init__.py` → `tls_certs()` al importar el agente: `SSL_CERT_FILE` = los del sistema
   (`/etc/ssl/certs/ca-certificates.crt`…) o los de certifi (la app de Windows), si no estaba fijado. Las máquinas lo toman
   al actualizarse; la app, con una versión nueva. Prueba: `tests/test_tls_videos.py`.
+- **«Marca personas donde no hay nadie»: el clip del grabador mostraba otro momento (14 dic, el dueño: «seguimos
+  teniendo muchas falsas alertas, marcando personas donde no hay nadie»; app 1.59.1).**
+  - **Qué era.** Las alertas eran de personas de verdad; lo que estaba mal era el video. Datos:
+    - Las alertas marcadas «falsa alarma» y «normal» tienen las mismas medidas (confianza del detector 0,82,
+      movimiento en el recuadro 0,45, postura 0,87): no eran «personas» inventadas.
+    - En 5 días, por origen del clip: Farmacia Pitagoras, bajado del grabador 505 falsas / 398 normales (55 %), armado
+      por la máquina 76 / 349 (17 %); Ancap 9 / 254 y 70 / 2127; Mayorista 8 / 82 y 22 / 426.
+    - En la farmacia, las 7 cámaras de uno de sus dos grabadores (ids 211 a 217) llevaban **todos** sus clips bajados
+      del grabador; las del otro grabador, ninguno. Empezó el 1 dic (primer clip del grabador) y explotó el 9 dic,
+      con los clips de 16 s: el grabador entrega otro rato y la persona ya no sale. En la app, el reproductor
+      dibujaba el recuadro de la máquina en rojo sobre el lugar vacío.
+    - **Sin confirmar con imágenes** (la sesión no pudo ver ningún clip): si el grabador tiene mal la hora o si
+      arranca el tramo mucho antes de lo pedido (códec «+» con pocos cuadros clave). Las dos cosas dan lo mismo.
+  - **Arreglo del día:** `nvr_clips = false` en esas 7 cámaras (SQL + `config_rev`). Desde las 15:45 sus alertas
+    llevan el clip de la máquina. Volver atrás, cuando el técnico revise la hora del grabador: `update cameras set
+    nvr_clips = true where id in (211,212,213,214,215,216,217)` y subir `config_rev`.
+  - **Máquinas: el clip del grabador se comprueba antes de usarlo** (`core/cotejo.py`, `agent/grabador.py`,
+    `CameraWorker._recorder_clip`; rige desde la actualización de la noche).
+    - `cotejo.compare`: compara lo que **se mueve** en los cuadros que analizó la máquina (cada uno contra el de
+      ~0,6 s antes, en 80x45 y gris) con lo mismo en el clip del grabador, probando corrimientos de ±8 s. Pide
+      parecido 0,45 o más, que le gane por 0,12 y 1,6 veces a cualquier otro corrimiento, y que **en el recuadro de
+      cada alerta** (agrandado, 4 s antes a 2,5 s después) también coincida (0,25 o más). Da además cuánto más tarde
+      aparece cada momento en el clip: con eso se corrige el segundo de la alerta.
+    - Sin nada moviéndose, con muy pocos cuadros, o si se parece igual a cualquier corrimiento (algo que se repite):
+      «no se sabe». Ese clip se usa solo si los 2 anteriores de ese grabador coincidieron.
+    - Por grabador (dirección + puerto del video, en cada proceso): lo corrido se aprende de a poco y el pedido
+      siguiente ya sale corrido. Si no coincide, se le pregunta la hora al grabador —por su página
+      (`/ISAPI/System/time` de Hikvision, `getCurrentTime` de Dahua, con el usuario de la cámara) y por la cabecera
+      «Date» de su respuesta RTSP, sin clave; a lo sumo cada 30 min— y se prueba con esa diferencia (hasta 3). Si
+      nada coincide, la alerta lleva el clip de la máquina. Con 3 seguidos sin coincidir no se le baja nada por 30
+      min (después 1 h, 2 h… hasta 6 h): no gasta máquina.
+    - Si bajar o comparar falla por cualquier motivo, la alerta lleva el clip de la máquina (antes quedaba sin clip).
+    - Estado de la cámara: `nvr` («ok», «corregido», «no_coincide», «pausa»), `nvr_shift_s`, `nvr_score` (parecido
+      del último) y `nvr_n` («coincidieron/no/no se sabe» desde que arrancó el proceso). Para mirarlo: `select
+      c->>'camera_id', c->>'nvr', c->>'nvr_shift_s', c->>'nvr_score', c->>'nvr_n' from agents a,
+      json_array_elements(a.last_status->'cameras') c where c->>'nvr_n' is not null`.
+    - `VIGIA_COTEJO=no` vuelve a lo de antes (usar el clip del grabador sin comparar).
+    - **Medido acá, solo con escenas armadas** (figuras que caminan sin repetirse, segunda calidad contra
+      principal): del mismo momento, parecido 0,77-0,84 (0,48-0,64 con cuadros perdidos, tiempos corridos al azar y
+      la imagen borrosa); de otro momento, 0,32 como mucho. Con alguien que mueve el brazo siempre igual en el mismo
+      lugar (una «cajera») y la persona de la alerta ausente, el control del recuadro dejó pasar 1 de 240 clips de
+      otro momento (sin él, 9) y rechazó 2 de 195 buenos. Lo que lo engaña: movimiento casi periódico en toda la
+      imagen (7 de 40 en una escena de dos figuras que van y vienen como péndulos).
+    - Costo: ~1 s de procesador por clip del grabador (hoy ~70 por día entre Ancap y Mayorista), contra los ~3 s
+      que cuesta bajarlo; a un grabador que entrega otra cosa se le deja de bajar.
+    - **Nunca probado con un grabador de verdad.** No se sabe cuánto parecido dan dos transmisiones reales del mismo
+      momento: si diera menos de 0,45, esos clips pasarían a ser los de la máquina (se ve en `nvr_n`). Tampoco se
+      sabe si los grabadores de acá mandan la cabecera «Date» ni si el usuario de la cámara puede leer la hora por la
+      página. Mirar `nvr_n` y `nvr_score` al otro día y ajustar `MATCH` con esos números.
+  - **App 1.59.1.**
+    - Reproductor de «Alertas» (`alerta_video.alert_person`): la persona de la alerta se busca en lo que vio la IA
+      de la PC a 0,6 s del momento y va en rojo **ella** (por su número), aunque se corra del recuadro. Si la IA ya
+      miró ese momento y ahí no ve a nadie, el recuadro de la máquina va punteado en naranja con «la IA de esta PC no
+      ve a nadie acá» y el renglón de estado avisa que el clip puede no mostrar ese momento. También en «⬇ Guardar
+      video». Con el momento estimado (alertas viejas) no afirma nada.
+    - Detalle de la cámara en «Clientes» (`oficina.nvr_text`): si la máquina informa `no_coincide` o `pausa`, o un
+      corrimiento de 30 s o más, lo dice («conviene revisar la hora del grabador»).
+  - Las ~900 alertas de esas cámaras del 9 al 14 dic quedaron etiquetadas mirando un clip que no era: sus «falsa
+    alarma» no dicen nada del detector.
+  - Pruebas: `tests/test_clip_del_grabador.py`, `tests/test_alertas_reproductor.py`.
+  - Lo que también se vio: Ancap «caja» y «caja 2» dan ~240 alertas por día cada una y el 97 % se marca «normal»
+    (pagar, guardar el vuelto). Apagarles los gestos es decisión del dueño (el 11 dic pidió más alertas de cajas).
 - **Sin alertas de cosas que no son personas (8 dic, el dueño mandó dos alertas de Farmacia Pitagoras: «Mano al
   bolsillo» sobre una silla vacía junto a la caja y «Mano en la ropa» sobre un exhibidor de cartón de Schick; «quiero que
   deje de mandar alertas de cosas que no son personas»).** La máquina siguió a una «persona» ahí 30-37 s, con postura
