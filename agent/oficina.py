@@ -1272,12 +1272,20 @@ def nvr_text(st: dict | None) -> str:
         return ("Clips del grabador: ⚠ lo que entrega el grabador no coincide con lo que analizó la máquina (puede ser "
                 "que el grabador tenga mal la hora: conviene revisarla y poner en hora el grabador). Mientras tanto "
                 "las alertas llevan el clip que arma la máquina.")
+    if note == "sin_permiso":
+        return ("Clips del grabador: ⚠ el grabador rechazó la bajada de la grabación (¿el usuario de la cámara no "
+                "tiene permiso de reproducción?). Las alertas llevan el clip que arma la máquina.")
     # (menos de medio minuto puede no ser el reloj: el grabador arranca el tramo un poco antes; se corrige y listo)
-    if note == "corregido" and isinstance(shift, (int, float)) and not isinstance(shift, bool) and abs(shift) >= 30:
+    if (note in ("corregido", "a_prueba") and isinstance(shift, (int, float)) and not isinstance(shift, bool)
+            and abs(shift) >= 30):
         secs = abs(int(shift))
         span = (f"{secs} s" if secs < 90 else f"{round(secs / 60)} min" if secs < 3600
                 else f"{secs // 3600} h {round(secs % 3600 / 60)} min")
-        return (f"Clips del grabador: el reloj del grabador está {span} {'adelantado' if shift > 0 else 'atrasado'}; "
+        side = "adelantado" if shift > 0 else "atrasado"
+        if note == "a_prueba":  # (lo dice su propio reloj; todavía no coincidió un clip pedido así)
+            return (f"Clips del grabador: según su propio reloj, el grabador está {span} {side}; la máquina le está "
+                    "pidiendo los clips con esa diferencia. Conviene ponerlo en hora.")
+        return (f"Clips del grabador: el reloj del grabador está {span} {side}; "
                 "la máquina se los pide con esa diferencia. Conviene ponerlo en hora.")
     return ""
 

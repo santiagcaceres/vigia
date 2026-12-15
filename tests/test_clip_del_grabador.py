@@ -273,38 +273,167 @@ def test_las_pistas_del_reloj_se_prueban_una_vez_por_consulta():
     def ask():
         asked.append(1)
         return [3600.0, -7200.0]
-    assert rec.next_shift([0.0], ask, now=100.0) == 3600.0
-    assert rec.next_shift([0.0, 3600.0], ask, now=101.0) == -7200.0
-    assert rec.next_shift([0.0, 3600.0, -7200.0], ask, now=102.0) is None
-    assert rec.next_shift([0.0], ask, now=200.0) is None  # otro clip, enseguida: no se repiten
-    assert len(asked) == 1
-    assert rec.next_shift([0.0], ask, now=100.0 + grabador.HINT_EVERY_S + 1) == 3600.0  # más tarde se vuelve a preguntar
-    assert len(asked) == 2
-    # lo aprendido quedó viejo (el grabador no entregó nada con ese corrimiento): primero, sin corrimiento
-    assert rec.next_shift([3600.0], ask, now=300.0, asked=False) == 0.0
-    assert rec.next_shift([3600.0, 0.0], ask, now=300.0, asked=False) is None
+    # el pedido de siempre (sin correr) mostró otro momento: se prueba lo que dice su reloj, la más probable primero
+    rec.judge(0.0, _Res(False), now=100.0)
+    assert rec.next_shift([(0.0, True)], ask, now=100.0) == 3600.0
+    rec.judge(3600.0, _Res(False), now=101.0)  # (con esa también entregó otro momento)
+    assert rec.next_shift([(0.0, True), (3600.0, True)], ask, now=101.0) == -7200.0
+    rec.judge(-7200.0, _Res(False), now=102.0)
+    assert rec.next_shift([(0.0, True), (3600.0, True), (-7200.0, True)], ask, now=102.0) is None
+    rec.judge(0.0, _Res(False), now=200.0)
+    assert rec.next_shift([(0.0, True)], ask, now=200.0) is None  # otro clip, enseguida: no se repiten
+    assert len(asked) == 1 and rec.shift == 0.0
+    later = 102.0 + grabador.HINT_EVERY_S + 1  # más tarde se le vuelve a preguntar la hora...
+    assert rec.next_shift([(0.0, True)], ask, now=later) is None and len(asked) == 2
+    # ...pero lo que ya mostró otro momento no se baja de nuevo por horas (cada prueba es otra bajada para nada)
+    much_later = 102.0 + grabador.REFUTE_LONG_S + 1
+    assert rec.next_shift([(0.0, True)], ask, now=much_later) == 3600.0
+    # salvo que su reloj diga otra cosa que antes (le cambiaron la hora): lo descartado era con el reloj de antes
+    rec = grabador.Recorder(name="otro")
+    reloj = [3600.0]
+    rec.judge(0.0, _Res(False), now=0.0)
+    assert rec.next_shift([(0.0, True)], lambda: list(reloj), now=0.0) == 3600.0
+    rec.judge(3600.0, _Res(False), now=1.0)
+    reloj[:] = [1800.0]
+    t = grabador.HINT_EVERY_S + 5
+    rec.judge(0.0, _Res(False), now=t)
+    assert rec.next_shift([(0.0, True)], lambda: list(reloj), now=t) == 1800.0
 
 
-def test_si_no_entrega_nada_solo_se_prueba_que_este_atrasado():
+def test_si_con_la_hora_de_su_reloj_no_entrega_queda_pidiendo_asi_a_prueba():
+    """15 dic, el grabador adelantado de la farmacia: sin correr el pedido entrega (lo de hace 5 min, que ya tiene
+    grabado) y muestra otro momento; con la hora de su reloj es un rato recién grabado, y de esos entrega 1 de cada 4
+    o 5. Antes, hasta que justo llegaba uno, cada alerta bajaba de nuevo el tramo equivocado (y a los 3 se pausaba)."""
+    rec = grabador.Recorder(name="dvr")
+    asked = []
+
+    def ask():
+        asked.append(1)
+        return [312.0]
+    assert rec.judge(0.0, _Res(False), now=10.0) is False
+    assert rec.next_shift([(0.0, True)], ask, now=10.0) == 312.0
+    assert rec.next_shift([(0.0, True), (312.0, False)], ask, now=20.0) is None  # no llegó: a prueba
+    assert (rec.shift, rec.sure, rec.note, rec.bad, rec.base) == (312.0, False, "a_prueba", 0, 0.0)
+    # la alerta siguiente se pide con 312 y tampoco llega: no se baja de nuevo el tramo sin correr (ya mostró otro
+    # momento hace un rato), ni nada más
+    assert rec.next_shift([(312.0, False)], ask, now=60.0) is None
+    assert rec.next_shift([(312.0, False)], ask, now=300.0) is None
+    # ...hasta pasada media hora: una vez, por si lo que dice su reloj no era
+    later = 10.0 + grabador.HINT_EVERY_S + 5
+    assert rec.next_shift([(312.0, False)], ask, now=later) == 0.0
+    rec.judge(0.0, _Res(False), now=later)  # sigue mostrando otro momento: no cuenta en contra de lo que está a prueba
+    assert rec.next_shift([(312.0, False), (0.0, True)], ask, now=later) is None
+    assert rec.next_shift([(312.0, False)], ask, now=later + 60) is None and rec.bad == 0 and rec.allowed(later + 60)
+    # llega uno con 312 y coincide: queda aprendido
+    assert rec.judge(312.0, _Res(True, -2.0), now=later + 90) is True
+    assert rec.sure and rec.note == "corregido" and rec.shift == pytest.approx(311.0) and rec.base == rec.shift
+    # desde ahí, si no entrega y su reloj dice lo mismo, no se prueba nada más (ni sin correr, nunca)
+    for dt in (100, 4000, 9000):
+        assert rec.next_shift([(rec.shift, False)], ask, now=later + dt) is None
+    assert len(asked) >= 2
+
+
+def test_lo_que_estaba_a_prueba_y_no_era_se_deja():
+    # el pedido sin correr mostró otro momento (o la comparación se equivocó) y su reloj dice 600 s: queda a prueba
+    rec = grabador.Recorder(name="dvr")
+    ask = lambda: [600.0]  # noqa: E731
+    rec.judge(0.0, _Res(False), now=0.0)
+    assert rec.next_shift([(0.0, True)], ask, now=0.0) == 600.0
+    assert rec.next_shift([(0.0, True), (600.0, False)], ask, now=1.0) is None and rec.shift == 600.0
+    # a) con esa hora entrega otro momento, tres veces: se vuelve a lo anterior y esa hora no se prueba por horas
+    for i in range(3):
+        assert rec.judge(600.0, _Res(False), now=10.0 + i) is False
+    assert rec.shift == 0.0 and rec.note == "pausa" and not rec.allowed(now=20.0)
+    after = 12.0 + grabador.PAUSE_S + 1
+    rec.judge(0.0, _Res(False), now=after)
+    assert rec.next_shift([(0.0, True)], ask, now=after + grabador.HINT_EVERY_S) is None  # (600 ya se sabe que no es)
+    assert rec.shift == 0.0
+    # b) o lo anterior vuelve a coincidir cuando se lo prueba de nuevo: queda eso, y lo del reloj no se vuelve a usar
+    rec = grabador.Recorder(name="otro")
+    rec.judge(0.0, _Res(False), now=0.0)
+    assert rec.next_shift([(0.0, True)], ask, now=0.0) == 600.0
+    rec.next_shift([(0.0, True), (600.0, False)], ask, now=1.0)
+    t = grabador.HINT_EVERY_S + 10
+    assert rec.next_shift([(600.0, False)], ask, now=t) == 0.0
+    assert rec.judge(0.0, _Res(True, 0.5), now=t) is True
+    assert rec.sure and rec.note == "ok" and abs(rec.shift) < 1
+    rec.judge(rec.shift, _Res(False), now=t + 5)
+    rec.judge(rec.shift, _Res(False), now=t + 6)
+    assert rec.next_shift([(rec.shift, True)], ask, now=t + 6) is None  # 600 quedó descartado por horas
+
+
+def test_un_grabador_que_venia_coincidiendo_no_se_pone_en_duda_por_un_clip():
+    rec = grabador.Recorder(name="dvr")
+    ask = lambda: [0.0, -10800.0]  # noqa: E731 - (su reloj está en hora; la otra cuenta es la de la zona)
+    rec.judge(0.0, _Res(True), now=0.0)
+    rec.judge(0.0, _Res(False), now=10.0)  # uno que no coincide (la comparación falla con 1 de cada 10 o 20 buenos)
+    assert rec.next_shift([(0.0, True)], ask, now=10.0) is None
+    rec.judge(0.0, _Res(False), now=20.0)  # el segundo seguido: ahí sí se prueba lo demás que dice su reloj
+    assert rec.next_shift([(0.0, True)], ask, now=20.0) == -10800.0
+    # y si con eso no entrega, no queda a prueba: no es lo que su reloj dice como más probable
+    assert rec.next_shift([(0.0, True), (-10800.0, False)], ask, now=21.0) is None
+    assert rec.shift == 0.0 and rec.note == "no_coincide"
+
+
+def test_si_no_entrega_se_prueba_con_la_hora_que_dice_su_reloj():
     rec = grabador.Recorder(name="g")
     asks = []
 
     def ask():
         asks.append(1)
         return [-2320.0, -13120.0]
-    # no entregó nada con el pedido sin correr: la pista más probable, si dice que está atrasado, y una sola vez
-    assert rec.next_shift([0.0], ask, now=1000.0, asked=False, behind=True) == -2320.0
-    assert rec.next_shift([0.0], ask, now=1010.0, asked=False, behind=True) is None and len(asks) == 1
-    # ...pero si después un clip sí llega y no coincide, las pistas se prueban como siempre
-    assert rec.next_shift([0.0], ask, now=1020.0) == -2320.0
-    assert rec.next_shift([0.0, -2320.0], ask, now=1020.0) == -13120.0
-    # un reloj en hora o adelantado no explica que no entregue
-    for hints in ([0.0, -10800.0], [312.0], [3.0], []):
-        rec = grabador.Recorder(name="g")
-        assert rec.next_shift([0.0], lambda h=hints: h, now=1000.0, asked=False, behind=True) is None
-    # sin `behind`, que no entregue no dispara la consulta (como antes)
+    # no entregó nada con el pedido de siempre y su reloj dice otra hora (atrasado: para él ese rato todavía no pasó):
+    # se prueba con la más probable, pocas veces por consulta (también de esos pedidos llega 1 de cada 4 o 5)
+    for i in range(grabador.PROBES):
+        assert rec.next_shift([(0.0, False)], ask, now=1000.0 + i) == -2320.0
+        assert rec.next_shift([(0.0, False), (-2320.0, False)], ask, now=1000.5 + i) is None  # una prueba por clip
+    assert rec.next_shift([(0.0, False)], ask, now=1100.0) is None and len(asks) == 1
+    assert rec.shift == 0.0 and rec.note == ""  # (no queda a prueba: nada mostró que el pedido de siempre esté mal)
+    assert rec.next_shift([(0.0, False)], ask, now=1000.0 + grabador.HINT_EVERY_S + 1) == -2320.0 and len(asks) == 2
+    # si con esa hora entrega otro momento, se prueba la otra cuenta
     rec = grabador.Recorder(name="g")
-    assert rec.next_shift([0.0], ask, now=1000.0, asked=False) is None and len(asks) == 1
+    assert rec.next_shift([(0.0, False)], ask, now=0.0) == -2320.0
+    rec.judge(-2320.0, _Res(False), now=1.0)
+    assert rec.next_shift([(0.0, False), (-2320.0, True)], ask, now=1.0) is None  # (con este clip no se insiste)
+    assert rec.next_shift([(0.0, False)], ask, now=30.0) == -13120.0 and rec.bad == 0
+    # un reloj que dice la hora de siempre no explica que no entregue: nada más que probar
+    for hints in ([0.0, -10800.0], [3.0], [-9.0], []):
+        rec = grabador.Recorder(name="g")
+        assert rec.next_shift([(0.0, False)], lambda h=hints: h, now=1000.0) is None
+    # adelantado también se prueba (de sus pedidos sin correr, alguno no llega)
+    rec = grabador.Recorder(name="g")
+    assert rec.next_shift([(0.0, False)], lambda: [312.0], now=1000.0) == 312.0
+
+
+def test_lo_aprendido_que_quedo_viejo_se_vuelve_a_probar_sin_correr():
+    rec = grabador.Recorder(name="dvr")
+    rec.judge(0.0, _Res(False), now=0.0)
+    rec.judge(3600.0, _Res(True), now=1.0)  # corregido: una hora adelantado
+    assert rec.sure and rec.shift == 3600.0
+    reloj = [3600.0]
+    ask = lambda: list(reloj)  # noqa: E731
+    assert rec.next_shift([(3600.0, False)], ask, now=10.0) is None  # no entrega y su reloj dice lo mismo
+    reloj[:] = [1.0]  # le arreglaron el reloj: con lo aprendido pide el futuro y no llega nada
+    assert rec.next_shift([(3600.0, False)], ask, now=20.0) is None  # (todavía vale lo que dijo hace un rato)
+    t = 10.0 + grabador.HINT_EVERY_S + 1
+    assert rec.next_shift([(3600.0, False)], ask, now=t) == 1.0
+    assert rec.judge(1.0, _Res(True), now=t) is True and rec.note == "ok" and abs(rec.shift) < 2
+    # sin poder leerle la hora: sin correr, cada media hora
+    rec = grabador.Recorder(name="mudo")
+    rec.judge(0.0, _Res(False), now=0.0)
+    rec.judge(3600.0, _Res(True), now=1.0)
+    t = grabador.HINT_EVERY_S + 5  # (lo de sin correr mostró otro momento hace un rato: recién pasado ese rato)
+    assert rec.next_shift([(3600.0, False)], lambda: [], now=10.0) is None
+    assert rec.next_shift([(3600.0, False)], lambda: [], now=t) == 0.0
+    assert rec.next_shift([(3600.0, False)], lambda: [], now=t + 60) is None
+    assert rec.next_shift([(3600.0, False)], lambda: [], now=t + grabador.HINT_EVERY_S + 1) == 0.0
+
+
+def test_un_grabador_que_rechaza_la_bajada_se_deja_tranquilo():
+    rec = grabador.Recorder(name="dvr")
+    rec.deny(now=100.0)
+    assert rec.note == "sin_permiso" and not rec.allowed(now=100.0 + grabador.DENIED_S - 1)
+    assert rec.allowed(now=100.0 + grabador.DENIED_S + 1)
 
 
 def test_una_pista_que_resulta_queda_aprendida():
@@ -372,12 +501,15 @@ def test_se_le_pregunta_la_hora_al_grabador_sin_usuario_ni_clave():
     assert grabador.recorder_clock("127.0.0.1", 1, timeout=0.5) is None  # nadie contesta
 
 
-def _web_server(replies: dict):
-    """Una «página del grabador»: responde lo que diga `replies[path]` (texto o un código de error)."""
+def _web_server(replies: dict, seen: list | None = None):
+    """Una «página del grabador»: responde lo que diga `replies[path]` (texto o un código de error). `seen`: ahí
+    quedan las direcciones que le pidieron."""
     import http.server
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            if seen is not None:
+                seen.append(self.path.split("?")[0])
             body = replies.get(self.path.split("?")[0])
             if isinstance(body, int) or body is None:
                 self.send_response(body or 404)
@@ -417,11 +549,15 @@ def test_la_hora_del_grabador_por_su_pagina():
         assert grabador.device_clock(_cam(port, "ip"))[0] == sin_zona(2026, 12, 14, 14, 20, 35)  # (prueba las dos)
     finally:
         srv.shutdown()
-    srv = _web_server({"/ISAPI/System/time": 403})  # el usuario no tiene permiso para verla
-    try:
-        assert grabador.device_clock(_cam(srv.server_address[1])) is None
-    finally:
-        srv.shutdown()
+    for code in (401, 403):  # rechaza el usuario, o no lo deja verla: se avisa para no insistir
+        pedidos = []
+        srv = _web_server({"/ISAPI/System/time": code, "/cgi-bin/global.cgi": "result=2026-12-14 14:20:40"}, pedidos)
+        try:
+            with pytest.raises(grabador.PageDenied):
+                grabador.device_clock(_cam(srv.server_address[1], "ip"))
+            assert pedidos == ["/ISAPI/System/time"]  # (no se prueba la otra dirección: sería otro rechazo)
+        finally:
+            srv.shutdown()
     assert grabador.device_clock(_cam(1), timeout=0.5) is None  # el puerto web no está abierto
     sin_usuario = _cam(80)
     sin_usuario.username = ""
@@ -448,6 +584,28 @@ def test_las_pistas_de_la_pagina_van_primero(monkeypatch):
     assert grabador.hints_of(cam, now) == []
 
 
+def test_si_la_pagina_rechaza_el_usuario_no_se_le_vuelve_a_preguntar(monkeypatch):
+    """27 nov: un grabador bloquea por media hora a quien le manda claves mal, y con la máquina bloqueada se caen
+    todas sus cámaras. La hora se le pregunta cada media hora, desde cada parte de la máquina: si la página rechaza
+    el usuario (otro puerto web, otra clave), una vez y no más; queda la hora de su respuesta de video (sin clave)."""
+    pedidos = []
+    srv = _web_server({"/ISAPI/System/time": 401}, pedidos)
+    monkeypatch.setattr(grabador, "recorder_clock", lambda h, p: sin_zona(2026, 12, 14, 13, 5, 12))
+    now = datetime(2026, 12, 14, 16, 0, 0, tzinfo=timezone.utc)  # las 13:00 de Uruguay
+    try:
+        cam, rec = _cam(srv.server_address[1]), grabador.Recorder(name="dvr")
+        assert grabador.hints_of(cam, now, rec=rec) == [312.0, -10488.0] and len(pedidos) == 1
+        assert not rec.page_allowed()
+        for _ in range(3):
+            assert grabador.hints_of(cam, now, rec=rec)[0] == 312.0
+        assert len(pedidos) == 1  # ni un pedido más a la página
+        rec.page_off_until = 0.0  # al otro día se prueba de nuevo (capaz que arreglaron el usuario)
+        grabador.hints_of(cam, now, rec=rec)
+        assert len(pedidos) == 2 and not rec.page_allowed()
+    finally:
+        srv.shutdown()
+
+
 # ---- la máquina, de punta a punta (agent/worker.py) ----
 
 WALL0 = datetime(2026, 12, 14, 10, 0, 0, tzinfo=UY)
@@ -465,9 +623,12 @@ class Maquina:
     """Una cámara analizando `scene` y un grabador que graba lo mismo con su reloj corrido `clock` segundos."""
 
     def __init__(self, tmp_path, monkeypatch, clock: float = 0.0, hints=None, empty: bool = False,
-                 mudo: bool = False, motivo: str = "nada"):
+                 mudo: bool = False, motivo: str = "nada", frescos: list | None = None):
         self.clock, self.hints, self.empty, self.mudo = clock, hints, empty, mudo  # `mudo`: no entrega nada, nunca
         self.motivo = motivo  # (lo que diría `download_nvr_clip` cuando no entrega)
+        # `frescos`: como los grabadores de verdad, lo grabado hace menos de un minuto solo lo entrega cuando lo dice
+        # esta lista (un sí o un no por pedido, en orden; después, no). None: entrega todo lo que tiene.
+        self.frescos = frescos
         self.bajadas: list[float] = []  # con cuánto corrimiento se pidió cada vez
         self.preguntas = 0
         self.tmp = tmp_path
@@ -493,6 +654,9 @@ class Maquina:
         if self.mudo or t0 < 0 or t0 + seconds > self.ts + 0.5:  # (no lo tiene: de antes de prender, o el futuro)
             cameras_mod._download.why = self.motivo
             return False
+        if self.frescos is not None and t0 + seconds > self.ts - 60 and not (self.frescos and self.frescos.pop(0)):
+            cameras_mod._download.why = self.motivo  # (recién grabado: esta vez no lo entrega)
+            return False
         recorder_clip(path, t0, seconds, people=not self.empty)
         return True
 
@@ -500,7 +664,7 @@ class Maquina:
         path.write_bytes(b"clip de la maquina")
         return True
 
-    def _ask(self, cam):
+    def _ask(self, cam, **kw):
         self.preguntas += 1
         return list(self.hints or [])
 
@@ -567,6 +731,7 @@ def test_lo_aprendido_que_quedo_viejo_se_olvida(tmp_path, monkeypatch):
     m = Maquina(tmp_path, monkeypatch, clock=1.0)
     rec = grabador.recorder_of(m.w.hik)
     rec.shift, rec.good, rec.note = 3600.0, 5, "corregido"  # venía corrido una hora... y le arreglaron el reloj
+    rec.sure, rec.base = True, 3600.0
     info = m.alerta(30.0)  # (con ese corrimiento el grabador no tiene nada: es el futuro)
     assert m.bajadas == [3600.0, 0.0] and info["source"] == "nvr"
     assert abs(rec.shift) < 2 and m.w.status()["nvr"] == "ok"
@@ -581,6 +746,7 @@ def test_un_grabador_con_el_reloj_atrasado_no_entrega_nada_y_se_corrige_solo(tmp
     assert info["source"] == "nvr" and abs(info["offset_s"] - 10.0) <= 0.5
     st = m.w.status()
     assert st["nvr"] == "corregido" and abs(st["nvr_shift_s"] + 2320) <= 1 and st["nvr_n"] == "1/0/0/1"
+    assert st["nvr_clock_s"] == -2320  # (lo que dice su propio reloj: para compararlo desde afuera)
     from agent.oficina import nvr_text
     assert "39 min atrasado" in nvr_text(st)  # (38 min 40 s)
     info = m.alerta(60.0)  # la siguiente ya se pide con la diferencia: una sola bajada
@@ -594,22 +760,58 @@ def test_un_grabador_que_no_entrega_con_el_reloj_bien_no_gasta_bajadas_de_mas(tm
     assert m.bajadas == [0.0, 0.0, 0.0] and m.preguntas == 1  # (la hora se pregunta cada media hora, no por clip)
     st = m.w.status()
     assert "nvr" not in st and st["nvr_n"] == "0/0/0/3"  # no es que entregue otra cosa: no entrega
+    assert st["nvr_clock_s"] == 0
 
 
-def test_que_no_entregue_no_lo_explica_un_reloj_adelantado(tmp_path, monkeypatch):
-    m = Maquina(tmp_path, monkeypatch, mudo=True, hints=[312.0])
-    assert m.alerta(30.0)["source"] == "buffer" and m.bajadas == [0.0]
-
-
-def test_la_prueba_del_reloj_atrasado_es_una_vez_por_consulta(tmp_path, monkeypatch):
+def test_si_no_entrega_y_su_reloj_dice_otra_hora_se_prueba_pocas_veces(tmp_path, monkeypatch):
     m = Maquina(tmp_path, monkeypatch, mudo=True, hints=[-500.0, -11300.0])  # dice que está atrasado, y tampoco entrega
-    assert m.alerta(30.0)["source"] == "buffer" and m.bajadas == [0.0, -500.0]
-    assert m.alerta(60.0)["source"] == "buffer" and m.bajadas == [0.0, -500.0, 0.0]  # no se repite con cada clip
-    assert m.preguntas == 1 and m.w.status()["nvr_n"] == "0/0/0/3"
+    n = grabador.PROBES
+    for i in range(n + 2):
+        assert m.alerta(30.0 * (i + 1))["source"] == "buffer"
+    # con cada clip, una prueba con la hora de su reloj... hasta `PROBES` por consulta: después, solo el pedido de siempre
+    assert m.bajadas == [0.0, -500.0] * n + [0.0, 0.0] and m.preguntas == 1
+    st = m.w.status()
+    assert st["nvr_n"] == f"0/0/0/{2 * n + 2}" and "nvr" not in st and st["nvr_clock_s"] == -500
     rec = grabador.recorder_of(m.w.hik)
+    assert rec.shift == 0.0 and rec.allowed()  # (nada quedó a prueba ni en pausa)
     rec.hint_at -= grabador.HINT_EVERY_S + 1  # pasó la media hora: se le vuelve a preguntar y a probar
-    m.alerta(90.0)
-    assert m.bajadas[3:] == [0.0, -500.0] and m.preguntas == 2
+    m.alerta(30.0 * (n + 3))
+    assert m.bajadas[-2:] == [0.0, -500.0] and m.preguntas == 2
+
+
+def test_el_grabador_adelantado_que_casi_nunca_entrega_lo_recien_grabado(tmp_path, monkeypatch):
+    """15 dic, la prueba con Gondolas 1 y Salón de la farmacia: el grabador, 5 min 12 s adelantado, entrega siempre lo
+    de hace 5 minutos (otro momento) y de lo recién grabado, 1 pedido de cada 3. Se corrigió solo al segundo clip, pero
+    después, cada vez que no entregaba el tramo bueno, volvía a bajar el equivocado."""
+    m = Maquina(tmp_path, monkeypatch, clock=312.0, hints=[312.0], frescos=[False, False, True, False, True])
+    m.ts = 400.0
+    from agent.oficina import nvr_text
+    assert m.alerta(430.0)["source"] == "buffer"  # sin correr: otro momento; con su hora: no llegó
+    assert m.bajadas == [0.0, 312.0]
+    st = m.w.status()
+    assert st["nvr"] == "a_prueba" and st["nvr_shift_s"] == 312 and st["nvr_clock_s"] == 312 and st["nvr_n"] == "0/1/0/1"
+    assert "5 min adelantado" in nvr_text(st) and "según su propio reloj" in nvr_text(st)
+    assert m.alerta(460.0)["source"] == "buffer" and m.bajadas[2:] == [312.0]  # ya no baja el tramo equivocado
+    info = m.alerta(490.0)  # este llegó, y coincide
+    assert info["source"] == "nvr" and abs(info["offset_s"] - 10.0) <= 0.5 and m.bajadas[3:] == [312.0]
+    st = m.w.status()
+    assert st["nvr"] == "corregido" and abs(st["nvr_shift_s"] - 312) <= 1 and st["nvr_n"] == "1/1/0/2"
+    assert "5 min adelantado" in nvr_text(st) and "según su propio reloj" not in nvr_text(st)
+    assert m.alerta(520.0)["source"] == "buffer"  # no llegó: va el de la máquina, sin bajar nada más
+    assert m.alerta(550.0)["source"] == "nvr"
+    assert [round(b) for b in m.bajadas] == [0, 312, 312, 312, 312, 312] and m.preguntas == 1
+    assert m.w.status()["nvr_n"] == "2/1/0/3" and len(m.w.status()) <= 30
+
+
+def test_si_el_grabador_rechaza_la_bajada_no_se_insiste(tmp_path, monkeypatch):
+    m = Maquina(tmp_path, monkeypatch, mudo=True, hints=[312.0], motivo="401 Unauthorized")
+    assert m.alerta(30.0)["source"] == "buffer" and m.bajadas == [0.0]  # (ni la prueba con la hora de su reloj)
+    st = m.w.status()
+    assert st["nvr"] == "sin_permiso" and st["nvr_fail"] == "401 Unauthorized ×1" and m.preguntas == 0
+    assert m.alerta(60.0)["source"] == "buffer" and m.alerta(90.0)["source"] == "buffer"
+    assert m.bajadas == [0.0]  # por unas horas no se le pide nada: no puede bloquear a la máquina por insistir
+    from agent.oficina import nvr_text
+    assert "rechazó la bajada" in nvr_text(st)
 
 
 def test_con_el_reloj_atrasado_si_entrega_otro_momento_no_se_insiste(tmp_path, monkeypatch):
@@ -623,6 +825,11 @@ def test_con_el_reloj_atrasado_si_entrega_otro_momento_no_se_insiste(tmp_path, m
     st = m.w.status()
     assert "nvr" not in st and st["nvr_n"] == "0/1/0/1"
     assert grabador.recorder_of(m.w.hik).allowed() and grabador.recorder_of(m.w.hik).bad == 0
+    # con el clip siguiente se prueba la otra cuenta de su reloj (la primera ya mostró otro momento), y es esa
+    info = m.alerta(3060.0)
+    assert info["source"] == "nvr" and m.bajadas[2:] == [0.0, -400.0]
+    st = m.w.status()
+    assert st["nvr"] == "corregido" and abs(st["nvr_shift_s"] + 400) <= 1
 
 
 def test_las_camaras_del_mismo_grabador_comparten_lo_aprendido(tmp_path, monkeypatch):
@@ -807,3 +1014,7 @@ def test_la_app_dice_si_el_grabador_tiene_mal_la_hora():
     assert "12 min adelantado" in nvr_text({"nvr": "corregido", "nvr_shift_s": 700})
     assert nvr_text({"nvr": "corregido"}) == "" and nvr_text({"nvr": "corregido", "nvr_shift_s": "x"}) == ""
     assert nvr_text({"nvr": "corregido", "nvr_shift_s": 9}) == ""  # (unos segundos: no se le echa la culpa al reloj)
+    txt = nvr_text({"nvr": "a_prueba", "nvr_shift_s": -2320})
+    assert "según su propio reloj" in txt and "39 min atrasado" in txt and "ponerlo en hora" in txt
+    assert nvr_text({"nvr": "a_prueba", "nvr_shift_s": 4}) == "" and nvr_text({"nvr": "a_prueba"}) == ""
+    assert "permiso de reproducción" in nvr_text({"nvr": "sin_permiso"})

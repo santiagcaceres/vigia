@@ -919,7 +919,7 @@ class CameraWorker:
         check = grabador.enabled()
         rec = grabador.recorder_of(self.hik)
         if check and not rec.allowed():
-            return None  # (venía entregando otro momento: por un rato no se le baja nada)
+            return None  # (venía entregando otro momento, o rechazó la bajada: por un rato no se le baja nada)
         start = ref.wall_time - timedelta(seconds=ref.ts - c.start_ts)
         last = max(x.ts for _u, x in alerts if x is not None)
         end = ref.wall_time + timedelta(seconds=max(last + self.clip_post, c.end_ts) - ref.ts)
@@ -932,7 +932,7 @@ class CameraWorker:
         spots = [(x.ts - c.start_ts, (x.bbox[0] / x.frame_size[0], x.bbox[1] / x.frame_size[1],
                                       x.bbox[2] / x.frame_size[0], x.bbox[3] / x.frame_size[1]))
                  for _u, x in alerts if x is not None and len(x.bbox) == 4 and min(x.frame_size) > 0]
-        shift, tried, lost = rec.shift, [], False
+        shift, tried = rec.shift, []  # (lo probado con este clip: con cuánto corrimiento y si el grabador entregó algo)
         while shift is not None and not self._stop.is_set():
             move = timedelta(seconds=shift)
             got = download_nvr_clip(self.hik, start + move, end + move, out)
@@ -940,34 +940,39 @@ class CameraWorker:
             if res is not None and rec.judge(shift, res):
                 return res.lag if res.ok else 0.0
             Path(out).unlink(missing_ok=True)
-            tried.append(shift)
+            tried.append((shift, res is not None))
             if res is not None:
                 log.info("[%s] el clip del grabador no se usa (%s; parecido %.2f): la alerta lleva el de la máquina",
                          self.name, res.why or "no coincide", res.score)
-                if res.ok is None or lost:
-                    return None  # (no se pudo comparar, o era la prueba del reloj atrasado: no se insiste)
+                if res.ok is None:
+                    return None  # (no se pudo comparar: probar otro momento no lo arregla)
             else:
-                rec.missed(download_failure())
-                if len(tried) > 1:
-                    return None  # (el grabador no entregó ese tramo: como siempre, el clip de la máquina)
-                # no entregó nada sin correr el pedido: ¿tiene el reloj atrasado y para él ese rato todavía no pasó?
-                lost = abs(shift) <= grabador.NEAR_S
-            shift = rec.next_shift(tried, lambda: grabador.hints_of(self.hik), asked=res is not None, behind=lost)
+                why = download_failure()
+                rec.missed(why)
+                if why.startswith(("401", "403")):
+                    rec.deny()  # (rechazó la bajada: insistir puede hacer que bloquee a la máquina)
+                    return None
+            # ¿algo más para probar con este clip? (lo que dice el reloj del grabador, lo que había coincidido antes)
+            shift = rec.next_shift(tried, lambda: grabador.hints_of(self.hik, rec=rec))
         return None
 
     def _nvr_status(self) -> dict:
         """Cómo vienen los clips del grabador de esta cámara, para el estado: «ok», «corregido» (su reloj está corrido
-        y se le pide con la diferencia), «no_coincide» o «pausa» (entrega otro momento: va el clip de la máquina); y,
-        para afinar la comparación con datos de verdad, el parecido del último clip y la cuenta de los que coincidieron,
-        no coincidieron, no se pudieron comparar y los que el grabador no entregó («12/1/3/40») desde que arrancó el
-        proceso, con los motivos que más se repiten de los que no entregó (`nvr_fail`: «nada ×31 · corto ×9»)."""
+        y se le pide con la diferencia), «a_prueba» (se le pide con la hora que dice su reloj y todavía no coincidió
+        ninguno), «no_coincide» o «pausa» (entrega otro momento: va el clip de la máquina), «sin_permiso» (rechazó
+        la bajada); cuánto dice su propio reloj que está corrido (`nvr_clock_s`); y, para afinar la comparación con
+        datos de verdad, el parecido del último clip y la cuenta de los que coincidieron, no coincidieron, no se
+        pudieron comparar y los que el grabador no entregó («12/1/3/40») desde que arrancó el proceso, con los
+        motivos que más se repiten de los que no entregó (`nvr_fail`: «nada ×31 · corto ×9»)."""
         if not self.hik.nvr_clips or self.hik.source_url or not grabador.enabled():
             return {}
         rec = grabador.recorder_of(self.hik)
         if not rec.note and not rec.n_unknown and not rec.n_missing:
             return {}
+        clock = rec.clock_s()
         return {**({"nvr": rec.note} if rec.note else {}),
                 **({"nvr_shift_s": round(rec.shift)} if abs(rec.shift) >= 1 else {}),
+                **({"nvr_clock_s": round(clock)} if clock is not None else {}),
                 **({"nvr_score": rec.last_score} if rec.last_score is not None else {}),
                 "nvr_n": f"{rec.n_ok}/{rec.n_bad}/{rec.n_unknown}/{rec.n_missing}",
                 **({"nvr_fail": why} if (why := rec.fail_text()) else {})}
