@@ -789,7 +789,11 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
         grabadores en hora (se les pide un tramo que terminó hace 15 s) entregaron 10 a 23 % (Ancap: caja 2 19 %,
         góndolas y heladeras 10-22 %; Mayorista 14-23 %; Cristino 14-40 % con pocas alertas); el adelantado de la
         farmacia, al que sin saberlo se le pedía lo de hace 5 minutos, entregó 82 a 98 % (1021 de 1120). Y ese mismo
-        grabador, ya corregido (tramo recién grabado): 1 de los primeros 3. Sin confirmar: falta ver el motivo.
+        grabador el 15 dic, de 10:25 a 11:50 (sale de `nvr_n` y de las alertas de esas cámaras): el tramo de hace 5
+        minutos, 12 de 12; el tramo recién grabado pedido a los 15 s, **0 de 9**; el recién grabado pedido en el
+        segundo intento de la alerta (después de bajar y comparar el primero: unos 20-30 s más tarde, estimado), 2 de
+        3. O sea: el mismo grabador, a la misma hora, entrega lo viejo siempre y lo de hace segundos casi nunca.
+        Falta ver el motivo que da (`nvr_fail`).
       - **Ancap «caja» (201): 0 de 1343** (las otras 7 cámaras de ese grabador sí entregan): ese canal no devuelve
         grabación nunca (¿no se graba?, ¿otro número de canal en la reproducción?, ¿sin permiso?). Cada alerta suya
         (~240 por día) espera ~25 s para nada: si el motivo lo confirma, sacarle «clip del grabador» a esa cámara.
@@ -816,6 +820,15 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
         máquina aprende por su cuenta y lo olvida al reiniciarse (cada noche): con el código nuevo le cuesta una
         bajada de otro momento por parte y por día. «pasillo» (165) es el canal 9 del grabador **atrasado** (el de
         las «depo»), aunque en su imagen se vea la hora del otro.
+      - 11:49 (212, «perfumería», otra parte de la máquina): en su primera alerta con el clip del grabador prendido
+        se corrigió sola igual (sin correr, otro momento; con la hora de su reloj llegó y coincidió: `nvr_shift_s`
+        **313**, parecido 0,95, `nvr_n` «1/1/0») y la alerta llevó el clip del grabador. Segundo caso, en otro
+        proceso: la hora que dice ese grabador es de fiar.
+      - 11:51, la parte de 211 y 214: `nvr_n` «1/10/1». Después de corregirse, en las 9 alertas siguientes el pedido
+        con +312 no llegó ninguna vez y cada vez volvió a bajar el tramo sin correr (8 de otro momento, 1 «no se
+        sabe»); las 9 llevaron el clip de la máquina. Con el código del 14 dic eso sigue así hasta la actualización
+        de la noche (ninguno de esos clips equivocados se muestra; es una bajada de más por alerta, lo mismo que
+        esas cámaras bajaban antes del 14 dic).
       - **Sin probar todavía:** el grabador atrasado (necesita el código del 15 dic: recién desde la actualización
         de la noche del 15 al 16) y el código nuevo en producción. El 16 dic mirar `nvr`, `nvr_shift_s`,
         `nvr_clock_s`, `nvr_n` y `nvr_fail` de todas: en la farmacia, «corregido» o «a_prueba» con ~+312 y ~−2320;
