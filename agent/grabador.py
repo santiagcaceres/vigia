@@ -35,7 +35,10 @@ llegue fluido»).** Los grabadores casi nunca entregan lo que grabaron hace segu
 mismo grabador, lo de hace 5 minutos: 82 a 98 %). Ahora la alerta sale enseguida con el clip que arma la máquina y el
 del grabador se pide después, en una cola aparte (`Later`: no ocupa los hilos de los clips): al minuto de terminado el
 tramo, a los 2, a los 3… (`waits`, `VIGIA_NVR_ESPERAS`), hasta que lo entregue; cuando llega y coincide, reemplaza al
-de la máquina. Una cámara cuyo canal no entrega nunca (`REST_AFTER` alertas seguidas sin nada) descansa un rato.
+de la máquina. Se vuelve a pedir solo si el pedido de siempre no entregó nada (un tramo cortado, que todavía no tiene
+entero, cuenta como «todavía no»); lo que entregó y no coincide se juzga una sola vez. Un clip que no se pudo comparar
+no reemplaza al de la máquina. Las pruebas con la hora de su reloj se hacen desde `PROBE_FROM_S`. Una cámara cuyo
+canal no entrega nunca (`REST_AFTER` alertas seguidas sin nada) descansa un rato.
 """
 from __future__ import annotations
 
@@ -77,6 +80,9 @@ REST_AFTER = 5  # alertas seguidas de una cámara sin que el grabador entregue n
 REST_S = 30 * 60.0  # ...este rato (se duplica cada vez que vuelve a pasar, hasta REST_MAX_S)
 REST_MAX_S = 6 * 3600.0
 WORKERS = 2  # bajadas del grabador a la vez, por proceso (`VIGIA_NVR_HILOS`)
+# Las pruebas con lo que dice el reloj del grabador (`PROBES` por consulta) se hacen recién desde esta espera: antes,
+# lo recién grabado casi nunca está, y se gastarían sin saber nada (un grabador atrasado no aprendería nunca)
+PROBE_FROM_S = 180.0
 # Clips esperando su pedido al grabador, por proceso: con más que esto (los grabadores tardan en contestar y los
 # pedidos se amontonan) los clips nuevos no se piden: la alerta queda con el de la máquina. Cada uno guarda la
 # referencia para comparar (~0,3 MB).
@@ -126,10 +132,10 @@ class Later:
             self._seq += 1
             heapq.heappush(self._heap, (time.monotonic() + max(0.0, float(delay_s)), self._seq, fn))
             if not self._started:
-                self._started = True
                 threading.Thread(target=self._clock, name=f"{self.name}-espera", daemon=True).start()
                 for i in range(self.workers):
                     threading.Thread(target=self._work, name=f"{self.name}-{i + 1}", daemon=True).start()
+                self._started = True  # (si no se pudieron arrancar, el próximo pedido lo vuelve a intentar)
             self._cond.notify()
 
     def size(self) -> int:
@@ -508,7 +514,8 @@ class Recorder:
                          " o ".join(f"{h:+.0f}" for h in self.hints))
         return self.hints
 
-    def next_shift(self, tried: list[tuple[float, bool]], ask, now: float | None = None) -> float | None:
+    def next_shift(self, tried: list[tuple[float, bool]], ask, now: float | None = None,
+                   early: bool = False) -> float | None:
         """Otro corrimiento para probar con este mismo clip, o None (la alerta lleva el clip de la máquina).
 
         `tried`: lo ya probado con este clip, en orden: (corrimiento, ¿el grabador entregó algo?). El primero es con
@@ -521,7 +528,9 @@ class Recorder:
         - El pedido de siempre **no llegó** (lo normal: la mayoría de los pedidos de un rato recién grabado no llegan):
           si su reloj dice otra hora, se prueba con esa (`PROBES` veces por consulta); si dice la misma, nada más,
           salvo que lo que se usa esté a prueba (o no se pueda leer el reloj): ahí, cada `HINT_EVERY_S`, se vuelve a
-          probar lo anterior (sin correr, si lo de ahora ya había coincidido: capaz que le arreglaron el reloj)."""
+          probar lo anterior (sin correr, si lo de ahora ya había coincidido: capaz que le arreglaron el reloj).
+          Con `early` (el pedido salió a poco de terminado el tramo: todavía casi nunca lo tiene) no se prueba nada:
+          se guarda para los pedidos de más tarde."""
         now = time.monotonic() if now is None else now
         first, wrong = tried[0]
         last, delivered = tried[-1]
@@ -537,7 +546,8 @@ class Recorder:
                     # esa es una adivinanza de la zona horaria): desde ahora se le pide así, a prueba
                     if hints and abs(last - hints[0]) <= NEAR_S and abs(last - self.shift) > NEAR_S:
                         self.shift, self.sure, self.good, self.bad = last, False, 0, 0
-                        self.off_until, self.note = 0.0, "a_prueba"
+                        if not (self.note == "sin_permiso" and self.off_until > now):  # (no borra un rechazo
+                            self.off_until, self.note = 0.0, "a_prueba"            # de la bajada de otro hilo)
                         log.warning("Grabador %s: con el pedido de siempre mostró otro momento y su reloj dice que "
                                     "está corrido %+.0f s: los clips se le piden con esa diferencia, a prueba hasta "
                                     "que uno coincida", self.name, last)
@@ -548,8 +558,8 @@ class Recorder:
                     if free(cand):
                         return cand
                 return None
-            if len(tried) > 1:
-                return None  # (una sola prueba de más por clip cuando el grabador no entrega)
+            if len(tried) > 1 or early:
+                return None  # (una sola prueba de más por clip cuando el grabador no entrega, y no tan temprano)
             other, agrees = None, False  # ¿qué dice su reloj? (una cuenta que ya mostró otro momento no vale)
             for h in hints:
                 if abs(h - first) <= AGREE_S:

@@ -42,7 +42,9 @@ class Storage:
         """Varias URLs firmadas de una vez (path → URL). Supabase lo hace en un solo pedido."""
         return {p: self.signed_download_url(p, expires_in) for p in paths}
 
-    def remove(self, paths: list[str]) -> None: ...
+    def remove(self, paths: list[str], strict: bool = False) -> None:
+        """Borra esos archivos (los que no existen, nada). `strict`: si el almacenamiento no los pudo borrar, lanza
+        `StorageError` (para no olvidar un archivo que sigue ahí); si no, solo lo deja en el registro."""
 
 
 class SupabaseStorage(Storage):
@@ -139,11 +141,13 @@ class SupabaseStorage(Storage):
         except (TypeError, ValueError):
             return time.time(), size
 
-    def remove(self, paths: list[str]) -> None:
+    def remove(self, paths: list[str], strict: bool = False) -> None:
         paths = [p for p in paths if p]
         for i in range(0, len(paths), 500):
             r = self.http.request("DELETE", f"{self.base}/object/{self.bucket}", json={"prefixes": paths[i:i + 500]})
             if r.status_code >= 400:
+                if strict:
+                    raise StorageError(f"Supabase Storage (borrar) respondió {r.status_code}: {r.text[:200]}")
                 log.warning("No se pudieron borrar %d archivos: %s", len(paths[i:i + 500]), r.text[:200])
 
 
@@ -202,7 +206,12 @@ class LocalStorage(Storage):
         info = f.stat()
         return info.st_mtime, info.st_size
 
-    def remove(self, paths: list[str]) -> None:
+    def remove(self, paths: list[str], strict: bool = False) -> None:
         for p in paths:
             if p:
-                self.file(p).unlink(missing_ok=True)
+                try:
+                    self.file(p).unlink(missing_ok=True)
+                except OSError as exc:
+                    if strict:
+                        raise StorageError(f"No se pudo borrar {p}: {exc}") from exc
+                    log.warning("No se pudo borrar %s: %s", p, exc)

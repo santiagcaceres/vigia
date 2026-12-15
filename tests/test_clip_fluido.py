@@ -209,11 +209,68 @@ def test_al_borrar_la_alerta_se_borra_el_clip_que_tenga(tmp_path, db_url):
         with c.app.state.Session() as s:
             assert s.query(Event).filter_by(uuid=uid).one().clip_path.endswith(f"{uid}-g.mp4")
         assert c.post("/api/cameras/delete", json={"camera_ids": [cam["id"]], "con_alertas": True}).status_code == 200
-        # el del grabador se fue con la alerta; el de la máquina, que esperaba para borrarse, en la limpieza
-        assert _files(tmp_path) == [f"{uid}.mp4"]
+        # se van los dos: el del grabador y el de la máquina, que esperaba para borrarse (lo anotado se olvida en la
+        # limpieza)
+        assert _files(tmp_path) == []
         _pasan_minutos(c, 20)
         assert c.get("/api/cron/cleanup", headers=CRON).status_code == 200
         assert _files(tmp_path) == [] and _pendientes(c) == []
+
+
+def test_la_limpieza_no_pierde_archivos_ni_borra_un_clip_en_uso(tmp_path, db_url):
+    """Si el almacenamiento no pudo borrar, lo anotado queda para la vuelta siguiente (si no, el video de una
+    persona quedaría guardado para siempre sin que nada lo encuentre); y un archivo que volvió a ser el clip de una
+    alerta no se borra."""
+    from server.storage import StorageError
+    with TestClient(_app(tmp_path, db_url, cron_secret="cron")) as c:
+        h, cam, _pc = _setup(c)
+        uid = "j" * 32
+        eid = _event(c, h, cam, uid)
+        _clip(c, h, uid, "buffer", 10.0, b"clip de la maquina")
+        _clip(c, h, uid, "nvr", 11.0, b"clip fluido del grabador", replace=True)
+        _pasan_minutos(c, 20)
+        storage = c.app.state.storage
+        real = storage.remove
+
+        def falla(paths, strict=False):
+            if strict:
+                raise StorageError("Supabase Storage (borrar) respondió 503")
+            return real(paths)
+        storage.remove = falla
+        try:
+            assert c.get("/api/cron/vigilante", headers=CRON).status_code == 200
+            assert _pendientes(c) == [f"{uid}.mp4"] and _files(tmp_path) == [f"{uid}-g.mp4", f"{uid}.mp4"]
+        finally:
+            storage.remove = real
+        assert c.get("/api/cron/vigilante", headers=CRON).status_code == 200
+        assert _pendientes(c) == [] and _files(tmp_path) == [f"{uid}-g.mp4"]
+        # una máquina vieja vuelve a registrar el clip en el archivo de siempre (y el del grabador queda anotado)
+        _clip(c, h, uid, "buffer", 10.0, b"clip de la maquina otra vez")
+        _clip(c, h, uid, "nvr", 11.0, b"clip fluido otra vez", replace=True)  # (el de siempre, anotado)
+        _clip(c, h, uid, "buffer", 10.0, b"clip de la maquina, tercera")  # (el «-g», anotado; el de siempre, en uso)
+        _pasan_minutos(c, 20)
+        assert c.get("/api/cron/vigilante", headers=CRON).status_code == 200
+        assert _pendientes(c) == [] and _files(tmp_path) == [f"{uid}.mp4"]
+        assert c.get(c.get(f"/api/events/{eid}").json()["clip_url"]).content == b"clip de la maquina, tercera"
+
+
+def test_un_clip_registrado_sin_version_reemplazado_pasa_a_la_2(tmp_path, db_url):
+    """El clip de la máquina llegó con el servidor de antes (sin `clip_rev`) y el del grabador con el nuevo: la app
+    tiene que ver que es otro (si no, usaría el que ya bajó). Y un reemplazo sin el segundo de la alerta no se queda
+    con el del clip anterior."""
+    with TestClient(_app(tmp_path, db_url)) as c:
+        h, cam, _pc = _setup(c)
+        uid = "k" * 32
+        eid = _event(c, h, cam, uid)
+        _clip(c, h, uid, "buffer", 10.0, b"clip de la maquina")
+        with c.app.state.Session() as s:
+            ev = s.get(Event, eid)
+            ev.meta = {k: v for k, v in (ev.meta or {}).items() if k != "clip_rev"}
+            s.commit()
+        assert c.get(f"/api/events/{eid}").json()["clip_rev"] == 0
+        _clip(c, h, uid, "nvr", None, b"clip fluido del grabador", replace=True)
+        e = c.get(f"/api/events/{eid}").json()
+        assert e["clip_rev"] == 2 and e["clip_url"].endswith("?v=2") and e["clip_offset_s"] is None
 
 
 # ------------------------------------------------------------------ la app: la pestaña «Alertas» (con Tk)
@@ -291,9 +348,12 @@ class _Alertas:
             return self.grabador if url.endswith("?v=2") else self.maquina
 
         def get(path, **_k):
-            assert path == f"/api/events/{eid}"
             self.gets.append(path)
-            return dict(self.event)
+            if path == f"/api/events/{eid}":
+                return dict(self.event)
+            other = next((x for x in self.o.alerts if path == f"/api/events/{x['id']}"), None)
+            assert other is not None, path
+            return dict(other)
         o = of.Oficina.__new__(of.Oficina)
         o.tk, o.ttk = tk, ttk
         o.v = types.SimpleNamespace(root=root, notebook=nb, open=True)
@@ -301,7 +361,15 @@ class _Alertas:
         o.clients = []
         o.cameras = cameras or [{"id": 3, "nvr_clips": True, "zones": []}, {"id": 4, "nvr_clips": False, "zones": []}]
         o.api = api or types.SimpleNamespace(download=download, get=get)  # (`api`: el servidor de verdad)
-        o.bg = types.SimpleNamespace(run=lambda fn, done=None, fail=None: done(fn()) if done else fn())
+        def run(fn, done=None, fail=None):  # (en el acto, como si la red contestara al instante)
+            try:
+                out = fn()
+            except Exception as exc:  # noqa: BLE001
+                if fail is None:
+                    raise
+                return fail(exc)
+            return done(out) if done else out
+        o.bg = types.SimpleNamespace(run=run)
         o.load_alerts = lambda *a, **k: None
         o.agent_of = None
         o.toasts = types.SimpleNamespace(show=lambda text, **k: self.toasts.append(text))
@@ -509,10 +577,10 @@ def test_una_alerta_elegida_antes_de_que_llegue_su_clip_lo_muestra_cuando_llega(
 
 
 def test_una_alerta_de_una_lista_de_hace_rato_se_pone_al_dia_al_elegirla(tmp_path):
-    """La lista se trajo cuando la alerta era nueva (con el clip de la máquina) y no se volvió a traer; el del
-    grabador llegó después. Media hora más tarde, el link de la lista lleva igual al clip nuevo (el servidor manda el
-    que tenga la alerta), pero el segundo de la alerta que dice la lista es el del clip anterior: el cartel y el
-    recuadro quedarían corridos. Al elegirla, la app la vuelve a pedir y queda con el clip y el segundo que van."""
+    """La lista se trajo cuando la alerta tenía el clip de la máquina y no se volvió a traer; el del grabador llegó
+    después (aunque sea horas después: una máquina sin conexión sube lo que tenía al volver). El link de la lista
+    lleva igual al clip nuevo, pero con el segundo de la alerta del anterior: el cartel y el recuadro quedarían
+    corridos. Al elegirla, la app la vuelve a pedir ANTES de bajar el clip: baja una sola vez el que va."""
     import os
     import time
     tk, root = _tk()
@@ -520,29 +588,92 @@ def test_una_alerta_de_una_lista_de_hace_rato_se_pone_al_dia_al_elegirla(tmp_pat
     try:
         a = _Alertas(tk, root, tmp_path, 960000 + os.getpid() % 30000)
         p, eid = a.p, a.eid
-        hace_30 = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        a.event["occurred_at"] = a.o.alerts[0]["occurred_at"] = hace_30
-        a.o._al_at, a.o._al_item_at = time.time() - 27 * 60, {}  # la lista es de cuando la alerta tenía 3 minutos
+        hace_3h = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        a.event["occurred_at"] = a.o.alerts[0]["occurred_at"] = hace_3h
+        a.o._al_at, a.o._al_item_at = time.time() - 60, {}
         a.llega_el_del_grabador()  # (en el servidor: la lista de la app sigue diciendo «el de la máquina»)
         # el servidor de verdad manda el clip que tenga la alerta, lleve o no la versión el link
         a.o.api.download = lambda url: (a.downloads.append(url), a.grabador)[1]
         a.elegir()
         assert a.abierto(2)
-        assert len(a.gets) == 1 and a.downloads == [f"/api/events/{eid}/clip?v=2"]
+        assert len(a.gets) == 1 and a.downloads == [f"/api/events/{eid}/clip?v=2"] and len(a.calls) == 1
         assert p.offset == 7.0 and "Video del grabador." in a.texto() and a.o.alerts[0]["clip_rev"] == 2
         assert a.toasts == []  # (no es un cambio a la vista: se abrió directo el que va)
-        # una alerta que ya era vieja cuando se trajo la lista no se vuelve a pedir: su clip es el definitivo
-        vieja = {**a.otra, "camera_id": 3, "occurred_at": hace_30, "clip_url": f"/api/events/{eid + 1}/clip",
-                 "clip_source": "buffer", "clip_rev": 1, "clip_offset_s": 5.0}
-        a.o.alerts[1] = vieja
-        a.o._al_at, a.o._al_item_at = time.time(), {}
-        a.elegir(eid + 1)
-        assert _pump(root, lambda: p.key == (eid + 1, 1) and p.reader is not None)
-        assert len(a.gets) == 1 and a.texto().endswith("Video armado por la máquina.")
+        # una de una cámara que no le pide el clip al grabador (o que va por un link): se baja sin preguntar
+        for cam in ({"id": 4, "nvr_clips": False, "zones": []}, {"id": 4, "nvr_clips": True, "has_source_url": True}):
+            a.o.cameras[1] = cam
+            otra = {**a.otra, "occurred_at": hace_3h, "clip_url": f"/api/events/{eid + 1}/clip",
+                    "clip_source": "buffer", "clip_rev": 1, "clip_offset_s": 5.0}
+            a.o.alerts[1] = otra
+            a.elegir(eid + 1)
+            assert _pump(root, lambda: p.key == (eid + 1, 1) and p.reader is not None)
+            assert len(a.gets) == 1 and a.texto().endswith("Video armado por la máquina.")
+            a.elegir()
+            assert a.abierto(2)
     finally:
         if a is not None:
             a.cerrar()
             a.of.clip_file({"id": a.eid + 1, "clip_rev": 1}).unlink(missing_ok=True)
+        root.destroy()
+
+
+def test_si_falla_la_bajada_del_video_nuevo_queda_el_que_se_veia(tmp_path):
+    """Llega el del grabador pero la bajada falla (corte, el servidor ocupado): el clip que se estaba revisando no
+    se suelta, y con el próximo aviso del servidor se vuelve a probar."""
+    import os
+
+    import pytest
+    tk, root = _tk()
+    a = None
+    try:
+        a = _Alertas(tk, root, tmp_path, 970000 + os.getpid() % 20000)
+        p, eid = a.p, a.eid
+        a.elegir()
+        assert a.abierto(1)
+        p.seek(6.0)
+        _pump(root, lambda: False, 0.2)
+        a.llega_el_del_grabador()
+        real = a.o.api.download
+
+        def cortado(url):
+            a.downloads.append(url)
+            raise OSError("se cortó internet")
+        a.o.api.download = cortado
+        a.o.remote_changed({"clips"})
+        _pump(root, lambda: False, 0.3)
+        assert p.key == (eid, 1) and p.reader is not None and p.pos == pytest.approx(6.0)  # (sigue el de la máquina)
+        assert "No se pudo" not in str(p.status.cget("text")) and a.toasts == []
+        # vuelve internet: con el próximo aviso «clips» (cualquier clip que llegue) se cambia
+        a.o.api.download = real
+        a.o.remote_changed({"clips"})
+        assert a.abierto(2)
+        assert p.pos == pytest.approx(8.0) and a.toasts == ["Llegó el video del grabador (más fluido)"]
+    finally:
+        if a is not None:
+            a.cerrar()
+        root.destroy()
+
+
+def test_la_alerta_que_se_mira_recibe_su_clip_aunque_ya_no_este_en_la_lista(tmp_path):
+    """Otro usuario la revisó (con «Sin revisar» ya no entra en la lista) justo cuando llegó el clip del grabador:
+    se sigue viendo y el video se cambia igual."""
+    import os
+    tk, root = _tk()
+    a = None
+    try:
+        a = _Alertas(tk, root, tmp_path, 980000 + os.getpid() % 10000)
+        p, eid = a.p, a.eid
+        a.elegir()
+        assert a.abierto(1)
+        a.llega_el_del_grabador()
+        a.o.load_alerts = lambda *x, **k: None  # (la lista nueva llega después, sin esta alerta)
+        a.o.alerts = [a.otra]
+        a.o.remote_changed({"alerts", "clips"})
+        assert a.abierto(2)
+        assert a.gets[-1] == f"/api/events/{eid}"
+    finally:
+        if a is not None:
+            a.cerrar()
         root.destroy()
 
 

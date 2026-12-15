@@ -661,9 +661,16 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     - **Máquinas** (`agent/worker.py`: `_make_clip` → `_ask_recorder` → `RecorderJob` → `_recorder_round`;
       `agent/grabador.py`: `Later`, `waits`). Se le pide al minuto de terminado el tramo y, si no lo entregó, a los
       2, 3, 4, 5, 7 y 10 minutos (`WAITS`; `VIGIA_NVR_ESPERAS="120,180,300"` = otra escalera; `"15"` = un solo
-      pedido a los 15 s, como antes). Se vuelve a pedir solo si el último pedido **no entregó nada**; si entregó
-      otro momento o no se pudo comparar, queda el de la máquina. La lógica de los relojes corridos
-      (`Recorder.judge` / `next_shift`) es la de siempre, una vez por pedido.
+      pedido a los 15 s, como antes). Se vuelve a pedir solo si el pedido de siempre **no entregó nada** (o si
+      desde ahora se le pide con la hora de su reloj, «a prueba», y eso no llegó); si entregó otro momento o no se
+      pudo comparar, queda el de la máquina (lo entregado se juzga una sola vez: pedirlo de nuevo sería juzgar el
+      mismo clip otra vez, y el grabador quedaría en pausa por un solo clip). Un tramo **cortado** (el grabador
+      todavía no tiene todo: menos del 90 %) es «todavía no» y se vuelve a pedir; en el último pedido alcanza con que
+      se vea la alerta (`_cut_short`). La lógica de los relojes corridos (`Recorder.judge` / `next_shift`) es la de
+      siempre, una vez por pedido; las pruebas con la hora de su reloj (`PROBES` por consulta) se guardan para los
+      pedidos desde los 3 minutos (`PROBE_FROM_S`: antes casi nunca lo tiene, y un grabador atrasado no aprendería).
+      Un clip que **no se pudo comparar** no reemplaza al de la máquina (antes del 15 dic se usaba si el grabador
+      venía coincidiendo, porque si no la alerta quedaba sin clip).
     - `Later`: un reloj y 2 hilos por proceso (`VIGIA_NVR_HILOS`) que no ocupan los 8 hilos de los clips; menos
       transmisiones abiertas a la vez en el grabador del cliente que antes. A lo sumo 150 clips esperando por
       proceso (`MAX_PENDING`; con más, los nuevos no se piden: «sin pedir N» en el estado). Un pedido que sale
@@ -671,7 +678,8 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
       (`cotejo.Reference`, ~0,3 MB por clip), no los cuadros.
     - **Un canal que no entrega nunca** (Ancap «caja», 0 de 1343): con 5 alertas seguidas sin nada en ningún pedido
       (`REST_AFTER`), esa cámara no le pide por 30 min, 1 h, 2 h… hasta 6 h (`_nvr_nothing`; estado `no_entrega`,
-      la app lo explica en el detalle de la cámara).
+      la app lo explica en el detalle de la cámara). Solo cuenta si se lo esperó un minuto o más (con
+      `VIGIA_NVR_ESPERAS=15` un grabador sano descansaría cada poco).
     - **Cola de envío** (`agent/outbox.py`): el reemplazo va en `outbox/<uuid>-g/` y se sube recién cuando la
       alerta terminó de subirse; lo que quedó a medio bajar se borra al arrancar. Al reiniciarse el proceso, los
       pedidos pendientes se pierden (esas alertas quedan con el clip de la máquina).
@@ -679,13 +687,22 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
       (`…/{uuid}-g.mp4`). `events.meta.clip_rev` (1 = primer clip, 2 = reemplazado; viaja como `clip_rev`) y el
       link lleva la versión (`/api/events/{id}/clip?v=2`), porque el navegador guarda 10 minutos a dónde llevaba el
       de antes. El archivo anterior se borra 15 minutos después (tabla `stale_files`, `SCHEMA_VERSION`
-      2026-12-15.1; `purge_stale_files`, en el cron de cada 5 minutos y en la limpieza diaria). `clips_rev` en la
-      respuesta de `/api/agent/status` (solo a la PC de un usuario) cambia con cada clip que llega.
+      2026-12-15.1, anotado en la misma transacción; `purge_stale_files`, en el cron de cada 5 minutos —después de
+      la revisión, así no suelta su candado— y en la limpieza diaria): solo olvida lo que el almacenamiento borró de
+      verdad (`remove(strict=True)`) y nunca borra un archivo que es el clip de una alerta. Borrar una alerta (o la
+      retención) borra los dos clips posibles (`event_files`). `clips_rev` en la respuesta de `/api/agent/status`
+      (solo a la PC de un usuario) cambia con cada clip que llega. El estado guarda hasta 48 datos por cámara
+      (`STATUS_KEYS_MAX`; eran 30 y ya iban 29).
     - **App 1.60.0** («siempre con la IA»). El clip bajado y lo que analizó la IA van por versión del clip
       (`alerta_video.clip_key`, `AlertPlayer.key`). Con «Alertas» a la vista, cuando a la alerta elegida le llega su
       clip (o el del grabador), la app la vuelve a pedir (`_clips_changed` → `_refresh_alert` → `_clip_update`), lo
       baja y la IA de la PC lo analiza de nuevo; queda en el mismo momento que se estaba mirando (`_clip_swap`,
-      `resume`). Con el video corriendo (o guardándose) no se corta: se cambia al pausar o al terminar. Arriba dice
+      `resume`). Primero lo baja: si la bajada falla, queda el que se estaba viendo y se reintenta con el próximo
+      aviso o al pausar. Con el video corriendo (o guardándose, o con «Guardar video» abierto, `_al_hold`) no se
+      corta: se cambia al pausar o al terminar. Al elegir una alerta cuya lista dice «clip de la máquina» (de una
+      cámara que le pide el clip al grabador, sin link pegado: `asks_recorder`), la vuelve a pedir **antes** de bajar
+      el clip, sin importar la edad (`_clip_recheck` → `_clip_first`; una máquina sin conexión sube lo que tenía al
+      volver): baja una sola vez el que va. Arriba dice
       «Video del grabador.» o «Video armado por la máquina: si el grabador entrega el suyo (más fluido), se cambia
       solo en unos minutos.». Una alerta elegida antes de que llegara su clip ahora lo muestra sola cuando llega.
       El detalle de la cámara en «Clientes» dice cuántas alertas llevan el video del grabador y a qué espera lo
@@ -711,7 +728,13 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     punta, cola de la máquina → servidor → app) y con procesos de verdad (`tests/test_e2e_rtsp.py` con
     `MEDIAMTX=<mediamtx>`: alerta → clip de la máquina → el del «grabador» lo reemplaza). **Nunca con un grabador
     real:** no se sabe a qué espera entregan (los datos eran 15 s: 10-23 %; 5 min: 82-98 %); `nvr_wait` lo va a
-    decir desde el 16 dic.
+    decir desde el 16 dic. Revisado por dos agentes aparte (máquinas; servidor y app), cada hallazgo probado: 1
+    medio de la app (soltaba el clip antes de tener el nuevo), 4 medios de las máquinas (tramo cortado, juicio
+    repetido, descanso con «15», pruebas de hora gastadas temprano) y varios menores; todos arreglados.
+  - **Lo que hay que saber:** el link del aviso al cliente lleva al clip que tenga la alerta: si se avisó mirando el
+    de la máquina y después llega el del grabador, el cliente ve ese (el mismo momento: la máquina lo comprobó). Con
+    `VIGIA_COTEJO=no` no hay comprobación. Los pedidos pendientes se pierden si la cámara se reconecta, el local
+    cierra o la máquina se reinicia (cada noche): esas alertas quedan con el clip de la máquina.
 - **«Marca personas donde no hay nadie»: el clip del grabador mostraba otro momento (14 dic, el dueño: «seguimos
   teniendo muchas falsas alertas, marcando personas donde no hay nadie»; app 1.59.1).**
   - **Qué era.** Las alertas eran de personas de verdad; lo que estaba mal era el video. Datos:
@@ -773,7 +796,8 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
       cada alerta** (agrandado, 4 s antes a 2,5 s después) también coincida (0,25 o más). Da además cuánto más tarde
       aparece cada momento en el clip: con eso se corrige el segundo de la alerta.
     - Sin nada moviéndose, con muy pocos cuadros, o si se parece igual a cualquier corrimiento (algo que se repite):
-      «no se sabe». Ese clip se usa solo si los 2 anteriores de ese grabador coincidieron.
+      «no se sabe». Ese clip se usaba solo si los 2 anteriores de ese grabador coincidieron; desde el 15 dic, con el
+      clip de la máquina ya en la alerta, no se usa nunca.
     - Por grabador (dirección + puerto del video, en cada proceso; `Recorder`): con cuánta diferencia se le pide
       (`shift`), si con esa diferencia ya coincidió algún clip (`sure`) y lo que dijo su reloj la última vez. Lo
       corrido se aprende de a poco con cada clip que coincide y el pedido siguiente ya sale corrido.

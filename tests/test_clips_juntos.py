@@ -111,6 +111,7 @@ def test_el_worker_baja_un_solo_tramo_y_se_lo_da_a_las_dos(tmp_path, monkeypatch
         path.write_bytes(b"video")
         return True
     monkeypatch.setattr(worker_mod, "download_nvr_clip", download)
+    monkeypatch.setattr(worker_mod, "video_duration", lambda path: 60.0)  # (el «video» es de mentira: entero)
     monkeypatch.setattr(worker_mod, "write_mp4", lambda frames, path: bool(path.write_bytes(b"de la maquina")))
 
     class Ya:  # (la cola de pedidos al grabador, sin esperar a que lo tenga escrito)

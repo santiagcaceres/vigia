@@ -304,6 +304,12 @@ def alert_age_s(e: dict, now: datetime | None = None) -> float | None:
     return ((now or datetime.now(timezone.utc)) - at).total_seconds()
 
 
+def asks_recorder(cam: dict | None) -> bool:
+    """¿La máquina le pide el clip al grabador de esta cámara? (Sin saber la cámara, se supone que sí.) Con un link
+    pegado tal cual, nunca: el clip sale del video que llega."""
+    return cam is None or (bool(cam.get("nvr_clips", True)) and not cam.get("has_source_url"))
+
+
 def clip_may_change(e: dict | None, cam: dict | None = None, now: datetime | None = None) -> bool:
     """¿A esta alerta le puede llegar todavía un clip (el suyo, o el del grabador en lugar del de la máquina)? Las
     máquinas mandan primero el que arman con lo que analizaron y, cuando el grabador entrega la grabación de ese rato
@@ -316,7 +322,7 @@ def clip_may_change(e: dict | None, cam: dict | None = None, now: datetime | Non
         return False
     if not e.get("clip_url"):
         return True
-    return e.get("clip_source") == "buffer" and (cam is None or bool(cam.get("nvr_clips", True)))
+    return e.get("clip_source") == "buffer" and asks_recorder(cam)
 
 
 def clip_note(e: dict, cam: dict | None = None, now: datetime | None = None) -> str:
@@ -328,7 +334,7 @@ def clip_note(e: dict, cam: dict | None = None, now: datetime | None = None) -> 
         return ""
     if src == "nvr":
         return "  ·  Video del grabador."
-    waits = bool((cam or {}).get("nvr_clips")) and clip_may_change(e, cam, now)
+    waits = cam is not None and asks_recorder(cam) and clip_may_change(e, cam, now)
     return "  ·  Video armado por la máquina" + (
         ": si el grabador entrega el suyo (más fluido), se cambia solo en unos minutos." if waits else ".")
 
@@ -1985,7 +1991,7 @@ class Oficina:
                 log.info("Hubo cambios en clientes o cámaras (de otro usuario o de la web): lista al día")
         if "alerts" in kinds and tab == str(self.tab_alerts):
             self.load_alerts(remote=True)
-        elif "clips" in kinds and tab == str(self.tab_alerts):
+        if "clips" in kinds and tab == str(self.tab_alerts):
             self._clips_changed()  # (a alguna alerta le llegó un clip: ¿a la que se está mirando?)
         if "alerts" in kinds and getattr(self, "home", None) is not None and tab == str(self.tab_home):
             self.home.load_alerts()
@@ -4028,13 +4034,46 @@ class Oficina:
                 if img is not None and self._al_shown == e["id"]:
                     self.player.show_photo(img)
             self.bg.run(lambda: self.api.download(e["snapshot_url"]), done, lambda exc: None)
+        check = self._clip_recheck(e, cam)
+        if e.get("clip_url") or check:
+            # (en un momento: si se pasa rápido por la lista, no se pide ni se baja nada de cada una)
+            self._clip_job = self.v.root.after(350, lambda: self._clip_first(e, check))
+
+    def _clip_recheck(self, e: dict, cam: dict | None) -> bool:
+        """¿Hay que volver a pedir la alerta antes de bajar su clip? Lo de la lista puede ser de hace un rato: capaz que
+        ya le llegó su clip o que el del grabador (más fluido) reemplazó al de la máquina, aunque haya sido hace horas
+        (una máquina que se quedó sin conexión sube lo que tenía al volver). El link de la lista lleva igual al clip
+        nuevo, pero con el segundo de la alerta del anterior: se pide antes, así se baja una sola vez el que va."""
         if e.get("clip_url"):
-            self._clip_job = self.v.root.after(350, lambda: self._fetch_clip(e))
-        if clip_may_change(e, cam, self._alert_seen(e["id"])):
-            # lo de la lista puede ser de hace un rato: capaz que ya le llegó su clip, o el del grabador (más fluido).
-            # (Se mira con la hora en que se trajo: una alerta que entonces era nueva pudo cambiar de clip después,
-            # aunque ahora ya sea vieja; el link de la lista lleva igual al clip nuevo, con el segundo del anterior)
-            self._refresh_alert(e["id"])
+            return e.get("clip_source") == "buffer" and asks_recorder(cam)
+        # (sin clip: se mira con la hora en que se trajo la lista; una alerta vieja sin clip ya no lo va a tener)
+        return clip_may_change(e, cam, self._alert_seen(e["id"]))
+
+    def _clip_first(self, e: dict, check: bool) -> None:
+        """Lo primero con la alerta elegida: si hace falta, pedirla de nuevo; después, bajar el clip que tenga."""
+        self._clip_job = None
+        if self._al_shown != e["id"]:
+            return
+        if check:
+            self._refresh_alert(e["id"], first=e)
+        else:
+            self._fetch_clip(e)
+
+    def _clip_open_first(self, e: dict) -> None:
+        """La alerta elegida, ya con lo último del servidor: se baja el clip que tenga ahora."""
+        from .alerta_video import clip_key
+        player = self.player
+        if (e.get("id") != getattr(self, "_al_shown", None) or player.event is None
+                or player.event.get("id") != e["id"]):
+            return
+        if player.path is not None:  # (ya se abrió uno mientras tanto: si este es más nuevo, se cambia)
+            return self._clip_update(e)
+        if clip_key(e)[1] > player.key[1]:
+            player.set_event(e)
+            cam = next((c for c in self.cameras if c["id"] == e.get("camera_id")), None)
+            self._alert_desc(e, cam)
+        if player.event.get("clip_url"):
+            self._fetch_clip(player.event)
 
     def _alert_seen(self, eid: int) -> datetime | None:
         """De cuándo es lo que se sabe de una alerta de la lista (cuando se trajo la lista, o la alerta sola)."""
@@ -4058,17 +4097,24 @@ class Oficina:
 
         def ready(p: str) -> None:
             if self._al_shown == e["id"] and getattr(self, "_clip_want", key) == key:
+                if self.player.path is not None and self.player.key == key:
+                    return  # (ya está abierto: lo pidieron dos caminos a la vez)
                 self.player.open(p)
-                for rev in range(1, key[1]):  # (la versión anterior, la que armó la máquina, ya no hace falta acá)
-                    try:
-                        clip_file({"id": key[0], "clip_rev": rev}).unlink(missing_ok=True)
-                    except OSError:  # (en Windows, si todavía está abierto: queda en la carpeta temporal)
-                        pass
+                self._drop_old_clips(key)
 
         def fail(exc: Exception) -> None:
             if self._al_shown == e["id"] and getattr(self, "_clip_want", key) == key:
                 self.player.failed(f"No se pudo bajar el clip: {exc}")
         self._download_clip(e, ready, fail)
+
+    @staticmethod
+    def _drop_old_clips(key: tuple) -> None:
+        """Las versiones anteriores del clip de esa alerta (la que armó la máquina) ya no hacen falta en esta PC."""
+        for rev in range(1, key[1]):
+            try:
+                clip_file({"id": key[0], "clip_rev": rev}).unlink(missing_ok=True)
+            except OSError:  # (en Windows, si todavía está abierto: queda en la carpeta temporal)
+                pass
 
     def _download_clip(self, e: dict, ready: Callable[[str], None], fail: Callable[[Exception], None]) -> None:
         """El clip de la alerta en un archivo de esta PC: `ready(camino)` enseguida si ya estaba bajado."""
@@ -4091,8 +4137,11 @@ class Oficina:
     def _clips_changed(self) -> None:
         """El servidor avisó que a alguna alerta le llegó un clip: si a la que se está mirando todavía le puede
         llegar el suyo (o el del grabador), se la vuelve a pedir."""
-        e = self._sel_alert()
-        if e is None or e["id"] != getattr(self, "_al_shown", None):
+        e, shown = self._sel_alert(), getattr(self, "_al_shown", None)
+        if e is None or e["id"] != shown:  # (¿ya no está en la lista? la revisó otro usuario: se sigue mirando)
+            ev = getattr(getattr(self, "player", None), "event", None)
+            e = ev if ev is not None and ev.get("id") == shown else None
+        if e is None:
             return
         if getattr(self, "_al_newer", None) is not None:
             return self._clip_stopped()  # (el del grabador ya llegó y esperaba su momento: ¿ya se puede cambiar?)
@@ -4100,13 +4149,14 @@ class Oficina:
         if clip_may_change(e, cam):
             self._refresh_alert(e["id"])
 
-    def _refresh_alert(self, eid: int) -> None:
-        """Pide de nuevo una alerta (sola: no toda la lista) y, si es la que se mira, le pone el clip que tenga."""
+    def _refresh_alert(self, eid: int, first: dict | None = None) -> None:
+        """Pide de nuevo una alerta (sola: no toda la lista) y, si es la que se mira, le pone el clip que tenga.
+        `first`: la alerta recién elegida, todavía sin bajar su clip (si el pedido falla, se baja el de la lista)."""
         asked = time.time()
 
         def done(fresh) -> None:
             if not isinstance(fresh, dict) or fresh.get("id") != eid:
-                return
+                return fail(None)
             from .alerta_video import clip_key
             if not hasattr(self, "_al_item_at"):
                 self._al_item_at = {}
@@ -4114,15 +4164,23 @@ class Oficina:
             for i, old in enumerate(self.alerts):
                 if old["id"] == eid:
                     if clip_key(fresh)[1] < clip_key(old)[1]:
-                        return  # (una respuesta que se atrasó: la lista ya tiene un clip más nuevo)
-                    # la de la lista queda al día (volver a elegirla ya trae el clip nuevo). En otro diccionario: el
-                    # de antes lo tiene el reproductor, con el clip que está mostrando
-                    fresh = {**old, **{k: fresh[k] for k in CLIP_KEYS if k in fresh}}
-                    self.alerts[i] = fresh
+                        fresh = old  # (una respuesta que se atrasó: la lista ya tiene un clip más nuevo)
+                    else:
+                        # la de la lista queda al día (volver a elegirla ya trae el clip nuevo). En otro diccionario:
+                        # el de antes lo tiene el reproductor, con el clip que está mostrando
+                        fresh = {**old, **{k: fresh[k] for k in CLIP_KEYS if k in fresh}}
+                        self.alerts[i] = fresh
                     break
+            if first is not None:
+                return self._clip_open_first(fresh)
             self._clip_update(fresh)
-        self.bg.run(lambda: self.api.get(f"/api/events/{eid}"), done,
-                    lambda exc: log.debug("No se pudo volver a pedir la alerta %s: %s", eid, exc))
+
+        def fail(exc) -> None:
+            if exc is not None:
+                log.debug("No se pudo volver a pedir la alerta %s: %s", eid, exc)
+            if first is not None:
+                self._clip_open_first(first)
+        self.bg.run(lambda: self.api.get(f"/api/events/{eid}"), done, fail)
 
     def _clip_update(self, e: dict) -> None:
         """La alerta que se está mirando, con lo último del servidor: si le llegó su clip, se baja; si el del
@@ -4146,7 +4204,7 @@ class Oficina:
                     pass
             self._fetch_clip(e)
             return
-        if player.playing or player.saving or player.pending_save is not None:
+        if self._al_busy():
             # no se corta lo que se está viendo (ni el video que se está guardando): se cambia al pausar o terminar
             self._al_newer = e
             if player.playing:
@@ -4161,17 +4219,39 @@ class Oficina:
         e = getattr(self, "_al_newer", None)
         if e is None or e.get("id") != getattr(self, "_al_shown", None):
             return
-        player = self.player
-        if player.playing or player.saving or player.pending_save is not None:
+        if self._al_busy():
             return  # (volvió a correr, o se está guardando el video: la próxima)
         self._clip_swap(e)
 
+    def _al_busy(self) -> bool:
+        """¿Ahora no se puede cambiar el clip que se ve? (Corriendo, guardándose, o con «Guardar video» abierto.)"""
+        p = self.player
+        return bool(p.playing or p.saving or p.pending_save is not None or getattr(self, "_al_hold", False))
+
     def _clip_swap(self, e: dict) -> None:
-        """Cambia el clip que se ve por la versión nueva de la misma alerta (el del grabador). Queda en el mismo
-        momento que se estaba mirando (medido desde la alerta) y la IA de esta PC lo analiza de cero: siempre con la
-        IA. Si el video había llegado al final, queda como al abrir: 4 s antes de la alerta."""
+        """Cambia el clip que se ve por la versión nueva de la misma alerta (el del grabador). Primero lo baja: el que
+        se ve no se suelta hasta tener el nuevo en esta PC (si la bajada falla, queda el que estaba y se vuelve a
+        probar con el próximo aviso del servidor o al pausar)."""
         self._al_newer = None
+
+        def fail(exc: Exception) -> None:
+            log.info("No se pudo bajar el video del grabador de la alerta %s (se reintenta): %s", e.get("id"), exc)
+            if e.get("id") == getattr(self, "_al_shown", None):
+                self._al_newer = e
+        self._download_clip(e, lambda p: self._clip_swap_now(e, p), fail)
+
+    def _clip_swap_now(self, e: dict, path: str) -> None:
+        """El clip nuevo ya está en esta PC: se cambia. Queda en el mismo momento que se estaba mirando (medido desde
+        la alerta) y la IA de esta PC lo analiza de cero: siempre con la IA. Si el video había llegado al final, queda
+        como al abrir: 4 s antes de la alerta."""
+        from .alerta_video import clip_key
         player = self.player
+        if (e.get("id") != getattr(self, "_al_shown", None) or player.event is None
+                or player.event.get("id") != e["id"] or clip_key(e)[1] <= player.key[1]):
+            return  # (otra alerta, o ya se está viendo este clip o uno más nuevo)
+        if self._al_busy():  # (mientras bajaba, empezó a correr o a guardarse: al pausar o terminar, ya bajado)
+            self._al_newer = e
+            return
         last, resume = player.shown, None
         if player.reader is not None and player.offset is not None and not (
                 player.duration > 0 and player.pos >= player.duration - 0.1):
@@ -4179,9 +4259,11 @@ class Oficina:
         cam = next((c for c in self.cameras if c["id"] == e.get("camera_id")), None)
         self._alert_desc(e, cam)
         player.select(e, cam, TYPE_NAMES.get(e["type"], e["type"]), resume=resume)
-        if last is not None:  # (lo último que se veía, hasta que baje el nuevo: sin pantalla negra)
+        if last is not None:  # (lo último que se veía, hasta que se abra el nuevo: sin pantalla negra)
             player.show_photo(last)
-        self._fetch_clip(e)
+        self._clip_want = clip_key(e)
+        player.open(path)
+        self._drop_old_clips(clip_key(e))
         toasts = getattr(self, "toasts", None)
         if toasts is not None:
             toasts.show("Llegó el video del grabador (más fluido)")
@@ -4198,13 +4280,22 @@ class Oficina:
             return self.mb.showinfo(NOMBRE, "El clip se está bajando: probá de nuevo en unos segundos.")
         from tkinter import filedialog
         downloads = Path.home() / "Downloads"
-        path = filedialog.asksaveasfilename(
-            parent=self.v.root, defaultextension=".mp4", filetypes=[("Video MP4", "*.mp4")],
-            initialdir=str(downloads) if downloads.is_dir() else None, initialfile=alert_video_name(e, with_ai))
-        if not path:
-            return
+        self._al_hold = True  # (si llega el video del grabador con el diálogo abierto, se cambia después)
+        try:
+            path = filedialog.asksaveasfilename(
+                parent=self.v.root, defaultextension=".mp4", filetypes=[("Video MP4", "*.mp4")],
+                initialdir=str(downloads) if downloads.is_dir() else None, initialfile=alert_video_name(e, with_ai))
+        except Exception:
+            self._al_hold = False
+            raise
+        if not path or self.player.path is None or self.player.event is None or self.player.event.get("id") != e["id"]:
+            self._al_hold = False
+            if path:  # (mientras tanto se eligió otra alerta)
+                self.mb.showinfo(NOMBRE, "Se cambió de alerta: elegila de nuevo para guardar su video.")
+            return self._clip_stopped()
 
         def ok(_info=None) -> None:
+            self._al_hold = False
             if self.toasts is not None:
                 self.toasts.show("Video guardado")
             if self.mb.askyesno(NOMBRE, f"Listo: {path}\n\n¿Abrirlo ahora?"):
@@ -4212,14 +4303,17 @@ class Oficina:
             self._clip_stopped()  # (si mientras se guardaba llegó el video del grabador, ahora se cambia)
 
         def fail(why: str) -> None:
+            self._al_hold = False
             self.mb.showerror(NOMBRE, f"No se pudo guardar el video: {why}")
             self._clip_stopped()
         if not with_ai:
             import shutil
+            src = self.player.path  # (el que se está viendo: hasta que termine la copia no se cambia)
 
             def copy() -> None:
-                shutil.copyfile(self.player.path, path)
+                shutil.copyfile(src, path)
             return self.bg.run(copy, lambda _r: ok(), lambda exc: fail(str(exc)))
+        self._al_hold = False  # (desde acá lo cuida el reproductor: `saving` o `pending_save`)
         state = self.player.save_video(path, ok, fail)
         if state == "esperando":
             self.mb.showinfo(NOMBRE, "La IA todavía está analizando el clip. El video se guarda solo cuando termine "

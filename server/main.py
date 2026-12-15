@@ -1623,8 +1623,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "duration_s": i.duration_s, "status": i.status, "progress": i.progress, "error": i.error,
                 "created_at": iso(i.created_at), "video_url": f"/api/imports/{i.id}/video"}
 
+    def event_files(e: Event) -> list[str]:
+        """Los archivos de una alerta en el almacenamiento: la foto, el clip y, de las que mandan las máquinas, los
+        dos clips posibles (el de la máquina y el del grabador que lo reemplaza: uno pudo haber llegado sin que se
+        registrara, por un corte o porque la cámara pasó a otra máquina)."""
+        out = [p for p in (e.snapshot_path, e.clip_path) if p]
+        if e.uuid and e.source == "vivo" and e.client_id and e.camera_id:
+            out += [p for p in (clip_file(e), clip_file(e, True)) if p not in out]
+        return out
+
     def delete_event_media(events: list[Event]) -> None:
-        storage.remove([p for e in events for p in (e.snapshot_path, e.clip_path) if p])
+        storage.remove([p for e in events for p in event_files(e)])
 
     def report_link(token: str) -> str:
         base = (st.public_url or "").rstrip("/")
@@ -2026,7 +2035,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cam_ids = [x.id for x in s.query(Camera).filter_by(client_id=cid)]
         s.query(ClientReport).filter_by(client_id=cid).delete(synchronize_session=False)
         for e in s.query(Event).filter_by(client_id=cid):
-            files += [p for p in (e.snapshot_path, e.clip_path) if p]
+            files += event_files(e)
         s.query(Event).filter_by(client_id=cid).delete(synchronize_session=False)
         s.query(Alarm).filter_by(client_id=cid).delete(synchronize_session=False)
         s.query(CameraMetric).filter_by(client_id=cid).delete(synchronize_session=False)
@@ -2481,13 +2490,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allowed = event_features()
         return {k: f for k, x in list(v.items())[:200] if k in allowed and (f := finite(x)) is not None}
 
+    # cuántos datos por cámara se guardan del estado (15 dic: ya eran 29 con los del clip del grabador; el que sigue
+    # habría dejado afuera a `last_frame_age_s`, que es lo último que manda la máquina)
+    STATUS_KEYS_MAX = 48
+
     def clean_status(cs: dict) -> dict:
         """El estado de una cámara que manda una PC, con solo datos simples: números, sí/no, textos cortos y listas
         cortas de eso (claves en minúscula). Lo raro se descarta (no se guarda ni se muestra)."""
         def ok(v):
             return v is None or isinstance(v, (bool, int, float)) or (isinstance(v, str) and len(v) <= 300)
         out = {}
-        for k, v in list(cs.items())[:30]:
+        for k, v in list(cs.items())[:STATUS_KEYS_MAX]:
             if not isinstance(k, str) or not STATUS_KEY.match(k):
                 continue
             if ok(v):
@@ -2744,7 +2757,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ev_ids = [eid for (eid,) in s.query(Event.id).filter(or_(Event.camera_id.in_(ids), Event.import_id.in_(imp_ids)))]
         if ev_ids:
             for e in s.query(Event).filter(Event.id.in_(ev_ids)):
-                files += [p for p in (e.snapshot_path, e.clip_path) if p]
+                files += event_files(e)
             s.query(ClientReport).filter(ClientReport.event_id.in_(ev_ids)).delete(synchronize_session=False)
             s.query(Alarm).filter(Alarm.event_id.in_(ev_ids)).update({"event_id": None}, synchronize_session=False)
             s.query(Event).filter(Event.id.in_(ev_ids)).delete(synchronize_session=False)
@@ -3627,27 +3640,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not storage.exists(path):
             raise HTTPException(409, "El clip no llegó al almacenamiento")
         old = ev.clip_path
+        replaced = bool(old) and old != path
         ev.clip_path, ev.clip_source = path, body.source
-        # (la versión cambia con el archivo: el mismo clip registrado dos veces, por un reintento, es el mismo)
-        meta = {**(ev.meta or {}), "clip_rev": clip_rev(ev) + 1 if old != path else max(1, clip_rev(ev))}
+        # (la versión cambia con el archivo: el mismo clip registrado dos veces, por un reintento, es el mismo; un
+        # reemplazo de un clip registrado sin versión, de antes del 15 dic, pasa a 2: si no, la app usaría lo bajado)
+        meta = {**(ev.meta or {}), "clip_rev": max(clip_rev(ev), 1) + 1 if replaced else max(1, clip_rev(ev))}
         if body.offset_s is not None:
             meta["clip_offset_s"] = round(body.offset_s, 2)
+        elif replaced:
+            meta.pop("clip_offset_s", None)  # (el segundo era del clip anterior: la app lo estima)
         ev.meta = meta
         s.flush()
         join_clip_group(s, ev)
-        s.commit()
-        # Lo que sigue no puede hacer fallar el pedido: el clip ya quedó, y la máquina lo reintentaría entero.
-        if old and old != path:
+        drop_now = False
+        if replaced:  # el anterior se borra en 15 minutos (en la misma transacción: si no, quedaría para siempre)
             try:
-                s.add(StaleFile(path=old))
-                s.commit()
-            except Exception:  # noqa: BLE001 - (sin la tabla, o la base ocupada: se borra ya, como antes)
-                s.rollback()
+                with s.begin_nested():
+                    s.add(StaleFile(path=old))
+            except Exception:  # noqa: BLE001 - (sin la tabla todavía: se borra ya, como antes)
                 log.warning("No se pudo anotar el clip anterior de la alerta %s para borrarlo después", ev.id)
-                try:
-                    storage.remove([old])
-                except Exception:  # noqa: BLE001
-                    log.warning("No se pudo borrar el clip anterior de la alerta %s", ev.id)
+                drop_now = True
+        s.commit()
+        if drop_now:
+            try:
+                storage.remove([old])
+            except Exception:  # noqa: BLE001
+                log.warning("No se pudo borrar el clip anterior de la alerta %s", ev.id)
+        # Lo que sigue no puede hacer fallar el pedido: el clip ya quedó, y la máquina lo reintentaría entero.
         try:  # (`clips_rev` del estado: la app de quien está mirando esta alerta la vuelve a pedir y ve el clip)
             set_setting(s, "clips_rev", secrets.token_hex(6))  # (un valor nuevo cada vez: dos a la vez no se pisan)
             s.commit()
@@ -3665,10 +3684,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 .order_by(StaleFile.id).limit(limit).all())
         if not rows:
             return 0
-        storage.remove([r.path for r in rows])
+        paths = {r.path for r in rows}
+        # (por las dudas: un archivo que vuelve a ser el clip de una alerta no se borra, solo se olvida)
+        in_use = {p for (p,) in s.query(Event.clip_path).filter(Event.clip_path.in_(sorted(paths)))}
+        try:
+            storage.remove(sorted(paths - in_use), strict=True)
+        except StorageError as exc:  # quedan anotados: se prueba la vuelta siguiente
+            s.rollback()
+            log.warning("No se pudieron borrar los clips reemplazados (se reintenta): %s", exc)
+            return 0
         s.query(StaleFile).filter(StaleFile.id.in_([r.id for r in rows])).delete(synchronize_session=False)
         s.commit()
-        return len(rows)
+        return len(paths - in_use)
 
     @app.post("/api/agent/cameras/{cam_id}/preview")
     def agent_preview(cam_id: int, image: UploadFile = File(...), ag: Agent = Depends(current_agent),
@@ -5353,12 +5380,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception:  # noqa: BLE001 - no puede frenar los avisos del sistema
                 s.rollback()
                 log.exception("No se pudieron juntar las alertas del mismo video")
-        try:  # los clips que armó la máquina y que el del grabador ya reemplazó
+        out = watch_once(s)  # (primero: su commit suelta el candado; la limpieza, que también hace commit, después)
+        try:  # los clips que armó la máquina y que el del grabador ya reemplazó (dos vueltas a la vez no se pisan)
             purge_stale_files(s)
         except Exception:  # noqa: BLE001 - no puede frenar los avisos del sistema
             s.rollback()
             log.exception("No se pudieron borrar los clips reemplazados")
-        return watch_once(s)
+        return out
 
     @app.get("/api/system/watch")
     def system_watch(_: User = Depends(admin_only), s=Depends(db)) -> dict:
