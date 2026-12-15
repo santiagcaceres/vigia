@@ -650,6 +650,68 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   andando. **Arreglo:** `agent/__init__.py` → `tls_certs()` al importar el agente: `SSL_CERT_FILE` = los del sistema
   (`/etc/ssl/certs/ca-certificates.crt`…) o los de certifi (la app de Windows), si no estaba fijado. Las máquinas lo toman
   al actualizarse; la app, con una versión nueva. Prueba: `tests/test_tls_videos.py`.
+- **El clip del grabador se pide más tarde y reemplaza al de la máquina (15 dic, el dueño: «si llega más nítido,
+  probá esperar, 2 minutos, luego 3 y así hasta que llegue fluido, siempre con la IA aplicada»; app 1.60.0).**
+  - **Por qué.** Los grabadores casi nunca entregan lo que grabaron hace segundos (pedido a los 15 s: 10 a 23 %) y
+    casi siempre lo de hace minutos (82 a 98 %): 4 de cada 5 alertas quedaban con el clip que arma la máquina (el
+    momento correcto, pero unas 5 imágenes por segundo: se ve «a saltos»).
+  - **Cómo quedó.** La alerta sale **enseguida** con el clip de la máquina (antes esperaba al grabador unos 25 s). El
+    del grabador se pide después, en una cola aparte, y cuando llega y coincide (`core/cotejo.py`) **reemplaza** al
+    otro: la web, el aviso al cliente y la app pasan a mostrar ese.
+    - **Máquinas** (`agent/worker.py`: `_make_clip` → `_ask_recorder` → `RecorderJob` → `_recorder_round`;
+      `agent/grabador.py`: `Later`, `waits`). Se le pide al minuto de terminado el tramo y, si no lo entregó, a los
+      2, 3, 4, 5, 7 y 10 minutos (`WAITS`; `VIGIA_NVR_ESPERAS="120,180,300"` = otra escalera; `"15"` = un solo
+      pedido a los 15 s, como antes). Se vuelve a pedir solo si el último pedido **no entregó nada**; si entregó
+      otro momento o no se pudo comparar, queda el de la máquina. La lógica de los relojes corridos
+      (`Recorder.judge` / `next_shift`) es la de siempre, una vez por pedido.
+    - `Later`: un reloj y 2 hilos por proceso (`VIGIA_NVR_HILOS`) que no ocupan los 8 hilos de los clips; menos
+      transmisiones abiertas a la vez en el grabador del cliente que antes. A lo sumo 150 clips esperando por
+      proceso (`MAX_PENDING`; con más, los nuevos no se piden: «sin pedir N» en el estado). Un pedido que sale
+      tarde saltea las esperas que ya pasaron. Del buffer se guarda solo la referencia para comparar
+      (`cotejo.Reference`, ~0,3 MB por clip), no los cuadros.
+    - **Un canal que no entrega nunca** (Ancap «caja», 0 de 1343): con 5 alertas seguidas sin nada en ningún pedido
+      (`REST_AFTER`), esa cámara no le pide por 30 min, 1 h, 2 h… hasta 6 h (`_nvr_nothing`; estado `no_entrega`,
+      la app lo explica en el detalle de la cámara).
+    - **Cola de envío** (`agent/outbox.py`): el reemplazo va en `outbox/<uuid>-g/` y se sube recién cuando la
+      alerta terminó de subirse; lo que quedó a medio bajar se borra al arrancar. Al reiniciarse el proceso, los
+      pedidos pendientes se pierden (esas alertas quedan con el clip de la máquina).
+    - **Servidor.** `clip-upload` y `clip-done` aceptan `replace`: el reemplazo va a otro archivo
+      (`…/{uuid}-g.mp4`). `events.meta.clip_rev` (1 = primer clip, 2 = reemplazado; viaja como `clip_rev`) y el
+      link lleva la versión (`/api/events/{id}/clip?v=2`), porque el navegador guarda 10 minutos a dónde llevaba el
+      de antes. El archivo anterior se borra 15 minutos después (tabla `stale_files`, `SCHEMA_VERSION`
+      2026-12-15.1; `purge_stale_files`, en el cron de cada 5 minutos y en la limpieza diaria). `clips_rev` en la
+      respuesta de `/api/agent/status` (solo a la PC de un usuario) cambia con cada clip que llega.
+    - **App 1.60.0** («siempre con la IA»). El clip bajado y lo que analizó la IA van por versión del clip
+      (`alerta_video.clip_key`, `AlertPlayer.key`). Con «Alertas» a la vista, cuando a la alerta elegida le llega su
+      clip (o el del grabador), la app la vuelve a pedir (`_clips_changed` → `_refresh_alert` → `_clip_update`), lo
+      baja y la IA de la PC lo analiza de nuevo; queda en el mismo momento que se estaba mirando (`_clip_swap`,
+      `resume`). Con el video corriendo (o guardándose) no se corta: se cambia al pausar o al terminar. Arriba dice
+      «Video del grabador.» o «Video armado por la máquina: si el grabador entrega el suyo (más fluido), se cambia
+      solo en unos minutos.». Una alerta elegida antes de que llegara su clip ahora lo muestra sola cuando llega.
+      El detalle de la cámara en «Clientes» dice cuántas alertas llevan el video del grabador y a qué espera lo
+      entregó (`nvr_fluid_text`). Una app 1.59 o anterior muestra el clip que haya bajado primero (el momento de la
+      alerta le puede quedar corrido un par de segundos).
+  - **Para mirarlo.** `nvr_wait` por cámara: «fluidos 34/40 · 1m 30/40 · 2m 3/9» (clips que terminaron con el video
+    del grabador de los que se le pidieron; y a cada espera, entregados de pedidos). `nvr_n`: el cuarto número
+    ahora cuenta **pedidos** sin entregar (varios por clip). `select c->>'camera_id', c->>'nvr', c->>'nvr_n',
+    c->>'nvr_wait', c->>'nvr_fail' from agents a, json_array_elements(a.last_status->'cameras') c where
+    c->>'nvr_wait' is not null`. En la máquina: `deploy/aws/TIGO.md` («El clip del grabador se pide más tarde»).
+  - **Costo** (estimado con los datos del 12 al 15 dic: ~880 alertas por día en cámaras con «clip del grabador»,
+    21 % con el clip del grabador; ese pesa 1,69 MB y el de la máquina 0,2).
+    - AWS: si ~85 % pasan a llevar el del grabador, ~3 GB más por día por el NAT de Tigo (~1 GB de subida y ~2 de
+      bajada del grabador, esto último sin medir) ≈ US$ 4 a 7 por mes a precio de lista. El 15 dic se le había
+      dicho ~2 al dueño: estaba calculado con clips más livianos. Sin más máquina (~0,03 procesadores de promedio).
+    - Supabase (plan Pro, 100 GB de archivos incluidos): el 15 dic había 30 GB y crecía 0,8 GB por día; con esto,
+      ~1,8 GB por día → con los 60 días de `RETENTION_DAYS`, ~105 GB: **en unos dos meses toca lo incluido**
+      (excedente: US$ 0,021 por GB por mes; con «Spend Cap» prendido no cobra pero puede restringir el proyecto).
+      Antes de eso, decidir: menos días de retención, el clip del grabador más chico (`max_width` 1280 → 960 en
+      `transcode_h264`) o habilitar el excedente.
+  - **Probado.** `tests/test_clip_del_grabador.py` (la escalera, el descanso, los relojes corridos con varios
+    pedidos, la cola llena), `tests/test_clip_fluido.py` (el servidor, la pestaña «Alertas» con Tk y, de punta a
+    punta, cola de la máquina → servidor → app) y con procesos de verdad (`tests/test_e2e_rtsp.py` con
+    `MEDIAMTX=<mediamtx>`: alerta → clip de la máquina → el del «grabador» lo reemplaza). **Nunca con un grabador
+    real:** no se sabe a qué espera entregan (los datos eran 15 s: 10-23 %; 5 min: 82-98 %); `nvr_wait` lo va a
+    decir desde el 16 dic.
 - **«Marca personas donde no hay nadie»: el clip del grabador mostraba otro momento (14 dic, el dueño: «seguimos
   teniendo muchas falsas alertas, marcando personas donde no hay nadie»; app 1.59.1).**
   - **Qué era.** Las alertas eran de personas de verdad; lo que estaba mal era el video. Datos:
@@ -801,10 +863,8 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
         (`core.clips.failure_reason`, `cameras.download_failure`: lo que contestó el equipo —«404 Not Found», «453
         Not Enough Bandwidth», «401 Unauthorized»—, «sin respuesta», «nada» = abrió y no mandó video de ese rato,
         «corto» = menos de la mitad, «tardó más de 120 s»), y el estado los cuenta por grabador (`nvr_fail`).
-        **Mirarlo el 16 dic.** Si dice «nada» o «corto», lo que sigue es pedirlo más tarde (`VIGIA_NVR_DELAY`, hoy
-        15 s; o reintentar una vez al minuto): los clips fluidos pasarían de ~15 % a ~90 %, a cambio de que el clip
-        llegue ~1 min más tarde a «Alertas» y de ~1,5 GB más por día por el NAT de Tigo (unos US$ 2 por mes al
-        precio de lista de AWS). Sin hacer: es decisión del dueño (cambia cuándo llega el clip y suma ese costo).
+        **Hecho el 15 dic** (el dueño lo aprobó): el clip se le pide más tarde, hasta que lo entrega, y reemplaza
+        al de la máquina (ver «El clip del grabador se pide más tarde…», con el costo recalculado).
     - **Probado el 15 dic: el grabador adelantado de la farmacia se corrigió solo.** Con `nvr_clips` prendido de
       nuevo en Gondolas 1 (211) y Salón (214) desde las 10:25 (las dos en la misma parte de la máquina, con el código
       del 14 dic):

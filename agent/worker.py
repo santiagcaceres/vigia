@@ -9,6 +9,7 @@ import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from time import thread_time  # (aparte de `time`: las pruebas cambian ese reloj por uno de mentira)
@@ -38,8 +39,7 @@ os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stime
 
 PREVIEW_EVERY_SECONDS = 300
 METRICS_EVERY_SECONDS = 300  # cada cuánto se mandan las métricas (gente, tiempos, vehículos) al servidor
-# el NVR tarda unos segundos en tener disponible lo recién grabado
-NVR_WRITE_DELAY_SECONDS = float(os.getenv("VIGIA_NVR_DELAY", "15"))
+# (el grabador tarda en tener disponible lo recién grabado: el clip se le pide más tarde, `grabador.waits`)
 
 
 DISPLAY_INTERVAL = 0.1  # la ventana de la PC central no necesita más de 10 cuadros por segundo
@@ -337,6 +337,25 @@ class MediaClock:
         return self.t
 
 
+@dataclass
+class RecorderJob:
+    """Un clip que se le pide al grabador más tarde: la alerta ya salió con el que arma la máquina, y si el grabador
+    entrega el suyo (y muestra lo mismo), lo reemplaza. No guarda los cuadros del buffer: solo lo que hace falta para
+    pedir el tramo, compararlo (`ref`) y ubicar cada alerta adentro."""
+    uuid: str  # la alerta dueña del clip
+    alerts: list  # de cada alerta del clip: (uuid, su segundo en el reloj del análisis o None)
+    start: datetime  # el tramo, con la hora de la máquina
+    end: datetime
+    start_ts: float  # el comienzo del tramo en el reloj del análisis
+    top: float  # cuánto dura
+    spots: list  # el momento y el recuadro de cada alerta: ahí también tiene que coincidir
+    ref: object  # lo que analizó la máquina (`cotejo.Reference`), o None si no se compara
+    check: bool
+    waits: tuple  # cuándo se le pide, en segundos desde que terminó el tramo
+    delivered: bool = False  # el grabador entregó algo (lo que sea) en algún pedido
+    asked: int = 0  # cuántas veces se le pidió
+
+
 class CameraWorker:
     """Un hilo por cámara: lee el stream, analiza, guarda eventos y clips en la cola."""
 
@@ -398,6 +417,11 @@ class CameraWorker:
         self.client = client
         self.clip_pool = clip_pool
         self._findings: dict[str, Finding] = {}
+        # el clip del grabador de esta cámara: alertas seguidas en las que no entregó nada en ningún pedido, cuántas
+        # veces ya descansó por eso y hasta cuándo no se le pide (¿ese canal no se graba?)
+        self._nvr_empty = 0
+        self._nvr_rests = 0
+        self._nvr_rest_until = 0.0
         # reloj del análisis: sigue corriendo entre reconexiones. Si volviera a cero, el buffer de clips, los clips
         # abiertos y el seguimiento esperarían a que alcanzara al viejo, guardando cuadros mientras tanto (27 oct:
         # la máquina de Google llegó a 13,7 GB con 5 cámaras de Hik-Connect, que se reconectan seguido)
@@ -878,27 +902,12 @@ class CameraWorker:
             self.clip_pool.submit(self._make_clip, c, f, others)
 
     def _make_clip(self, c: ClipReady, f: Finding | None, others: list | None = None) -> None:
-        """Arma el clip de la alerta `c.uuid` y lo comparte con las otras alertas que cayeron adentro (`c.also`): un
-        solo video (bajado del grabador una vez), cada alerta con su segundo."""
+        """Arma el clip de la alerta `c.uuid` con lo que analizó la máquina y lo comparte con las otras alertas que
+        cayeron adentro (`c.also`): sale enseguida. Si la cámara baja el clip del grabador, se le pide más tarde
+        (`_ask_recorder`: recién grabado casi nunca lo entrega) y, cuando llega, reemplaza a este."""
         out = self.outbox.clip_path(c.uuid)
         alerts = [(c.uuid, f)] + list(others or [])
         try:
-            ref = next((x for _u, x in alerts if x is not None and x.wall_time is not None), None)
-            if self.hik.nvr_clips and ref is not None and not self.hik.source_url:
-                try:
-                    lag = self._recorder_clip(c, alerts, ref, out)
-                except Exception:  # (lo del grabador no puede dejar a la alerta sin clip)
-                    log.exception("[%s] no se pudo bajar o comprobar el clip del grabador: va el de la máquina",
-                                  self.name)
-                    Path(out).unlink(missing_ok=True)
-                    lag = None
-                if lag is not None:
-                    # (el tramo del grabador arranca donde el del buffer: cada alerta, tantos segundos después, más lo
-                    # que el grabador lo muestra corrido)
-                    top = max(0.0, c.end_ts - c.start_ts)
-                    self._clips_done(alerts, out, "nvr",
-                                     lambda x: round(min(top, max(0.0, x.ts - c.start_ts + lag)), 2))
-                    return
             if write_mp4(c.frames, out):
                 # en qué segundo del clip está cada alerta: la app lo marca en la barra del reproductor
                 self._clips_done(alerts, out, "buffer", lambda x: video_offset(c.frames, x.ts))
@@ -909,52 +918,164 @@ class CameraWorker:
             log.exception("[%s] no se pudo generar el clip %s", self.name, c.uuid)
             for u, _x in alerts:
                 self.outbox.clip_done(u, None)
+        try:
+            self._ask_recorder(c, alerts)
+        except Exception:  # (lo del grabador no puede dejar a la alerta sin clip: ya tiene el de la máquina)
+            log.exception("[%s] no se pudo dejar pedido el clip del grabador: queda el de la máquina", self.name)
 
-    def _recorder_clip(self, c: ClipReady, alerts: list, ref: Finding, out: Path) -> float | None:
-        """Baja del grabador el tramo del clip (el mismo que cubre el del buffer) a `out` y comprueba que muestre lo que
-        analizó la máquina (`agent/grabador.py`: 14 dic, un grabador con el reloj corrido entregaba otro momento y en
-        la app se veía el recuadro de la alerta sobre un lugar vacío). Devuelve cuántos segundos más tarde aparece ahí
-        cada momento (para el segundo de cada alerta), o None si el grabador no lo entregó o entregó otra cosa: la
-        alerta lleva el clip que arma la máquina."""
+    def _ask_recorder(self, c: ClipReady, alerts: list) -> None:
+        """Deja pedido el clip del grabador (el mismo tramo que cubre el de la máquina) para más tarde: al minuto de
+        terminado y, si no lo entrega, a los 2, a los 3… (`grabador.waits`). De los cuadros que analizó la máquina se
+        guarda solo la referencia para compararlo (`cotejo.reference`)."""
+        ref = next((x for _u, x in alerts if x is not None and x.wall_time is not None), None)
+        if not self.hik.nvr_clips or ref is None or self.hik.source_url:
+            return
+        if time.monotonic() < self._nvr_rest_until:
+            return  # (este canal viene sin entregar nada: por un rato no se le pide)
         check = grabador.enabled()
         rec = grabador.recorder_of(self.hik)
-        if check and not rec.allowed():
-            return None  # (venía entregando otro momento, o rechazó la bajada: por un rato no se le baja nada)
+        if not rec.allowed():
+            return  # (venía entregando otro momento, o rechazó la bajada: por un rato no se le baja nada)
+        if grabador.later().full():
+            rec.skipped()  # (demasiados pedidos esperando: los grabadores tardan en contestar)
+            return
         start = ref.wall_time - timedelta(seconds=ref.ts - c.start_ts)
         last = max(x.ts for _u, x in alerts if x is not None)
         end = ref.wall_time + timedelta(seconds=max(last + self.clip_post, c.end_ts) - ref.ts)
-        wait = (end - datetime.now(self.hik.tz)).total_seconds() + NVR_WRITE_DELAY_SECONDS
-        if wait > 0:
-            self._stop.wait(wait)
-        if not check:
-            return 0.0 if download_nvr_clip(self.hik, start, end, out) else None
         # de cada alerta, su momento y el recuadro de la persona: ahí también tiene que coincidir lo que se mueve
         spots = [(x.ts - c.start_ts, (x.bbox[0] / x.frame_size[0], x.bbox[1] / x.frame_size[1],
                                       x.bbox[2] / x.frame_size[0], x.bbox[3] / x.frame_size[1]))
                  for _u, x in alerts if x is not None and len(x.bbox) == 4 and min(x.frame_size) > 0]
-        shift, tried = rec.shift, []  # (lo probado con este clip: con cuánto corrimiento y si el grabador entregó algo)
+        job = RecorderJob(uuid=c.uuid, alerts=[(u, x.ts if x is not None else None) for u, x in alerts],
+                          start=start, end=end, start_ts=c.start_ts, top=max(0.0, c.end_ts - c.start_ts), spots=spots,
+                          ref=cotejo.reference(c.frames, c.start_ts) if check else None, check=check,
+                          waits=grabador.waits())
+        self._later(job, 0)
+
+    def _now(self) -> datetime:
+        """La hora de la máquina, en la zona del local (aparte: las pruebas la cambian por una de mentira)."""
+        return datetime.now(self.hik.tz)
+
+    def _later(self, job: RecorderJob, k: int) -> None:
+        """El pedido número `k` del clip `job`: cuando el tramo lleve terminado `job.waits[k]` segundos."""
+        delay = (job.end - self._now()).total_seconds() + job.waits[k]
+        grabador.later().submit(delay, lambda: self._recorder_round(job, k))
+
+    def _recorder_round(self, job: RecorderJob, k: int) -> None:
+        """Le pide al grabador el clip `job` (corre en la cola `grabador.later`, no en los hilos de los clips). Si lo
+        entrega y muestra lo que analizó la máquina, reemplaza al de la máquina; si no lo entregó, se vuelve a pedir
+        en la espera siguiente; si entregó otra cosa o se acabaron las esperas, queda el de la máquina."""
+        rec = grabador.recorder_of(self.hik)
+        lag, again, asked = None, False, False
+        try:
+            if not (self._stop.is_set() or not self.hik.nvr_clips or self.hik.source_url
+                    or time.monotonic() < self._nvr_rest_until or not rec.allowed()):
+                out = self.outbox.replacement_path(job.uuid)
+                job.asked += 1
+                lag, again, got = self._recorder_clip(job, out, rec)
+                asked = True
+                job.delivered = job.delivered or got
+                rec.waited(job.waits[k], got)
+                if lag is not None:
+                    self._clips_replaced(job, out, lag)
+                    log.info("[%s] llegó el clip del grabador (pedido a los %s de terminado): reemplaza al de la "
+                             "máquina", self.name, grabador.wait_name(job.waits[k]))
+        except Exception:  # (bajar o comparar falló por lo que sea: la alerta ya tiene el clip de la máquina)
+            log.exception("[%s] no se pudo bajar o comprobar el clip del grabador: queda el de la máquina", self.name)
+            lag, again = None, False
+        if lag is not None:
+            rec.clip_result(True)
+            self._nvr_empty = self._nvr_rests = 0
+            return
+        for u, _ts in job.alerts:  # (lo que haya quedado a medio bajar)
+            self.outbox.replacement_cancel(u)
+        if again and not self._stop.is_set():
+            # no lo entregó: capaz que más tarde sí. La espera que sigue (las que ya pasaron, porque este pedido
+            # salió tarde o tardó, se saltean: pedirlo de nuevo enseguida no cambia nada)
+            age = (self._now() - job.end).total_seconds()
+            nxt = next((i for i in range(k + 1, len(job.waits)) if job.waits[i] > age + 1.0), None)
+            if nxt is not None:
+                return self._later(job, nxt)
+        if job.asked:  # (el clip quedó con el video de la máquina)
+            rec.clip_result(False)
+        if job.delivered:
+            self._nvr_empty = 0
+        elif asked and again:  # se acabaron las esperas y no entregó nada, nunca
+            log.info("[%s] el grabador no entregó el clip (se le pidió %d veces, la última a los %s de terminado): "
+                     "queda el de la máquina", self.name, job.asked, grabador.wait_name(job.waits[k]))
+            self._nvr_nothing()
+
+    def _nvr_nothing(self) -> None:
+        """El grabador no entregó nada del clip de una alerta de esta cámara, en ningún pedido. Con `REST_AFTER`
+        seguidas así (15 dic: Ancap «caja», 0 de 1343: ¿ese canal no se graba?) no se le pide más por un rato, cada
+        vez más largo: no se le abren transmisiones al grabador del cliente para nada."""
+        now = time.monotonic()
+        if now < self._nvr_rest_until:
+            return  # (ya está descansando: son los clips que quedaban pedidos)
+        self._nvr_empty += 1
+        if self._nvr_empty < grabador.REST_AFTER:
+            return
+        rest = min(grabador.REST_S * (2 ** self._nvr_rests), grabador.REST_MAX_S)
+        self._nvr_rest_until, self._nvr_rests = now + rest, self._nvr_rests + 1
+        self._nvr_empty = grabador.REST_AFTER - 1  # (al volver, con una sola que no llegue descansa de nuevo)
+        log.warning("[%s] el grabador no entregó la grabación de las últimas alertas de esta cámara, ni esperando "
+                    "(¿ese canal no se graba?); por %.0f min no se le pide: las alertas llevan el clip de la máquina",
+                    self.name, rest / 60)
+
+    def _recorder_clip(self, job: RecorderJob, out: Path, rec) -> tuple[float | None, bool, bool]:
+        """Un pedido al grabador del tramo de `job`, a `out`, comprobando que muestre lo que analizó la máquina
+        (`agent/grabador.py`: 14 dic, un grabador con el reloj corrido entregaba otro momento y en la app se veía el
+        recuadro de la alerta sobre un lugar vacío). Devuelve (cuántos segundos más tarde aparece ahí cada momento, o
+        None si no sirve; si conviene volver a pedirlo más tarde, porque lo último que se pidió no llegó; si el
+        grabador entregó algo)."""
+        if not job.check:
+            got = download_nvr_clip(self.hik, job.start, job.end, out)
+            if not got:
+                why = download_failure()
+                rec.missed(why)
+                if why.startswith(("401", "403")):
+                    rec.deny()
+                    return None, False, False
+            return (0.0 if got else None), not got, got
+        shift, tried, delivered = rec.shift, [], False  # (lo probado en este pedido: corrimiento y si entregó algo)
         while shift is not None and not self._stop.is_set():
             move = timedelta(seconds=shift)
-            got = download_nvr_clip(self.hik, start + move, end + move, out)
-            res = cotejo.compare(c.frames, c.start_ts, out, spots=spots) if got else None
+            got = download_nvr_clip(self.hik, job.start + move, job.end + move, out)
+            res = cotejo.compare(job.ref, job.start_ts, out, spots=job.spots) if got else None
             if res is not None and rec.judge(shift, res):
-                return res.lag if res.ok else 0.0
+                return (res.lag if res.ok else 0.0), False, True
             Path(out).unlink(missing_ok=True)
             tried.append((shift, res is not None))
             if res is not None:
-                log.info("[%s] el clip del grabador no se usa (%s; parecido %.2f): la alerta lleva el de la máquina",
+                delivered = True
+                log.info("[%s] el clip del grabador no se usa (%s; parecido %.2f): queda el de la máquina",
                          self.name, res.why or "no coincide", res.score)
                 if res.ok is None:
-                    return None  # (no se pudo comparar: probar otro momento no lo arregla)
+                    return None, False, True  # (no se pudo comparar: pedirlo de nuevo no lo arregla)
             else:
                 why = download_failure()
                 rec.missed(why)
                 if why.startswith(("401", "403")):
                     rec.deny()  # (rechazó la bajada: insistir puede hacer que bloquee a la máquina)
-                    return None
-            # ¿algo más para probar con este clip? (lo que dice el reloj del grabador, lo que había coincidido antes)
+                    return None, False, delivered
+            # ¿algo más para probar ahora? (lo que dice el reloj del grabador, lo que había coincidido antes)
             shift = rec.next_shift(tried, lambda: grabador.hints_of(self.hik, rec=rec))
-        return None
+        return None, bool(tried) and not tried[-1][1], delivered
+
+    def _clips_replaced(self, job: RecorderJob, out: Path, lag: float) -> None:
+        """El clip del grabador `out` reemplaza al de la máquina en cada alerta del clip: la primera lo tiene en su
+        lugar, las demás un enlace al mismo archivo, y cada una su segundo (el tramo del grabador arranca donde el
+        del buffer: tantos segundos después, más lo que el grabador lo muestra corrido)."""
+        for u, _ts in job.alerts[1:]:  # (antes de avisar que está listo: la cola lo sube y borra la carpeta)
+            dst = self.outbox.replacement_path(u)
+            try:
+                dst.unlink(missing_ok=True)
+                os.link(out, dst)
+            except OSError:
+                shutil.copyfile(out, dst)
+        for u, ts in job.alerts:
+            offset = None if ts is None else round(min(job.top, max(0.0, ts - job.start_ts + lag)), 2)
+            self.outbox.replacement_done(u, "nvr", offset)
 
     def _nvr_status(self) -> dict:
         """Cómo vienen los clips del grabador de esta cámara, para el estado: «ok», «corregido» (su reloj está corrido
@@ -962,20 +1083,28 @@ class CameraWorker:
         ninguno), «no_coincide» o «pausa» (entrega otro momento: va el clip de la máquina), «sin_permiso» (rechazó
         la bajada); cuánto dice su propio reloj que está corrido (`nvr_clock_s`); y, para afinar la comparación con
         datos de verdad, el parecido del último clip y la cuenta de los que coincidieron, no coincidieron, no se
-        pudieron comparar y los que el grabador no entregó («12/1/3/40») desde que arrancó el proceso, con los
-        motivos que más se repiten de los que no entregó (`nvr_fail`: «nada ×31 · corto ×9»)."""
+        pudieron comparar y los pedidos que el grabador no entregó («12/1/3/40») desde que arrancó el proceso, con los
+        motivos que más se repiten de los que no entregó (`nvr_fail`: «nada ×31 · corto ×9») y a qué espera entrega
+        (`nvr_wait`: «fluidos 34/40 · 1m 30/40 · 2m 3/9»: clips que terminaron con el video del grabador de los que
+        se le pidieron, y por cada espera, entregados de pedidos). «no_entrega»: el canal de esta cámara no entregó
+        nada en las últimas alertas, ni esperando, y descansa un rato."""
         if not self.hik.nvr_clips or self.hik.source_url or not grabador.enabled():
             return {}
         rec = grabador.recorder_of(self.hik)
-        if not rec.note and not rec.n_unknown and not rec.n_missing:
+        resting = time.monotonic() < self._nvr_rest_until
+        if not (rec.note or rec.n_unknown or rec.n_missing or rec.n_clips or rec.n_skipped or resting):
             return {}
         clock = rec.clock_s()
-        return {**({"nvr": rec.note} if rec.note else {}),
+        # (un canal que no entrega nada, nunca, es de esta cámara: va primero que lo que se sabe del grabador, salvo
+        # que el grabador entero esté entregando otro momento o haya rechazado la bajada)
+        note = "no_entrega" if resting and rec.note not in ("no_coincide", "pausa", "sin_permiso") else rec.note
+        return {**({"nvr": note} if note else {}),
                 **({"nvr_shift_s": round(rec.shift)} if abs(rec.shift) >= 1 else {}),
                 **({"nvr_clock_s": round(clock)} if clock is not None else {}),
                 **({"nvr_score": rec.last_score} if rec.last_score is not None else {}),
                 "nvr_n": f"{rec.n_ok}/{rec.n_bad}/{rec.n_unknown}/{rec.n_missing}",
-                **({"nvr_fail": why} if (why := rec.fail_text()) else {})}
+                **({"nvr_fail": why} if (why := rec.fail_text()) else {}),
+                **({"nvr_wait": text} if (text := rec.wait_text()) else {})}
 
     def _clips_done(self, alerts: list, out: Path, source: str, offset_of) -> None:
         """El clip `out` (de la primera alerta) también para las demás: cada una con una copia en su lugar de la cola

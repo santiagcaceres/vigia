@@ -2,6 +2,10 @@
 
 Cada evento es una carpeta:  outbox/<uuid>/meta.json, snapshot.jpg, clip.mp4, state.json
 Si internet se corta, los eventos se acumulan y se envían al volver.
+
+El clip del grabador llega minutos después que el de la máquina (15 dic: se le pide más tarde, hasta que lo entregue)
+y lo reemplaza: va en otra carpeta, outbox/<uuid>-g/ (clip.mp4, clip.json y, cuando está listo, meta.json), que se
+sube recién cuando la alerta ya terminó de subirse.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import httpx
 log = logging.getLogger("vigia.outbox")
 
 CLIP_GIVE_UP_SECONDS = 15 * 60
+REPLACEMENT = "-g"  # (la carpeta del clip del grabador que reemplaza al de la máquina: un uuid no lleva guiones)
 
 
 class Outbox:
@@ -26,6 +31,10 @@ class Outbox:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.client = client
+        # reemplazos a medio bajar que dejó un proceso que se cerró: ya nadie los va a terminar
+        for d in self.root.glob(f"*{REPLACEMENT}"):
+            if d.is_dir() and not (d / "meta.json").exists():
+                shutil.rmtree(d, ignore_errors=True)
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -49,6 +58,28 @@ class Outbox:
             _write_json(d / "clip.json", {"source": source, **({"offset_s": offset} if offset is not None else {})})
             self._wake.set()
 
+    # ---- el clip del grabador, que llega después y reemplaza al de la máquina ----
+    def replacement_path(self, uuid: str) -> Path:
+        """Dónde bajar el clip del grabador de la alerta `uuid` (la carpeta no se sube hasta `replacement_done`)."""
+        d = self.root / f"{uuid}{REPLACEMENT}"
+        d.mkdir(parents=True, exist_ok=True)
+        return d / "clip.mp4"
+
+    def replacement_done(self, uuid: str, source: str, offset: float | None = None) -> None:
+        """El clip de `replacement_path(uuid)` está listo: se sube y reemplaza al que tenía la alerta."""
+        d = self.root / f"{uuid}{REPLACEMENT}"
+        if not (d / "clip.mp4").exists():
+            return
+        _write_json(d / "clip.json", {"source": source, **({"offset_s": offset} if offset is not None else {})})
+        _write_json(d / "meta.json", {"uuid": uuid, "replace": True, "queued_at": time.time()})
+        self._wake.set()
+
+    def replacement_cancel(self, uuid: str) -> None:
+        """No hubo clip del grabador (o todavía no): la carpeta a medio bajar se borra."""
+        d = self.root / f"{uuid}{REPLACEMENT}"
+        if not (d / "meta.json").exists():  # (uno ya listo para subir no se toca)
+            shutil.rmtree(d, ignore_errors=True)
+
     # ---- envío ----
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, name="outbox", daemon=True)
@@ -61,7 +92,8 @@ class Outbox:
             self._thread.join(10)
 
     def pending(self) -> int:
-        return sum(1 for d in self.root.iterdir() if d.is_dir())
+        """Lo que falta subir (un clip del grabador a medio bajar todavía no es algo para subir)."""
+        return sum(1 for d in self.root.iterdir() if d.is_dir() and (d / "meta.json").exists())
 
     def _loop(self) -> None:
         backoff = 2.0
@@ -87,6 +119,20 @@ class Outbox:
         for d in dirs:
             state = _read_json(d / "state.json") or {}
             meta = _read_json(d / "meta.json")
+            if meta is None:
+                continue
+            if meta.get("replace"):  # el clip del grabador de una alerta que ya se subió con el de la máquina
+                if (self.root / str(meta["uuid"])).exists():
+                    continue  # (la alerta todavía no terminó de subirse: después)
+                clip_info = _read_json(d / "clip.json") or {}
+                clip = d / "clip.mp4"
+                if clip_info.get("source") and clip.exists():
+                    offset = clip_info.get("offset_s")
+                    self.client.put_clip(meta["uuid"], clip, clip_info["source"], replace=True,
+                                         **({"offset": offset} if isinstance(offset, (int, float)) else {}))
+                shutil.rmtree(d, ignore_errors=True)
+                done += 1
+                continue
             if not state.get("posted"):
                 self.client.post_event(meta, (d / "snapshot.jpg").read_bytes())
                 state["posted"] = True
@@ -253,14 +299,18 @@ class ServerClient:
             return {}
         return r.json()
 
-    def put_clip(self, uuid: str, path: Path, source: str, offset: float | None = None) -> None:
-        """Sube el clip. `offset`: en qué segundo del clip está la alerta (un servidor viejo lo ignora)."""
-        r = self.http.post(f"/api/agent/events/{uuid}/clip-upload")
+    def put_clip(self, uuid: str, path: Path, source: str, offset: float | None = None,
+                 replace: bool = False) -> None:
+        """Sube el clip. `offset`: en qué segundo del clip está la alerta (un servidor viejo lo ignora). `replace`: es
+        el clip del grabador, que reemplaza al que la alerta ya tenía (va a otro archivo; el servidor borra el
+        anterior. Un servidor viejo lo ignora y lo pisa en el mismo archivo)."""
+        extra = {"replace": True} if replace else {}
+        r = self.http.post(f"/api/agent/events/{uuid}/clip-upload", **({"json": extra} if extra else {}))
         if self._rejected(r, f"el clip {uuid}"):
             return
         info = r.json()
         self.upload(info["upload_url"], path, info.get("content_type", "video/mp4"))
-        body = {"source": source, **({"offset_s": offset} if offset is not None else {})}
+        body = {"source": source, **({"offset_s": offset} if offset is not None else {}), **extra}
         r = self.http.post(f"/api/agent/events/{uuid}/clip-done", json=body)
         self._rejected(r, f"el clip {uuid}")
 

@@ -29,11 +29,20 @@ le vuelve a preguntar por la página en un día (`PAGE_DENIED_S`; queda la cabec
 grabador rechaza la bajada con 401 o 403 no se le baja nada por `DENIED_S`.
 
 `VIGIA_COTEJO=no` vuelve a lo de antes (usar el clip del grabador sin comparar).
+
+**Se le pide más tarde, hasta que lo entregue (15 dic, el dueño: «probá esperar, 2 minutos, luego 3 y así hasta que
+llegue fluido»).** Los grabadores casi nunca entregan lo que grabaron hace segundos (pedido a los 15 s: 10 a 23 %; el
+mismo grabador, lo de hace 5 minutos: 82 a 98 %). Ahora la alerta sale enseguida con el clip que arma la máquina y el
+del grabador se pide después, en una cola aparte (`Later`: no ocupa los hilos de los clips): al minuto de terminado el
+tramo, a los 2, a los 3… (`waits`, `VIGIA_NVR_ESPERAS`), hasta que lo entregue; cuando llega y coincide, reemplaza al
+de la máquina. Una cámara cuyo canal no entrega nunca (`REST_AFTER` alertas seguidas sin nada) descansa un rato.
 """
 from __future__ import annotations
 
+import heapq
 import logging
 import os
+import queue
 import re
 import socket
 import threading
@@ -42,6 +51,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 log = logging.getLogger("vigia.grabador")
+_LOCK = threading.Lock()
 
 TRUST_AFTER = 2  # clips seguidos que coincidieron: desde ahí, si un clip no se puede comparar, se le cree
 PAUSE_AFTER = 3  # clips seguidos que no coincidieron: se deja de bajarle a ese grabador...
@@ -58,10 +68,110 @@ REFUTE_S = HINT_EVERY_S  # el pedido de siempre mostró otro momento: como prueb
 REFUTE_LONG_S = 6 * 3600.0  # ...y una prueba (lo que dice su reloj, lo de antes) que mostró otro momento, por este
 PAGE_DENIED_S = 24 * 3600.0  # la página rechazó el usuario: no se le vuelve a preguntar por ahí en un día
 DENIED_S = 6 * 3600.0  # el grabador rechazó la bajada (401 o 403): no se le baja nada por este rato
+# Cuándo se le pide el tramo al grabador, en segundos desde que terminó: al minuto y, si no lo entregó, a los 2, 3, 4,
+# 5, 7 y 10 minutos. `VIGIA_NVR_ESPERAS="15"` = un solo pedido a los 15 s (lo de antes del 15 dic).
+WAITS = (60.0, 120.0, 180.0, 240.0, 300.0, 420.0, 600.0)
+MAX_WAITS = 12
+MAX_WAIT_S = 3600.0
+REST_AFTER = 5  # alertas seguidas de una cámara sin que el grabador entregue nada en ningún pedido: descansa...
+REST_S = 30 * 60.0  # ...este rato (se duplica cada vez que vuelve a pasar, hasta REST_MAX_S)
+REST_MAX_S = 6 * 3600.0
+WORKERS = 2  # bajadas del grabador a la vez, por proceso (`VIGIA_NVR_HILOS`)
+# Clips esperando su pedido al grabador, por proceso: con más que esto (los grabadores tardan en contestar y los
+# pedidos se amontonan) los clips nuevos no se piden: la alerta queda con el de la máquina. Cada uno guarda la
+# referencia para comparar (~0,3 MB).
+MAX_PENDING = 150
 
 
 def enabled() -> bool:
     return (os.getenv("VIGIA_COTEJO") or "").strip().lower() not in ("no", "0", "off", "false")
+
+
+def waits() -> tuple[float, ...]:
+    """La escalera de esperas (`VIGIA_NVR_ESPERAS`: segundos separados por coma, en orden; lo que no se entiende, la
+    de fábrica)."""
+    raw = (os.getenv("VIGIA_NVR_ESPERAS") or "").strip()
+    if not raw:
+        return WAITS
+    try:
+        out = sorted({min(MAX_WAIT_S, max(0.0, float(x))) for x in raw.replace(";", ",").split(",") if x.strip()})
+    except ValueError:
+        return WAITS
+    return tuple(out[:MAX_WAITS]) or WAITS
+
+
+def wait_name(seconds: float) -> str:
+    """«15s», «1m», «90s», «10m»: una espera, en corto (para el estado)."""
+    s = round(seconds)
+    return f"{s // 60}m" if s >= 60 and s % 60 == 0 else f"{s}s"
+
+
+class Later:
+    """Lo que se hace más tarde, en pocos hilos propios: los pedidos al grabador esperan acá (minutos) sin ocupar los
+    hilos que arman y suben los clips, y se bajan de a `workers` a la vez (menos transmisiones abiertas en el
+    grabador del cliente que antes, cuando cada alerta bajaba la suya enseguida). Los hilos son «daemon»: al cerrar el
+    programa no se espera a nadie (la alerta ya tiene el clip de la máquina)."""
+
+    def __init__(self, workers: int = WORKERS, name: str = "grabador"):
+        self.workers, self.name = max(1, int(workers)), name
+        self._heap: list[tuple[float, int, object]] = []
+        self._seq = 0
+        self._cond = threading.Condition()
+        self._ready: queue.Queue = queue.Queue()
+        self._started = False
+
+    def submit(self, delay_s: float, fn) -> None:
+        """Corre `fn()` dentro de `delay_s` segundos (o cuando haya un hilo libre)."""
+        with self._cond:
+            self._seq += 1
+            heapq.heappush(self._heap, (time.monotonic() + max(0.0, float(delay_s)), self._seq, fn))
+            if not self._started:
+                self._started = True
+                threading.Thread(target=self._clock, name=f"{self.name}-espera", daemon=True).start()
+                for i in range(self.workers):
+                    threading.Thread(target=self._work, name=f"{self.name}-{i + 1}", daemon=True).start()
+            self._cond.notify()
+
+    def size(self) -> int:
+        """Cuántos esperan su hora o un hilo libre."""
+        with self._cond:
+            return len(self._heap) + self._ready.qsize()
+
+    def full(self) -> bool:
+        """¿Hay demasiados esperando? (Los clips nuevos no se le piden al grabador.)"""
+        return self.size() >= MAX_PENDING
+
+    def _clock(self) -> None:
+        while True:
+            with self._cond:
+                while not self._heap or self._heap[0][0] > time.monotonic():
+                    self._cond.wait(None if not self._heap else max(0.01, self._heap[0][0] - time.monotonic()))
+                fn = heapq.heappop(self._heap)[2]
+            self._ready.put(fn)
+
+    def _work(self) -> None:
+        while True:
+            fn = self._ready.get()
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 - un pedido que falla no puede frenar a los demás
+                log.exception("Falló un pedido al grabador")
+
+
+_LATER: Later | None = None
+
+
+def later() -> Later:
+    """La cola de pedidos al grabador de este proceso."""
+    global _LATER
+    with _LOCK:
+        if _LATER is None:
+            try:
+                n = int(os.getenv("VIGIA_NVR_HILOS") or WORKERS)
+            except ValueError:
+                n = WORKERS
+            _LATER = Later(min(8, max(1, n)))
+        return _LATER
 
 
 _MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
@@ -228,6 +338,12 @@ class Recorder:
     n_unknown: int = 0
     n_missing: int = 0  # pedidos que el grabador no entregó (no hubo qué comparar)
     misses: dict = field(default_factory=dict)  # por qué no los entregó: motivo → cuántas veces
+    # a qué espera entrega (para elegir la escalera con datos de verdad): espera en segundos → [pedidos, entregados];
+    # y de los clips que se le pidieron, cuántos terminaron con su video
+    steps: dict = field(default_factory=dict)
+    n_clips: int = 0
+    n_fluid: int = 0
+    n_skipped: int = 0  # clips que no se le pidieron porque había demasiados pedidos esperando
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def allowed(self, now: float | None = None) -> bool:
@@ -266,6 +382,42 @@ class Recorder:
         log.warning("Grabador %s: su página rechazó el usuario al preguntarle la hora; no se le vuelve a preguntar "
                     "por ahí en %.0f h (queda la hora de su respuesta de video, que no lleva clave)", self.name,
                     PAGE_DENIED_S / 3600)
+
+    def waited(self, wait_s: float, delivered: bool) -> None:
+        """Un pedido hecho a `wait_s` segundos de terminado el tramo: ¿el grabador entregó algo?"""
+        with self.lock:
+            row = self.steps.setdefault(round(wait_s), [0, 0])
+            row[0] += 1
+            row[1] += 1 if delivered else 0
+
+    def skipped(self) -> None:
+        """Un clip que no se le pidió: había demasiados pedidos esperando en este proceso (`MAX_PENDING`)."""
+        with self.lock:
+            self.n_skipped += 1
+            first = self.n_skipped == 1
+        if first:
+            log.warning("Grabador %s: hay demasiados pedidos de clips esperando (los grabadores tardan en "
+                        "contestar); los clips nuevos quedan con el video de la máquina hasta que baje la cola",
+                        self.name)
+
+    def clip_result(self, fluid: bool) -> None:
+        """Un clip que se le pidió al grabador terminó: con su video (reemplazó al de la máquina) o sin él."""
+        with self.lock:
+            self.n_clips += 1
+            self.n_fluid += 1 if fluid else 0
+
+    def wait_text(self) -> str:
+        """Para el estado de la cámara: «fluidos 34/40 · 1m 30/40 · 2m 3/9 · 3m 1/6» (clips que terminaron con el
+        video del grabador de los que se le pidieron; y a cada espera, entregados de pedidos; «sin pedir N»: los que
+        no se pidieron por tener demasiados pedidos esperando). «» sin pedidos."""
+        with self.lock:
+            if not self.steps and not self.n_clips and not self.n_skipped:
+                return ""
+            parts = [f"fluidos {self.n_fluid}/{self.n_clips}"]
+            parts += [f"{wait_name(w)} {got}/{n}" for w, (n, got) in sorted(self.steps.items())]
+            if self.n_skipped:
+                parts.append(f"sin pedir {self.n_skipped}")
+        return " · ".join(parts)
 
     def fail_text(self) -> str:
         """Por qué no entrega, para el estado de la cámara: los motivos que más se repiten («nada ×61 · corto ×20 ·
@@ -423,7 +575,6 @@ class Recorder:
 
 
 _RECORDERS: dict[tuple[str, int], Recorder] = {}
-_LOCK = threading.Lock()
 
 
 def recorder_of(cam) -> Recorder:

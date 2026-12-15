@@ -426,7 +426,8 @@ class Agent:
         vivo», las zonas de lo que se está mirando y las pestañas se ponen al día solas (como mucho a los
         STATUS_EVERY_SECONDS, sin pedidos de más: viene en la respuesta del estado)."""
         changed: set[str] = set()
-        for key, kind in (("rev", "config"), ("alerts_rev", "alerts")):
+        # («clips»: a alguna alerta le llegó su clip, o el del grabador reemplazó al de la máquina)
+        for key, kind in (("rev", "config"), ("alerts_rev", "alerts"), ("clips_rev", "clips")):
             val = resp.get(key)
             if val is None:
                 continue

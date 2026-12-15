@@ -619,16 +619,48 @@ class Sigue:
         return [Detection(tuple(float(v) for v in box_a(self.t)), 0.9)]
 
 
+class Ya:
+    """La cola de pedidos al grabador (`grabador.later`), sin esperar: corre cada pedido enseguida, en orden (un
+    pedido puede dejar otro para más tarde: va después), y anota cuánto se iba a esperar cada uno."""
+
+    def __init__(self):
+        self.esperas: list[float] = []
+        self.llena = False  # (demasiados pedidos esperando: los clips nuevos no se piden)
+        self._cola, self._corriendo = [], False
+
+    def full(self) -> bool:
+        return self.llena
+
+    def submit(self, delay, fn):
+        self.esperas.append(delay)
+        self._cola.append(fn)
+        if self._corriendo:
+            return
+        self._corriendo = True
+        try:
+            while self._cola:
+                self._cola.pop(0)()
+        finally:
+            self._corriendo = False
+
+
 class Maquina:
-    """Una cámara analizando `scene` y un grabador que graba lo mismo con su reloj corrido `clock` segundos."""
+    """Una cámara analizando `scene` y un grabador que graba lo mismo con su reloj corrido `clock` segundos. El clip
+    del grabador se pide una sola vez, enseguida (`esperas`: otra escalera; cada pedido «pasa» ese rato de golpe)."""
 
     def __init__(self, tmp_path, monkeypatch, clock: float = 0.0, hints=None, empty: bool = False,
-                 mudo: bool = False, motivo: str = "nada", frescos: list | None = None):
+                 mudo: bool = False, motivo: str = "nada", frescos: list | None = None, esperas: str = "0",
+                 listo: float = 0.0):
         self.clock, self.hints, self.empty, self.mudo = clock, hints, empty, mudo  # `mudo`: no entrega nada, nunca
         self.motivo = motivo  # (lo que diría `download_nvr_clip` cuando no entrega)
         # `frescos`: como los grabadores de verdad, lo grabado hace menos de un minuto solo lo entrega cuando lo dice
         # esta lista (un sí o un no por pedido, en orden; después, no). None: entrega todo lo que tiene.
         self.frescos = frescos
+        # `listo`: cuántos segundos tarda el grabador en tener disponible lo que grabó (15 dic: lo de hace segundos no
+        # lo entrega casi nunca; lo de hace minutos, sí). `espera`: lo que se esperó para el pedido que corre
+        self.listo, self.espera = listo, 0.0
+        self.tarde = 0.0  # cuánto más tarde de lo pedido sale cada pedido (la cola de pedidos viene atrasada)
+        self.rondas: list[float] = []  # a qué espera fue cada pedido
         self.bajadas: list[float] = []  # con cuánto corrimiento se pidió cada vez
         self.preguntas = 0
         self.tmp = tmp_path
@@ -639,22 +671,37 @@ class Maquina:
         self.w = CameraWorker(cfg, self.det, None, self.out, None, None,
                               {"clip_pre_seconds": 10, "clip_post_seconds": 6, "clip_max_seconds": 16})
         monkeypatch.setattr(worker_mod, "download_nvr_clip", self._download)
-        monkeypatch.setattr(worker_mod, "NVR_WRITE_DELAY_SECONDS", -1e9)  # (sin esperar al grabador)
+        monkeypatch.setenv("VIGIA_NVR_ESPERAS", esperas)
+        self.cola = Ya()  # (sin esperar al grabador)
+        monkeypatch.setattr(grabador, "later", lambda: self.cola)
         monkeypatch.setattr(worker_mod, "write_mp4", self._write)
         monkeypatch.setattr(grabador, "hints_of", self._ask)
         self.ts = 0.0
         self._pedido = None
+        ronda = self.w._recorder_round
+
+        def pedido(job, k):  # (cada pedido «pasa» de golpe lo que había que esperar)
+            self.espera = job.waits[k] + self.tarde
+            self.rondas.append(job.waits[k])
+            return ronda(job, k)
+        self.w._recorder_round = pedido
+        # la hora de la máquina: lo analizado, más lo que «pasó» esperando al grabador
+        self.w._now = lambda: WALL0 + timedelta(seconds=self.ts + self.espera)
 
     def _download(self, cam, start, end, path):
         # el grabador entrega lo que grabó cuando SU reloj marcaba [start, end]: lo de `clock` segundos antes
         asked = (start - WALL0).total_seconds()
         self.bajadas.append(round(asked - self._pedido, 1))
         t0, seconds = asked - self.clock, (end - start).total_seconds()
+        ahora = self.ts + self.espera
         cameras_mod._download.why = ""
-        if self.mudo or t0 < 0 or t0 + seconds > self.ts + 0.5:  # (no lo tiene: de antes de prender, o el futuro)
+        if self.mudo or t0 < 0 or t0 + seconds > ahora + 0.5:  # (no lo tiene: de antes de prender, o el futuro)
             cameras_mod._download.why = self.motivo
             return False
-        if self.frescos is not None and t0 + seconds > self.ts - 60 and not (self.frescos and self.frescos.pop(0)):
+        if t0 + seconds + self.listo > ahora + 0.5:  # (lo grabó hace muy poco: todavía no lo tiene disponible)
+            cameras_mod._download.why = self.motivo
+            return False
+        if self.frescos is not None and t0 + seconds > ahora - 60 and not (self.frescos and self.frescos.pop(0)):
             cameras_mod._download.why = self.motivo  # (recién grabado: esta vez no lo entrega)
             return False
         recorder_clip(path, t0, seconds, people=not self.empty)
@@ -682,7 +729,15 @@ class Maquina:
         self.out.add_event(self.w.id, f.meta(), b"jpg")
         self._pedido = c.start_ts  # (el tramo que se pide sin corrimiento arranca acá)
         self.w._make_clip(c, f)
-        return json.loads((self.tmp / f.uuid / "clip.json").read_text())
+        self.uuid = f.uuid
+        primero = json.loads((self.tmp / f.uuid / "clip.json").read_text())
+        assert primero["source"] == "buffer"  # la alerta sale siempre con el clip de la máquina...
+        nuevo = self.tmp / f"{f.uuid}-g"  # ...y si el grabador entregó el suyo, lo reemplaza
+        if (nuevo / "meta.json").exists():
+            assert json.loads((nuevo / "meta.json").read_text())["replace"] is True
+            return json.loads((nuevo / "clip.json").read_text())
+        assert not nuevo.exists()  # (nada a medio bajar)
+        return primero
 
 
 def test_con_el_reloj_del_grabador_bien_se_usa_su_clip(tmp_path, monkeypatch):
@@ -765,6 +820,7 @@ def test_un_grabador_que_no_entrega_con_el_reloj_bien_no_gasta_bajadas_de_mas(tm
 
 def test_si_no_entrega_y_su_reloj_dice_otra_hora_se_prueba_pocas_veces(tmp_path, monkeypatch):
     m = Maquina(tmp_path, monkeypatch, mudo=True, hints=[-500.0, -11300.0])  # dice que está atrasado, y tampoco entrega
+    monkeypatch.setattr(grabador, "REST_AFTER", 99)  # (que el canal descanse por no entregar nada es otra prueba)
     n = grabador.PROBES
     for i in range(n + 2):
         assert m.alerta(30.0 * (i + 1))["source"] == "buffer"
@@ -1018,3 +1074,276 @@ def test_la_app_dice_si_el_grabador_tiene_mal_la_hora():
     assert "según su propio reloj" in txt and "39 min atrasado" in txt and "ponerlo en hora" in txt
     assert nvr_text({"nvr": "a_prueba", "nvr_shift_s": 4}) == "" and nvr_text({"nvr": "a_prueba"}) == ""
     assert "permiso de reproducción" in nvr_text({"nvr": "sin_permiso"})
+
+
+# ---- el clip del grabador se pide más tarde, hasta que lo entrega (15 dic) ----
+# El dueño: «probá esperar, 2 minutos, luego 3 y así hasta que llegue fluido». Los grabadores no entregan lo que
+# grabaron hace segundos (pedido a los 15 s: 10 a 23 %; lo de hace 5 minutos: 82 a 98 %). La alerta sale enseguida con
+# el clip que arma la máquina y el del grabador, cuando llega, lo reemplaza.
+
+def test_el_clip_del_grabador_se_pide_mas_tarde_hasta_que_lo_entrega(tmp_path, monkeypatch):
+    m = Maquina(tmp_path, monkeypatch, clock=1.0, listo=150.0, esperas="60,120,180,240")  # lo tiene a los 2,5 min
+    info = m.alerta(30.0)
+    assert m.rondas == [60.0, 120.0, 180.0]  # al minuto y a los 2 no lo tenía; a los 3, sí (y no se pide más)
+    assert info["source"] == "nvr" and abs(info["offset_s"] - 11.0) <= 0.5 and m.bajadas == [0.0, 0.0, 0.0]
+    # la alerta salió con el clip de la máquina (está en su carpeta) y el del grabador va aparte, para reemplazarlo
+    assert (tmp_path / m.uuid / "clip.mp4").read_bytes() == b"clip de la maquina"
+    assert (tmp_path / f"{m.uuid}-g" / "clip.mp4").stat().st_size > 1000
+    st = m.w.status()
+    assert st["nvr"] == "ok" and st["nvr_wait"] == "fluidos 1/1 · 1m 0/1 · 2m 0/1 · 3m 1/1"
+    assert st["nvr_n"] == "1/0/0/2" and st["nvr_fail"] == "nada ×2" and len(st) <= 30
+    # cada pedido sale cuando el tramo lleva terminado ese rato: el primero, al minuto (el clip se armó 2 s después
+    # de terminado); los otros, un minuto después del anterior
+    d = m.cola.esperas
+    assert len(d) == 3 and all(abs(x - 58) < 3 for x in d), d
+
+
+def test_de_fabrica_se_pide_al_minuto_y_despues_cada_vez_mas_tarde(monkeypatch):
+    monkeypatch.delenv("VIGIA_NVR_ESPERAS", raising=False)
+    assert grabador.waits() == (60.0, 120.0, 180.0, 240.0, 300.0, 420.0, 600.0)
+    monkeypatch.setenv("VIGIA_NVR_ESPERAS", "15")  # (lo de antes del 15 dic: un solo pedido a los 15 s)
+    assert grabador.waits() == (15.0,)
+    monkeypatch.setenv("VIGIA_NVR_ESPERAS", "180; 60,60, 99999")
+    assert grabador.waits() == (60.0, 180.0, 3600.0)
+    for raro in ("un rato", ",", "-5,x"):
+        monkeypatch.setenv("VIGIA_NVR_ESPERAS", raro)
+        assert grabador.waits() in (grabador.WAITS, (0.0,)) and len(grabador.waits()) >= 1
+    assert [grabador.wait_name(w) for w in (15, 60, 90, 420, 600)] == ["15s", "1m", "90s", "7m", "10m"]
+
+
+def test_si_el_grabador_no_lo_entrega_nunca_queda_el_de_la_maquina_y_el_canal_descansa(tmp_path, monkeypatch):
+    """Ancap «caja»: 0 de 1343. Ese canal no entrega grabación nunca: no se le abren transmisiones al grabador del
+    cliente con cada alerta para nada."""
+    m = Maquina(tmp_path, monkeypatch, mudo=True, hints=[0.0], esperas="60,120")
+    for i in range(grabador.REST_AFTER):
+        assert m.alerta(30.0 * (i + 1))["source"] == "buffer"
+    assert m.rondas == [60.0, 120.0] * grabador.REST_AFTER  # cada alerta, toda la escalera
+    st = m.w.status()
+    assert st["nvr"] == "no_entrega" and st["nvr_wait"] == "fluidos 0/5 · 1m 0/5 · 2m 0/5" and len(st) <= 30
+    from agent.oficina import nvr_text
+    assert "no entrega la grabación de esta cámara" in nvr_text(st)
+    antes = len(m.bajadas)
+    assert m.alerta(200.0)["source"] == "buffer" and len(m.bajadas) == antes  # descansa: ni un pedido
+    assert m.w._nvr_rest_until - worker_mod.time.monotonic() > grabador.REST_S - 5
+    m.w._nvr_rest_until = 0.0  # pasó la media hora: se prueba con una alerta...
+    assert m.alerta(230.0)["source"] == "buffer" and len(m.bajadas) == antes + 2
+    # ...y como tampoco entregó, descansa de nuevo, el doble
+    assert m.w._nvr_rest_until - worker_mod.time.monotonic() > 2 * grabador.REST_S - 5
+    m.w._nvr_rest_until = 0.0
+    m.mudo = False  # un día el canal empieza a grabar: vuelve solo, y se olvida de los descansos
+    assert m.alerta(260.0)["source"] == "nvr" and m.w._nvr_rests == 0 and m.w.status()["nvr"] == "ok"
+
+
+def test_una_camara_que_descansa_no_frena_a_las_demas_del_grabador(tmp_path, monkeypatch):
+    m = Maquina(tmp_path, monkeypatch, esperas="60")
+    m.w._nvr_rest_until = worker_mod.time.monotonic() + 600  # (este canal no entrega)
+    assert m.alerta(30.0)["source"] == "buffer" and m.bajadas == []
+    assert grabador.recorder_of(m.w.hik).allowed()  # el grabador no está en pausa: es solo esta cámara
+    assert m.w.status()["nvr"] == "no_entrega"
+
+
+def test_el_grabador_adelantado_se_corrige_en_la_primera_alerta(tmp_path, monkeypatch):
+    """El grabador del salón de la farmacia (5 min 12 s adelantado): sin correr entrega otro momento; con la hora de
+    su reloj, lo recién grabado no lo tiene. Antes hacían falta varias alertas hasta que justo entregara una; ahora
+    queda pedido así y a la espera siguiente llega."""
+    m = Maquina(tmp_path, monkeypatch, clock=312.0, hints=[312.0], listo=100.0, esperas="60,120,180")
+    m.ts = 400.0
+    info = m.alerta(430.0)
+    assert [round(b) for b in m.bajadas] == [0, 312, 312] and m.rondas == [60.0, 120.0] and m.preguntas == 1
+    assert info["source"] == "nvr" and abs(info["offset_s"] - 10.0) <= 0.5
+    st = m.w.status()
+    assert st["nvr"] == "corregido" and abs(st["nvr_shift_s"] - 312) <= 1 and st["nvr_n"] == "1/1/0/1"
+    info = m.alerta(460.0)  # la siguiente: al minuto todavía no lo tiene, a los 2 sí; ya sin bajar el equivocado
+    assert info["source"] == "nvr" and [round(b) for b in m.bajadas[3:]] == [312, 312] and m.preguntas == 1
+
+
+def test_un_grabador_atrasado_un_minuto_y_medio_entrega_otro_momento_al_esperar(tmp_path, monkeypatch):
+    """Pidiéndolo a los 15 s, un grabador atrasado no entregaba nada (para él todavía no había pasado). Esperando
+    minutos sí entrega: lo que ÉL fechó así, que es de un minuto y medio después. No se usa (la comparación lo ve) y se
+    le pide con la hora de su reloj."""
+    m = Maquina(tmp_path, monkeypatch, clock=-95.0, hints=[-95.0], listo=20.0, esperas="60,120,180")
+    info = m.alerta(30.0)
+    # al minuto: sin correr no lo tiene (falta); con su hora, sí → coincide
+    assert [round(b) for b in m.bajadas] == [0, -95] and m.rondas == [60.0]
+    assert info["source"] == "nvr" and abs(info["offset_s"] - 10.0) <= 0.5
+    assert m.w.status()["nvr"] == "corregido" and abs(m.w.status()["nvr_shift_s"] + 95) <= 1
+    # sin poder leerle la hora: al minuto nada, a los 2 minutos entrega OTRO momento → queda el de la máquina
+    grabador.reset()
+    otra = Maquina(tmp_path / "b", monkeypatch, clock=-95.0, hints=[], listo=20.0, esperas="60,120,180")
+    info = otra.alerta(30.0)
+    assert info["source"] == "buffer" and otra.rondas == [60.0, 120.0] and otra.w.status()["nvr"] == "no_coincide"
+    assert not (tmp_path / "b" / f"{otra.uuid}-g").exists()
+
+
+def test_si_la_camara_se_cierra_o_el_grabador_queda_en_pausa_lo_pedido_se_deja(tmp_path, monkeypatch):
+    m = Maquina(tmp_path, monkeypatch, clock=1.0, listo=100.0, esperas="60,120")
+    pendientes = []
+    m.cola.submit = lambda delay, fn: pendientes.append(fn)  # (los pedidos quedan esperando su hora)
+    m.alerta(30.0)
+    assert len(pendientes) == 1 and m.bajadas == []
+    m.w.stop()  # sacaron la cámara (o le cambiaron la conexión: es otra cámara nueva)
+    pendientes.pop()()
+    assert m.bajadas == [] and not pendientes and not (tmp_path / f"{m.uuid}-g").exists()
+    # el grabador quedó en pausa (venía entregando otro momento) entre que se pidió y que tocaba bajarlo
+    grabador.reset()
+    otra = Maquina(tmp_path / "b", monkeypatch, clock=1.0, esperas="60")
+    otra.cola.submit = lambda delay, fn: pendientes.append(fn)
+    otra.alerta(30.0)
+    rec = grabador.recorder_of(otra.w.hik)
+    rec.off_until = worker_mod.time.monotonic() + 600
+    pendientes.pop()()
+    assert otra.bajadas == [] and rec.n_clips == 0 and "nvr_wait" not in otra.w.status()
+
+
+def test_lo_pedido_para_despues_no_guarda_los_cuadros_del_buffer(tmp_path, monkeypatch):
+    """Minutos esperando al grabador con los JPEG de cada clip en la memoria serían megas por alerta: se guarda solo
+    la referencia para comparar (un byte por punto de la imagen chica)."""
+    m = Maquina(tmp_path, monkeypatch, clock=1.0, esperas="60")
+    trabajos = []
+    ronda = m.w._recorder_round
+    m.w._recorder_round = lambda job, k: (trabajos.append(job), ronda(job, k))[1]
+    assert m.alerta(30.0)["source"] == "nvr"
+    (job,) = trabajos
+    assert isinstance(job.ref, cotejo.Reference) and job.ref.thumbs.dtype == np.uint8
+    assert job.ref.thumbs.nbytes < 600_000 and not hasattr(job, "frames")
+    assert job.alerts == [(m.uuid, job.alerts[0][1])] and job.waits == (60.0,)
+    # y compara igual que con los cuadros
+    frames = buffer_frames(40.0)
+    clip = recorder_clip(tmp_path / "g.mp4", 40.0 - 1.5)
+    a = cotejo.compare(frames, 100.0, clip, spots=[spot(40.0)])
+    b = cotejo.compare(cotejo.reference(frames, 100.0), 0.0, clip, spots=[spot(40.0)])
+    assert a == b and a.ok is True and abs(a.lag - 1.5) <= 0.3
+
+
+def test_la_cola_de_pedidos_corre_cada_uno_a_su_hora_y_uno_que_falla_no_frena():
+    cola = grabador.Later(workers=2, name="prueba")
+    hechos, t0 = [], worker_mod.time.monotonic()
+    listo = threading.Event()
+    cola.submit(0.25, lambda: (hechos.append(("c", worker_mod.time.monotonic() - t0)), listo.set()))
+    cola.submit(0.05, lambda: hechos.append(("a", worker_mod.time.monotonic() - t0)))
+    cola.submit(0.10, lambda: 1 / 0)  # (un pedido que revienta)
+    cola.submit(0.15, lambda: hechos.append(("b", worker_mod.time.monotonic() - t0)))
+    assert cola.size() == 4
+    assert listo.wait(5)
+    assert [h[0] for h in hechos] == ["a", "b", "c"] and cola.size() == 0
+    assert all(abs(t - w) < 0.2 for (_n, t), w in zip(hechos, (0.05, 0.15, 0.25)))
+    assert all(t.daemon for t in threading.enumerate() if t.name.startswith("prueba"))  # no frenan el cierre
+
+
+class Servidor:
+    """El servidor, para la cola de envío: anota lo que le llega."""
+
+    def __init__(self):
+        self.llego = []
+        self.caido = False
+
+    def post_event(self, meta, snapshot):
+        if self.caido:
+            import httpx
+            raise httpx.ConnectError("sin red")
+        self.llego.append(("alerta", meta["uuid"]))
+
+    def put_clip(self, uuid, path, source, offset=None, replace=False):
+        self.llego.append(("clip", uuid, source, offset, replace, path.read_bytes()[:20]))
+
+
+def test_el_clip_del_grabador_se_sube_despues_y_reemplaza_al_de_la_maquina(tmp_path, monkeypatch):
+    m = Maquina(tmp_path, monkeypatch, clock=1.0, listo=100.0, esperas="60,120")
+    srv = Servidor()
+    m.out.client = srv
+    pendientes = []
+    m.cola.submit = lambda delay, fn: pendientes.append(fn)
+    m.alerta(30.0)
+    u = m.uuid
+    assert m.out.pending() == 1 and m.out.flush_once() == 1  # la alerta sale ya, con el clip de la máquina
+    assert srv.llego == [("alerta", u), ("clip", u, "buffer", srv.llego[1][3], False, b"clip de la maquina")]
+    assert abs(srv.llego[1][3] - 10.0) <= 0.5 and m.out.pending() == 0
+    pendientes.pop(0)()  # al minuto: el grabador todavía no lo tiene
+    assert len(pendientes) == 1 and m.out.pending() == 0 and m.out.flush_once() == 0
+    pendientes.pop(0)()  # a los 2 minutos: llegó
+    assert m.out.pending() == 1 and m.out.flush_once() == 1
+    assert len(srv.llego) == 3 and srv.llego[2][:3] == ("clip", u, "nvr") and srv.llego[2][4] is True
+    assert abs(srv.llego[2][3] - 11.0) <= 0.5 and srv.llego[2][5] != b"clip de la maquina"
+    assert list(tmp_path.iterdir()) == []  # no queda nada en la cola
+
+
+def test_el_reemplazo_espera_a_que_la_alerta_termine_de_subirse(tmp_path, monkeypatch):
+    m = Maquina(tmp_path, monkeypatch, clock=1.0, esperas="60")
+    srv = Servidor()
+    srv.caido = True  # sin internet: la alerta queda en la cola... y mientras tanto llega el clip del grabador
+    m.out.client = srv
+    assert m.alerta(30.0)["source"] == "nvr"
+    import httpx
+    with pytest.raises(httpx.ConnectError):
+        m.out.flush_once()
+    assert srv.llego == [] and m.out.pending() == 2
+    srv.caido = False
+    # (la carpeta del reemplazo es más vieja o más nueva que la de la alerta según cómo cayeron los archivos: igual
+    # va primero la alerta con su clip, y recién después el del grabador)
+    for _ in range(3):
+        m.out.flush_once()
+    assert [x[:3] for x in srv.llego] == [("alerta", m.uuid), ("clip", m.uuid, "buffer"), ("clip", m.uuid, "nvr")]
+    assert [x[4] for x in srv.llego[1:]] == [False, True] and m.out.pending() == 0
+
+
+def test_lo_que_quedo_a_medio_bajar_se_limpia_al_arrancar(tmp_path):
+    a_medias = tmp_path / "abc123-g"
+    a_medias.mkdir()
+    (a_medias / "clip.mp4").write_bytes(b"medio clip")
+    listo = tmp_path / "def456-g"
+    listo.mkdir()
+    (listo / "clip.mp4").write_bytes(b"clip entero")
+    (listo / "clip.json").write_text('{"source": "nvr", "offset_s": 10.0}')
+    (listo / "meta.json").write_text('{"uuid": "def456", "replace": true, "queued_at": 1}')
+    out = worker_mod.Outbox(tmp_path, None)
+    assert not a_medias.exists() and listo.exists() and out.pending() == 1  # el que estaba listo se sube igual
+    srv = Servidor()
+    out.client = srv
+    assert out.flush_once() == 1 and srv.llego == [("clip", "def456", "nvr", 10.0, True, b"clip entero")]
+    # cancelar uno que ya estaba listo para subir no lo borra; uno a medias, sí
+    out.replacement_path("ghi789").write_bytes(b"x")
+    out.replacement_cancel("ghi789")
+    assert not (tmp_path / "ghi789-g").exists()
+    out.replacement_path("jkl012").write_bytes(b"x")
+    out.replacement_done("jkl012", "nvr", 3.0)
+    out.replacement_cancel("jkl012")
+    assert (tmp_path / "jkl012-g" / "meta.json").exists()
+
+
+def test_sin_comparar_tambien_se_espera_al_grabador(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIGIA_COTEJO", "no")
+    m = Maquina(tmp_path, monkeypatch, clock=1.0, listo=100.0, esperas="60,120")
+    info = m.alerta(30.0)
+    assert info["source"] == "nvr" and m.rondas == [60.0, 120.0] and m.bajadas == [0.0, 0.0]
+    assert "nvr" not in m.w.status()  # (sin comparar no se informa nada del grabador)
+    otra = Maquina(tmp_path / "b", monkeypatch, mudo=True, motivo="401 Unauthorized", esperas="60,120")
+    assert otra.alerta(30.0)["source"] == "buffer" and otra.rondas == [60.0]  # rechazó la bajada: no se insiste
+
+
+def test_si_el_pedido_sale_tarde_se_saltean_las_esperas_que_ya_pasaron(tmp_path, monkeypatch):
+    """Con la cola de pedidos atrasada (los grabadores tardan en contestar), un pedido que sale tarde y no llega no se
+    repite enseguida: sigue en la primera espera que todavía no pasó."""
+    m = Maquina(tmp_path, monkeypatch, clock=1.0, mudo=True, esperas="60,120,180,240,300,420,600")
+    m.tarde = 150.0  # cada pedido sale 2,5 minutos tarde
+    assert m.alerta(30.0)["source"] == "buffer"
+    # el del minuto salió a los 3,5 min: los de 2 y 3 min ya pasaron, sigue el de 4 (que sale a los 6,5: el de 7…)
+    assert m.rondas == [60.0, 240.0, 420.0, 600.0]
+    assert m.w.status()["nvr_wait"] == "fluidos 0/1 · 1m 0/1 · 4m 0/1 · 7m 0/1 · 10m 0/1"
+
+
+def test_con_demasiados_pedidos_esperando_los_clips_nuevos_no_se_piden(tmp_path, monkeypatch):
+    m = Maquina(tmp_path, monkeypatch, clock=1.0, esperas="60")
+    m.cola.llena = True
+    assert m.alerta(30.0)["source"] == "buffer" and m.rondas == [] and m.bajadas == []
+    assert m.w.status()["nvr_wait"] == "fluidos 0/0 · sin pedir 1"
+    m.cola.llena = False  # bajó la cola: se vuelve a pedir
+    assert m.alerta(60.0)["source"] == "nvr" and m.rondas == [60.0]
+    assert m.w.status()["nvr_wait"] == "fluidos 1/1 · 1m 1/1 · sin pedir 1"
+    # la cola de verdad: llena con `MAX_PENDING` pedidos esperando
+    cola = grabador.Later(workers=1, name="prueba-llena")
+    monkeypatch.setattr(grabador, "MAX_PENDING", 3)
+    for _ in range(2):
+        cola.submit(3600, lambda: None)
+    assert not cola.full() and cola.size() == 2
+    cola.submit(3600, lambda: None)
+    assert cola.full()

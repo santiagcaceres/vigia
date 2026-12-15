@@ -92,6 +92,25 @@ def series_from_frames(frames: list, start_ts: float) -> tuple[np.ndarray, np.nd
     return np.asarray(times, np.float64), np.stack(imgs)
 
 
+@dataclass(frozen=True)
+class Reference:
+    """Lo que analizó la máquina, listo para comparar más tarde con el clip del grabador sin guardar los cuadros (15
+    dic: el clip del grabador se pide minutos después de la alerta, cuando ya lo tiene, y los JPEG del buffer no se
+    quedan esperando en la memoria): los momentos (segundos desde el comienzo del clip) y las imágenes chicas, a un
+    byte por punto (~3,6 KB por cuadro)."""
+    times: np.ndarray
+    thumbs: np.ndarray
+
+    def series(self) -> tuple[np.ndarray, np.ndarray]:
+        return self.times, self.thumbs.astype(np.float32)
+
+
+def reference(frames: list, start_ts: float) -> Reference:
+    """La referencia de los cuadros que analizó la máquina (`(ts, JPEG o imagen)`), para `compare`."""
+    times, ref = series_from_frames(frames, start_ts)
+    return Reference(times, np.clip(np.rint(ref), 0, 255).astype(np.uint8))
+
+
 def series_from_video(path: str | Path, max_seconds: float = 240.0) -> np.ndarray:
     """El clip del grabador cada `CLIP_DT`: en cada paso, el primer cuadro de ese momento o posterior."""
     cap = cv2.VideoCapture(str(path))
@@ -249,13 +268,13 @@ def compare_series(times: np.ndarray, ref: np.ndarray, clip: np.ndarray, max_lag
     return Cotejo(None, lag, round(score, 3), round(other, 3), "no se distingue de otros momentos")
 
 
-def compare(frames: list, start_ts: float, clip_path: str | Path, max_lag: float = MAX_LAG_S, spots=()) -> Cotejo:
+def compare(frames, start_ts: float, clip_path: str | Path, max_lag: float = MAX_LAG_S, spots=()) -> Cotejo:
     """¿El clip del grabador `clip_path` (que debería arrancar en `start_ts` del stream) muestra lo que analizó la
-    máquina (`frames`: `(ts, JPEG o imagen)`)? `spots`: de cada alerta del clip, `(segundos desde start_ts, recuadro
-    de la persona de 0 a 1)`: ahí también tiene que coincidir. Nunca tira una excepción: lo que no se pudo leer es
-    «no se sabe»."""
+    máquina (`frames`: `(ts, JPEG o imagen)`, o la `Reference` armada antes con ellos)? `spots`: de cada alerta del
+    clip, `(segundos desde start_ts, recuadro de la persona de 0 a 1)`: ahí también tiene que coincidir. Nunca tira
+    una excepción: lo que no se pudo leer es «no se sabe»."""
     try:
-        times, ref = series_from_frames(frames, start_ts)
+        times, ref = frames.series() if isinstance(frames, Reference) else series_from_frames(frames, start_ts)
         clip = series_from_video(clip_path)
         if not len(ref) or not len(clip):
             return Cotejo(None, why="no se pudo leer el clip")

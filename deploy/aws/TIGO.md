@@ -203,6 +203,38 @@ Volver a «por área» (lo de antes) en todas: `sudo mkdir -p /etc/systemd/syste
 '[Service]\nEnvironment=VIGIA_CLIP_ACHIQUE=area\n' | sudo tee /etc/systemd/system/vigia-maquina@.service.d/clip-area.conf
 && sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'`.
 
+### El clip del grabador se pide más tarde y reemplaza al de la máquina (15 dic 2026)
+
+Ver CLAUDE.md («El clip del grabador se pide más tarde…»). De fábrica desde el 15 dic: cada alerta sale enseguida con
+el clip que arma la máquina y el del grabador se le pide al minuto de terminado el tramo; si no lo entrega, a los 2,
+3, 4, 5, 7 y 10 minutos. Cuando llega (y muestra lo mismo que analizó la máquina) reemplaza al otro. Las máquinas lo
+toman en la actualización de la noche. **Publicar primero el servidor** (acepta el reemplazo); una máquina nueva con
+un servidor viejo pisaría el clip en el mismo archivo.
+
+Para tenerlo ya (trae el código y reinicia el análisis unos segundos):
+
+```
+sudo systemctl start vigia-actualizar-diario.service && sudo -u vigia git -C /opt/vigia log --oneline -1
+```
+
+Cómo viene, en el registro de la máquina (cada clip del grabador que llegó, y a qué espera):
+
+```
+sudo journalctl -u 'vigia-maquina@*' --since "1 hour ago" | grep -c "llegó el clip del grabador"
+sudo journalctl -u 'vigia-maquina@*' --since "1 hour ago" | grep "llegó el clip del grabador" | grep -o "pedido a los [0-9a-z]*" | sort | uniq -c
+```
+
+Otra escalera (segundos desde que terminó el tramo, separados por coma), por ejemplo solo a los 2, 3 y 5 minutos:
+
+```
+sudo mkdir -p /etc/systemd/system/vigia-maquina@.service.d && printf '[Service]\nEnvironment=VIGIA_NVR_ESPERAS=120,180,300\n' | sudo tee /etc/systemd/system/vigia-maquina@.service.d/nvr-esperas.conf && sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'
+```
+
+Como antes del 15 dic (un solo pedido a los 15 s; la alerta igual sale primero con el clip de la máquina): lo mismo con
+`VIGIA_NVR_ESPERAS=15`. Volver a lo de fábrica: `sudo rm /etc/systemd/system/vigia-maquina@.service.d/nvr-esperas.conf
+&& sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'`. `VIGIA_NVR_HILOS` (2): cuántos clips se
+le bajan a los grabadores a la vez, por parte de la máquina.
+
 ### Más trabajo a la placa: clips, postura y video dentro del proceso (27 nov 2026)
 
 Medido con `tools/placa_prueba.py` (ver CLAUDE.md). Con el código de ese día los clips se comprimen solos con la placa

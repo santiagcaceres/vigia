@@ -109,7 +109,7 @@ paths:
     procs.append(subprocess.Popen(
         [sys.executable, "-m", "agent", "--server", f"http://127.0.0.1:{api_port}", "--token", agent["token"],
          "--data", str(tmp_path / "agent"), "--model", str(ROOT / "models" / "personas.onnx")],
-        cwd=ROOT, env={**env, "VIGIA_NVR_DELAY": "2"}, stdout=alog, stderr=alog))
+        cwd=ROOT, env={**env, "VIGIA_NVR_ESPERAS": "2, 6"}, stdout=alog, stderr=alog))
 
     # Escena: 8 s de local vacío + persona que roba + local vacío, en bucle. Se publica recién al
     # lanzar el agente, para que se conecte con el local vacío (lo necesita el detector de movimiento).
@@ -121,19 +121,26 @@ paths:
              "-preset", "ultrafast", "-g", "10", "-f", "rtsp", "-rtsp_transport", "tcp",
              f"rtsp://127.0.0.1:{rtsp_port}/{path}"], stdout=subprocess.DEVNULL, stderr=log))
 
-    ev = None
+    # La alerta sale enseguida con el clip que arma la máquina; el del «grabador» se le pide después (acá a los 2 s y
+    # a los 6 de terminado el tramo; de fábrica al minuto, a los 2, a los 3…) y lo reemplaza.
+    first, ev = None, None
     end = time.time() + 150
     while time.time() < end:
         items = api.get("/api/events").json()["items"]
         with_clip = [e for e in items if e["clip_url"]]
-        if with_clip:
-            ev = with_clip[0]
+        if with_clip and first is None:
+            first = with_clip[-1]
+        fluid = [e for e in with_clip if e["clip_source"] == "nvr"]
+        if fluid:
+            ev = fluid[-1]
             break
-        time.sleep(2)
+        time.sleep(1)
     agent_log = (tmp_path / "agent.log").read_text()
-    assert ev is not None, "No llegó ningún evento con clip.\n" + agent_log[-3000:]
+    assert first is not None, "No llegó ningún evento con clip.\n" + agent_log[-3000:]
+    assert ev is not None, "Ningún clip del grabador reemplazó al de la máquina.\n" + agent_log[-3000:]
     assert ev["type"] == "salida_sin_pago" and ev["camera_name"] == "Salón principal"
-    assert ev["clip_source"] == "nvr", agent_log[-3000:]
+    assert ev["clip_rev"] == 2 and ev["clip_url"].endswith("/clip?v=2"), ev
+    assert "reemplaza al de la máquina" in agent_log
     clip = api.get(ev["clip_url"])
     assert clip.status_code == 200 and len(clip.content) > 5000
     (tmp_path / "clip.mp4").write_bytes(clip.content)
@@ -142,7 +149,7 @@ paths:
                            capture_output=True, text=True).stdout
     assert "codec_name=h264" in probe
     dur = float([l for l in probe.splitlines() if l.startswith("duration=")][0].split("=")[1])
-    assert 8 <= dur <= 14, probe
+    assert 14 <= dur <= 18, probe  # (10 s antes de la alerta y 6 después: los clips cortos del 8 dic)
     assert api.get(ev["snapshot_url"]).headers["content-type"] == "image/jpeg"
 
     # el agente reporta estado y manda la vista previa para dibujar zonas

@@ -41,7 +41,7 @@ from core.scorer import FEATURE_NAMES, LABELS
 from . import hikconnect, hpp, nube, objetos, pool, probe, training, vigilante
 from .db import (ROLES, Agent, Alarm, AppSetting, Camera, CameraMetric, Client, ClientReport, CredentialAccess, Event,
                  FilterModel, Incident, LoginFailure, ObjectImage, ObjectJob, ObjectModel, ObjectVersion, SessionToken,
-                 TheftModel, TrainingClip, User, VideoImport, iso, make_session_factory, utcnow)
+                 StaleFile, TheftModel, TrainingClip, User, VideoImport, iso, make_session_factory, utcnow)
 from .security import SecretBox, hash_password, needs_rehash, new_token, password_problem, token_hash, verify_password
 from .services import ClientNotifier, OperatorAlerts, _telegram, active_model, notice_tag, parse_occurred_at
 from .storage import LocalStorage, Storage, StorageError, SupabaseStorage
@@ -812,6 +812,12 @@ class ClipDoneIn(BaseModel):
     # en qué segundo del clip está la alerta (la app lo marca en la barra del reproductor); las máquinas viejas no
     # lo mandan
     offset_s: float | None = Field(None, ge=0, le=3600)
+    # el clip del grabador, que llega minutos después y reemplaza al que armó la máquina (15 dic): va a otro archivo
+    replace: bool = False
+
+
+class ClipUploadIn(BaseModel):
+    replace: bool = False
 
 
 # las alertas de antes del 8 dic cuyo clip arranca a menos de esto llevan el mismo video (del 30 nov al 8 dic las
@@ -1496,6 +1502,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def alarm_cfg_of(c: Camera) -> dict:
         return {**AlarmCfgIn().model_dump(), **(c.alarm_cfg or {})}
 
+    def clip_rev(e: Event) -> int:
+        """Cuántas veces recibió su clip la alerta: 1 con el que arma la máquina, 2 cuando el del grabador (más
+        fluido, llega minutos después) lo reemplaza. 0: todavía sin clip, o de antes del 15 dic."""
+        return int(finite((e.meta or {}).get("clip_rev")) or 0)
+
+    def clip_link(e: Event) -> str:
+        """El link del clip de una alerta. Con el clip reemplazado lleva la versión: el navegador guarda por 10
+        minutos a dónde llevaba el link (`redirect_to`), y el de antes llevaba al archivo anterior."""
+        rev = clip_rev(e)
+        return f"/api/events/{e.id}/clip" + (f"?v={rev}" if rev > 1 else "")
+
     def event_dict(e: Event, cam_name: str | None = None, client_name: str | None = None, user: User | None = None) -> dict:
         if user is not None and user.role == "cliente":  # la nota es del equipo («es la encargada, no avisar»)
             return {**event_dict(e, cam_name, client_name), "note": None}
@@ -1506,7 +1523,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "video_ts": e.video_ts, "occurred_at": iso(e.occurred_at), "score": e.score, "alert": e.alert,
             "features": e.features or {}, "label": e.label, "note": e.note, "labeled_at": iso(e.labeled_at),
             "snapshot_url": f"/api/events/{e.id}/snapshot" if e.snapshot_path else None,
-            "clip_url": f"/api/events/{e.id}/clip" if e.clip_path else None, "clip_source": e.clip_source,
+            "clip_url": clip_link(e) if e.clip_path else None, "clip_source": e.clip_source,
+            # cuántas veces recibió su clip: 1 con el de la máquina, 2 cuando el del grabador lo reemplaza (la app
+            # vuelve a bajarlo y a analizarlo: lo bajado y lo que vio la IA se guardan por esta versión)
+            "clip_rev": clip_rev(e),
             "alarm": (e.meta or {}).get("alarm"),
             # para ubicar la alerta en el clip (la barra del reproductor de la app): el segundo, si la máquina lo
             # mandó, y si no, el recuadro de la persona en ese momento
@@ -1541,7 +1561,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 continue
             last = next((m for m in reversed(g) if m.clip_path), None)
             out.append({**d, "group": [moment_dict(m) for m in g],
-                        **({"clip_url": f"/api/events/{last.id}/clip"} if last is not None else {})})
+                        **({"clip_url": clip_link(last), "clip_source": last.clip_source, "clip_rev": clip_rev(last)}
+                           if last is not None else {})})
         return out
 
     def join_clip_group(s, ev: Event) -> None:
@@ -3466,6 +3487,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                "draining": bool(a.draining)}
         if a.user_id is not None:  # la app de un usuario: si llegó una alerta o alguien revisó una, se lo dice
             out["alerts_rev"] = alerts_rev(s)
+            # ...y si a alguna alerta le llegó su clip (el de la máquina, a los segundos; el del grabador, que lo
+            # reemplaza, a los minutos): la app vuelve a pedir la alerta que se está mirando. Va aparte de
+            # `alerts_rev`: no cambia la lista ni los «Por revisar», y una app vieja lo ignora
+            out["clips_rev"] = setting(s, "clips_rev", "0")
         return out
 
     @app.post("/api/agent/metrics")
@@ -3576,10 +3601,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             operator_alerts.new_clip(s.get(Client, cam.client_id).name, cam.name, ev, data)
         return {"id": ev.id}
 
+    def clip_file(ev: Event, replace: bool = False) -> str:
+        """Dónde va el clip de una alerta. El del grabador, que llega después y reemplaza al de la máquina, va a otro
+        archivo («-g»): así el anterior sigue entero hasta que el nuevo llegó, y nadie recibe el viejo de una copia
+        guardada por el camino."""
+        return f"c{ev.client_id}/cam{ev.camera_id}/{ev.uuid}{'-g' if replace else ''}.mp4"
+
     @app.post("/api/agent/events/{uuid}/clip-upload")
-    def agent_clip_upload(uuid: str, ag: Agent = Depends(current_agent), s=Depends(db)) -> dict:
+    def agent_clip_upload(uuid: str, body: ClipUploadIn | None = None, ag: Agent = Depends(current_agent),
+                          s=Depends(db)) -> dict:
         ev = agent_event_or_404(s, ag, uuid)
-        path = f"c{ev.client_id}/cam{ev.camera_id}/{ev.uuid}.mp4"
+        path = clip_file(ev, bool(body and body.replace))
         try:
             return {"upload_url": storage.signed_upload_url(path), "content_type": "video/mp4"}
         except StorageError as exc:
@@ -3587,17 +3619,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/agent/events/{uuid}/clip-done")
     def agent_clip_done(uuid: str, body: ClipDoneIn, ag: Agent = Depends(current_agent), s=Depends(db)) -> dict:
+        """El clip de la alerta ya está en el almacenamiento. Con `replace` es el del grabador (15 dic: se le pide
+        minutos después, cuando ya lo tiene), que reemplaza al que armó la máquina: el anterior se borra un rato
+        después (`StaleFile`)."""
         ev = agent_event_or_404(s, ag, uuid)
-        path = f"c{ev.client_id}/cam{ev.camera_id}/{ev.uuid}.mp4"
+        path = clip_file(ev, body.replace)
         if not storage.exists(path):
             raise HTTPException(409, "El clip no llegó al almacenamiento")
+        old = ev.clip_path
         ev.clip_path, ev.clip_source = path, body.source
+        # (la versión cambia con el archivo: el mismo clip registrado dos veces, por un reintento, es el mismo)
+        meta = {**(ev.meta or {}), "clip_rev": clip_rev(ev) + 1 if old != path else max(1, clip_rev(ev))}
         if body.offset_s is not None:
-            ev.meta = {**(ev.meta or {}), "clip_offset_s": round(body.offset_s, 2)}
+            meta["clip_offset_s"] = round(body.offset_s, 2)
+        ev.meta = meta
         s.flush()
         join_clip_group(s, ev)
         s.commit()
+        # Lo que sigue no puede hacer fallar el pedido: el clip ya quedó, y la máquina lo reintentaría entero.
+        if old and old != path:
+            try:
+                s.add(StaleFile(path=old))
+                s.commit()
+            except Exception:  # noqa: BLE001 - (sin la tabla, o la base ocupada: se borra ya, como antes)
+                s.rollback()
+                log.warning("No se pudo anotar el clip anterior de la alerta %s para borrarlo después", ev.id)
+                try:
+                    storage.remove([old])
+                except Exception:  # noqa: BLE001
+                    log.warning("No se pudo borrar el clip anterior de la alerta %s", ev.id)
+        try:  # (`clips_rev` del estado: la app de quien está mirando esta alerta la vuelve a pedir y ve el clip)
+            set_setting(s, "clips_rev", secrets.token_hex(6))  # (un valor nuevo cada vez: dos a la vez no se pisan)
+            s.commit()
+        except Exception:  # noqa: BLE001
+            s.rollback()
         return {"ok": True}
+
+    # el navegador guarda 10 minutos a dónde llevaba el link de un clip (`redirect_to`): recién después se borra
+    STALE_KEEP_S = 15 * 60
+
+    def purge_stale_files(s, limit: int = 500) -> int:
+        """Borra del almacenamiento los archivos que ya no usa nadie (el clip que armó la máquina, reemplazado por el
+        del grabador hace más de 15 minutos). Lo llaman la revisión de cada 5 minutos y la limpieza diaria."""
+        rows = (s.query(StaleFile).filter(StaleFile.at < utcnow() - timedelta(seconds=STALE_KEEP_S))
+                .order_by(StaleFile.id).limit(limit).all())
+        if not rows:
+            return 0
+        storage.remove([r.path for r in rows])
+        s.query(StaleFile).filter(StaleFile.id.in_([r.id for r in rows])).delete(synchronize_session=False)
+        s.commit()
+        return len(rows)
 
     @app.post("/api/agent/cameras/{cam_id}/preview")
     def agent_preview(cam_id: int, image: UploadFile = File(...), ag: Agent = Depends(current_agent),
@@ -5282,6 +5353,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception:  # noqa: BLE001 - no puede frenar los avisos del sistema
                 s.rollback()
                 log.exception("No se pudieron juntar las alertas del mismo video")
+        try:  # los clips que armó la máquina y que el del grabador ya reemplazó
+            purge_stale_files(s)
+        except Exception:  # noqa: BLE001 - no puede frenar los avisos del sistema
+            s.rollback()
+            log.exception("No se pudieron borrar los clips reemplazados")
         return watch_once(s)
 
     @app.get("/api/system/watch")
@@ -5356,6 +5432,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if gone:
             bump_rev(s)
         s.commit()
+        try:  # (por si la revisión de cada 5 minutos dejó clips reemplazados sin borrar)
+            purge_stale_files(s, 5000)
+        except Exception:  # noqa: BLE001
+            s.rollback()
         if gone:
             rebalance(s, force=True)
         return {"deleted": len(unlabeled), "media_removed": len(labeled), "retention_days": st.retention_days,

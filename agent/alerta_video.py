@@ -69,6 +69,14 @@ def _num(x) -> float | None:
     return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
 
+def clip_key(e: dict | None) -> tuple:
+    """El clip de una alerta: la alerta y la versión de su clip (`clip_rev`: 1 con el de la máquina, 2 cuando el del
+    grabador, más fluido, lo reemplaza). Lo bajado y lo que analizó la IA valen para esa versión y no para otra."""
+    e = e or {}
+    rev = e.get("clip_rev")
+    return e.get("id"), int(rev) if isinstance(rev, (int, float)) and not isinstance(rev, bool) else 0
+
+
 def alert_offset(e: dict, duration: float | None) -> tuple[float, bool]:
     """(segundo del clip donde está la alerta, ¿es exacto?). Exacto: lo mandó la máquina, o es una alarma o un video
     importado. Si no, una estimación que `refine_offset` corrige cuando la IA de esta PC analizó ese rato."""
@@ -493,11 +501,18 @@ class AlertPlayer:
         self._q: queue.Queue = queue.Queue()
         self._job = None
         self._gen = 0
+        # (la Oficina: cuando el video deja de correr puede cambiarlo por el del grabador, que llegó mientras tanto)
+        self.on_stop: Callable[[], None] | None = None
         self._reset()
 
     # ---------- estado ----------
     def _reset(self) -> None:
         self.event: dict | None = None
+        # la versión del clip de esa alerta que se ve (o se está bajando): lo analizado por la IA vale para ella
+        self.key: tuple = (None, 0)
+        # al abrir el clip: quedar a esta distancia (en segundos) del momento de la alerta, y no 4 s antes (cuando el
+        # clip del grabador reemplaza al que se estaba viendo: mismo momento, otro video)
+        self.resume: float | None = None
         self.path: str | None = None
         self.reader: FrameReader | None = None
         self.duration = 0.0
@@ -542,16 +557,27 @@ class AlertPlayer:
         self.time_lbl.configure(text="")
         self.status.configure(text="")
 
-    def select(self, event: dict, cam: dict | None, alert_text: str) -> None:
-        """Se eligió una alerta: todavía sin clip (lo baja la Oficina y llama a `open`)."""
+    def select(self, event: dict, cam: dict | None, alert_text: str, resume: float | None = None) -> None:
+        """Se eligió una alerta: todavía sin clip (lo baja la Oficina y llama a `open`). `resume`: en vez de quedar
+        4 s antes de la alerta, a esa distancia de ella (otra versión del clip que se estaba viendo)."""
         self.clear()
         self.event = event
+        self.key = clip_key(event)
+        self.resume = resume
         self.zones = list((cam or {}).get("zones") or [])
         self.alert_text = alert_text
         if cam is not None:
             from .oficina import camera_detection
             self.detection = camera_detection(cam)
         self.status.configure(text="Bajando el clip…" if event.get("clip_url") else "El clip todavía no llegó.")
+
+    def set_event(self, event: dict) -> None:
+        """La misma alerta, con datos nuevos del servidor (le llegó su clip): sin soltar la foto que se está viendo.
+        Solo mientras no haya un clip abierto (para cambiar de clip: `select` y `open`)."""
+        if self.path is None and self.event is not None and self.event.get("id") == event.get("id"):
+            self.event = event
+            self.key = clip_key(event)
+            self.status.configure(text="Bajando el clip…" if event.get("clip_url") else "El clip todavía no llegó.")
 
     def show_photo(self, img: np.ndarray) -> None:
         """La foto de la alerta (hasta que se ve el clip)."""
@@ -570,13 +596,18 @@ class AlertPlayer:
             return
         self.path = path
         self.duration = clip_duration(path) or 0.0
-        cached = self._cache.get(self.event.get("id"))
+        cached = self._cache.get(self.key)
         if cached and not self.duration:
             self.duration = cached["duration"]
         self.offset, self.exact = alert_offset(self.event, self.duration or None)
         self.others = other_moments(self.event, self.duration or None)
         self.bar.others = [o[0] for o in self.others]
         self.pos = max(0.0, self.offset - LEAD_IN)
+        if self.resume is not None:  # (el mismo momento que se estaba viendo en la versión anterior del clip)
+            self.pos = max(0.0, self.offset + self.resume)
+            if self.duration > 0:
+                self.pos = min(self.pos, self.duration)
+            self.resume = None
         self.reader = FrameReader(path, MAX_DECODE)
         self.reader.want(self.pos)
         self.bar.duration, self.bar.alert, self.bar.exact = self.duration, self.offset, self.exact
@@ -635,8 +666,14 @@ class AlertPlayer:
         self._ensure_poll()
 
     def pause(self) -> None:
+        was = self.playing
         self.playing = False
         self.play_btn.configure(text="▶ Reproducir")
+        if was and self.on_stop is not None:
+            try:  # (después de este paso del reproductor: puede soltar el video y abrir otro)
+                self.root.after(0, self.on_stop)
+            except Exception:  # noqa: BLE001 - la ventana se cerró
+                pass
 
     def seek(self, t: float) -> None:
         if self.reader is None or self.duration <= 0:
@@ -736,7 +773,7 @@ class AlertPlayer:
                     self.offset, self.exact = alert_offset(self.event or {}, self.duration)
                     self.bar.duration, self.bar.alert, self.bar.exact = self.duration, self.offset, self.exact
                 if self.event is not None:
-                    self._cache[self.event.get("id")] = {"records": self.records, "duration": self.duration}
+                    self._cache[self.key] = {"records": self.records, "duration": self.duration}
                     while len(self._cache) > CACHE:
                         self._cache.popitem(last=False)
                 self._update_status()

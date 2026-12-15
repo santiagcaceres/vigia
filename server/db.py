@@ -105,6 +105,17 @@ class CredentialAccess(Base):
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
+class StaleFile(Base):
+    """Un archivo del almacenamiento que ya no usa nadie y se borra un rato después: el clip que armó la máquina,
+    cuando el del grabador (más fluido) lo reemplaza. No se borra en el acto porque el navegador guarda por 10 minutos
+    a dónde llevaba el link del clip: una página abierta se quedaría con el video roto. Lo borra la revisión de cada
+    5 minutos (server/main.py `purge_stale_files`)."""
+    __tablename__ = "stale_files"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    path: Mapped[str] = mapped_column(String(300))
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
 class Agent(Base):
     """PC que corre el análisis. Con client_id es el agente de un local; con client_id NULL es
     un agente *central* (la PC de la empresa) que atiende las cámaras que se le asignen, de
@@ -523,7 +534,7 @@ def make_session_factory(url: str, create_schema: bool = True):
 # Subir este número cada vez que cambie el esquema (tabla o columna nueva): el servidor solo
 # vuelve a correr create_all / ALTER cuando la versión guardada en la base no coincide. Así un
 # arranque en frío en Vercel hace una sola consulta en vez de inspeccionar todas las tablas.
-SCHEMA_VERSION = "2026-12-07.2"
+SCHEMA_VERSION = "2026-12-15.1"
 
 
 class CameraMetric(Base):

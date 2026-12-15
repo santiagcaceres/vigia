@@ -46,7 +46,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -286,6 +286,59 @@ def group_text(e: dict) -> str:
         marks = [f"{int(s) // 60}:{int(s) % 60:02d}" for s in secs]
         at = " en el " + ", ".join(marks[:-1]) + " y " + marks[-1]
     return f"\nEn este video hay {len(group)} alertas{who}{at} (en rojo en la barra): la etiqueta queda en todas."
+
+
+CLIP_MAY_CHANGE_S = 20 * 60.0  # hasta cuándo puede llegar el clip del grabador de una alerta (se le pide por 10 min)
+# lo que cambia en una alerta cuando le llega un clip (el suyo, o el del grabador en lugar del de la máquina)
+CLIP_KEYS = ("clip_url", "clip_source", "clip_rev", "clip_offset_s", "group")
+
+
+def alert_age_s(e: dict, now: datetime | None = None) -> float | None:
+    """Hace cuántos segundos fue la alerta (None si no se sabe)."""
+    try:
+        at = datetime.fromisoformat(str(e.get("occurred_at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return ((now or datetime.now(timezone.utc)) - at).total_seconds()
+
+
+def clip_may_change(e: dict | None, cam: dict | None = None, now: datetime | None = None) -> bool:
+    """¿A esta alerta le puede llegar todavía un clip (el suyo, o el del grabador en lugar del de la máquina)? Las
+    máquinas mandan primero el que arman con lo que analizaron y, cuando el grabador entrega la grabación de ese rato
+    (se le pide al minuto, a los 2, a los 3…), la reemplazan. `cam`: su cámara, si se sabe (si no le pide el clip al
+    grabador, el de la máquina es el definitivo)."""
+    if not e:
+        return False
+    age = alert_age_s(e, now)
+    if age is None or age > CLIP_MAY_CHANGE_S:
+        return False
+    if not e.get("clip_url"):
+        return True
+    return e.get("clip_source") == "buffer" and (cam is None or bool(cam.get("nvr_clips", True)))
+
+
+def clip_note(e: dict, cam: dict | None = None, now: datetime | None = None) -> str:
+    """De dónde viene el video de la alerta, para el renglón de la descripción: el del grabador (la grabación de
+    verdad: fluido) o el que armó la máquina con lo que analizó (unas 5 imágenes por segundo: «a saltos»), y si
+    todavía puede llegar el del grabador."""
+    src = e.get("clip_source")
+    if not e.get("clip_url") or src not in ("nvr", "buffer"):
+        return ""
+    if src == "nvr":
+        return "  ·  Video del grabador."
+    waits = bool((cam or {}).get("nvr_clips")) and clip_may_change(e, cam, now)
+    return "  ·  Video armado por la máquina" + (
+        ": si el grabador entrega el suyo (más fluido), se cambia solo en unos minutos." if waits else ".")
+
+
+def clip_file(e: dict) -> Path:
+    """Dónde queda en esta PC el clip bajado de una alerta: uno por versión del clip (el del grabador, que reemplaza
+    al de la máquina, es otro archivo; con el nombre de siempre para la primera, así vale lo ya bajado)."""
+    from .alerta_video import clip_key
+    eid, rev = clip_key(e)
+    return Path(tempfile.gettempdir()) / (f"vigia_clip_{eid}.mp4" if rev <= 1 else f"vigia_clip_{eid}_{rev}.mp4")
 
 
 def fmt_date(iso: str | None) -> str:
@@ -1275,6 +1328,9 @@ def nvr_text(st: dict | None) -> str:
     if note == "sin_permiso":
         return ("Clips del grabador: ⚠ el grabador rechazó la bajada de la grabación (¿el usuario de la cámara no "
                 "tiene permiso de reproducción?). Las alertas llevan el clip que arma la máquina.")
+    if note == "no_entrega":  # (15 dic: se le pide al minuto, a los 2, a los 3… y no entregó nada en varias alertas)
+        return ("Clips del grabador: ⚠ el grabador no entrega la grabación de esta cámara, ni esperando unos minutos "
+                "(¿ese canal no se está grabando?). Las alertas llevan el clip que arma la máquina.")
     # (menos de medio minuto puede no ser el reloj: el grabador arranca el tramo un poco antes; se corrige y listo)
     if (note in ("corregido", "a_prueba") and isinstance(shift, (int, float)) and not isinstance(shift, bool)
             and abs(shift) >= 30):
@@ -1288,6 +1344,37 @@ def nvr_text(st: dict | None) -> str:
         return (f"Clips del grabador: el reloj del grabador está {span} {side}; "
                 "la máquina se los pide con esa diferencia. Conviene ponerlo en hora.")
     return ""
+
+
+def _wait_words(name: str) -> str:
+    """«1m» → «al minuto», «3m» → «a los 3 min», «15s» → «a los 15 s» (las esperas de `nvr_wait`)."""
+    if name == "1m":
+        return "al minuto"
+    if name[-1:] in ("m", "s") and name[:-1].isdigit():
+        return f"a los {name[:-1]} {'min' if name.endswith('m') else 's'}"
+    return name
+
+
+def nvr_fluid_text(st: dict | None) -> str:
+    """Cuántas alertas de esta cámara terminaron con el video del grabador (fluido) desde que arrancó la máquina, y
+    a qué espera lo entrega (`nvr_wait` del estado: «fluidos 34/40 · 1m 30/40 · 2m 3/9»). «» sin datos."""
+    parts = [x.strip() for x in str((st or {}).get("nvr_wait") or "").split("·")]
+    if not parts[0].startswith("fluidos "):
+        return ""
+    try:
+        got, n = (int(x) for x in parts[0][len("fluidos "):].split("/"))
+    except ValueError:
+        return ""
+    if n <= 0:
+        return ""
+    steps = []
+    for part in parts[1:]:
+        name, _, frac = part.partition(" ")
+        a, _, b = frac.partition("/")
+        if a.isdigit() and b.isdigit() and int(b) > 0:
+            steps.append(f"{_wait_words(name)}, {a} de {b}")
+    return (f"Video del grabador (fluido): {got} de {n} alertas desde que arrancó la máquina"
+            + (f" (el grabador lo entregó al pedírselo {'; '.join(steps[:4])})" if steps else "") + ".")
 
 
 def num_es(x: float) -> str:
@@ -1898,6 +1985,8 @@ class Oficina:
                 log.info("Hubo cambios en clientes o cámaras (de otro usuario o de la web): lista al día")
         if "alerts" in kinds and tab == str(self.tab_alerts):
             self.load_alerts(remote=True)
+        elif "clips" in kinds and tab == str(self.tab_alerts):
+            self._clips_changed()  # (a alguna alerta le llegó un clip: ¿a la que se está mirando?)
         if "alerts" in kinds and getattr(self, "home", None) is not None and tab == str(self.tab_home):
             self.home.load_alerts()
 
@@ -2319,6 +2408,8 @@ class Oficina:
                    else "Pedí que bajen la segunda calidad en el grabador.") if times else ""))
         if nvr_text(st):  # el grabador entrega otro momento (su reloj): se ve acá, para el técnico
             lines.append(nvr_text(st))
+        if nvr_fluid_text(st):  # cuántas alertas llegaron con el video del grabador y a qué espera lo entrega
+            lines.append(nvr_fluid_text(st))
         self._set_info("\n".join(lines), title=cam["name"], step=self._next_step(cam, owner))
 
     def _show_preview(self, cam: dict | None) -> None:
@@ -3852,11 +3943,13 @@ class Oficina:
         if label is None and self.al_state.get() != "Todas":
             label = next((k for k, t in LABEL_NAMES.items() if t == self.al_state.get()), None)
         cid = next((c["id"] for c in self.clients if c["name"] == self.al_client.get()), None)
+        asked = time.time()
 
         def done(res):
             prev = self.al_tree.selection()
             self._al_refill_until = time.monotonic() + 1.0  # (vaciar la lista no es «dejar de mirar la alerta»)
             self.alerts = res["items"]
+            self._al_at, self._al_item_at = asked, {}  # (de cuándo es lo que se sabe de cada alerta)
             self.al_tree.delete(*self.al_tree.get_children())
             for e in self.alerts:
                 self.al_tree.insert("", "end", iid=str(e["id"]), values=(
@@ -3871,6 +3964,9 @@ class Oficina:
             if keep:  # sigue elegida la misma (si otro usuario la revisó y ya no entra en el filtro, queda a la vista)
                 self.al_tree.selection_set(keep)
                 self.al_tree.see(keep[0])
+                fresh = next((e for e in self.alerts if str(e["id"]) == keep[0]), None)
+                if fresh is not None:  # (¿le llegó su clip, o el del grabador, mientras se la miraba?)
+                    self._clip_update(fresh)
             elif remote and prev and str(getattr(self, "_al_shown", "")) == prev[0]:
                 self.al_desc.configure(text=f"{self.al_desc.cget('text')}  · ya no está en la lista: ¿la revisó otro "
                                             "usuario?")
@@ -3907,6 +4003,7 @@ class Oficina:
         if e is not None and e["id"] == getattr(self, "_al_shown", None):
             return  # la misma alerta, otra vez elegida al recargar la lista
         self._al_shown = e["id"] if e else None
+        self._al_newer = None
         if getattr(self, "_clip_job", None) is not None:
             try:
                 self.v.root.after_cancel(self._clip_job)
@@ -3921,8 +4018,9 @@ class Oficina:
         for key, lab in LABEL_KEYS.items():  # «1 · Hurto», o «1 · Confirmada» en una agresión
             if lab in buttons:
                 buttons[lab].configure(text=f"{key} · {label_name(lab, e['type'])}")
-        self.al_desc.configure(text=f"{fmt_date(e['occurred_at'])} · {e.get('description') or ''}" + group_text(e))
         cam = next((c for c in self.cameras if c["id"] == e.get("camera_id")), None)
+        self._alert_desc(e, cam)
+        self.player.on_stop = self._clip_stopped
         self.player.select(e, cam, title)
         if e.get("snapshot_url"):
             def done(data):
@@ -3932,30 +4030,161 @@ class Oficina:
             self.bg.run(lambda: self.api.download(e["snapshot_url"]), done, lambda exc: None)
         if e.get("clip_url"):
             self._clip_job = self.v.root.after(350, lambda: self._fetch_clip(e))
+        if clip_may_change(e, cam, self._alert_seen(e["id"])):
+            # lo de la lista puede ser de hace un rato: capaz que ya le llegó su clip, o el del grabador (más fluido).
+            # (Se mira con la hora en que se trajo: una alerta que entonces era nueva pudo cambiar de clip después,
+            # aunque ahora ya sea vieja; el link de la lista lleva igual al clip nuevo, con el segundo del anterior)
+            self._refresh_alert(e["id"])
+
+    def _alert_seen(self, eid: int) -> datetime | None:
+        """De cuándo es lo que se sabe de una alerta de la lista (cuando se trajo la lista, o la alerta sola)."""
+        at = getattr(self, "_al_item_at", {}).get(eid) or getattr(self, "_al_at", None)
+        return datetime.fromtimestamp(at, timezone.utc) if at else None
+
+    def _alert_desc(self, e: dict, cam: dict | None = None, extra: str = "") -> None:
+        """El renglón de arriba del video: cuándo, qué, de dónde viene el video y las otras alertas del mismo."""
+        self.al_desc.configure(text=f"{fmt_date(e['occurred_at'])} · {e.get('description') or ''}"
+                                    + clip_note(e, cam) + extra + group_text(e))
 
     def _fetch_clip(self, e: dict) -> None:
-        """Baja el clip de la alerta (queda en la carpeta temporal: volver a ella no lo baja de nuevo) y lo abre."""
+        """Baja el clip de la alerta (queda en la carpeta temporal: volver a ella no lo baja de nuevo) y lo abre. El
+        clip del grabador que reemplazó al de la máquina es otra versión (`clip_rev`): otro archivo."""
+        from .alerta_video import clip_key
         self._clip_job = None
         if self._al_shown != e["id"]:
             return
-        path = Path(tempfile.gettempdir()) / f"vigia_clip_{e['id']}.mp4"
+        key = clip_key(e)
+        self._clip_want = key  # (si mientras baja llega una versión nueva, la vieja no se abre)
 
         def ready(p: str) -> None:
-            if self._al_shown == e["id"]:
+            if self._al_shown == e["id"] and getattr(self, "_clip_want", key) == key:
                 self.player.open(p)
+                for rev in range(1, key[1]):  # (la versión anterior, la que armó la máquina, ya no hace falta acá)
+                    try:
+                        clip_file({"id": key[0], "clip_rev": rev}).unlink(missing_ok=True)
+                    except OSError:  # (en Windows, si todavía está abierto: queda en la carpeta temporal)
+                        pass
 
         def fail(exc: Exception) -> None:
-            if self._al_shown == e["id"]:
+            if self._al_shown == e["id"] and getattr(self, "_clip_want", key) == key:
                 self.player.failed(f"No se pudo bajar el clip: {exc}")
+        self._download_clip(e, ready, fail)
+
+    def _download_clip(self, e: dict, ready: Callable[[str], None], fail: Callable[[Exception], None]) -> None:
+        """El clip de la alerta en un archivo de esta PC: `ready(camino)` enseguida si ya estaba bajado."""
+        path = clip_file(e)
         if path.exists() and path.stat().st_size > 0:
             return ready(str(path))
 
-        def fetch():
-            tmp = path.with_suffix(".part")
-            tmp.write_bytes(self.api.download(e["clip_url"]))
-            tmp.replace(path)
+        def fetch() -> str:
+            # (un nombre por bajada: dos a la vez del mismo clip no se pisan)
+            tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.part")
+            try:
+                tmp.write_bytes(self.api.download(e["clip_url"]))
+                tmp.replace(path)
+            finally:
+                tmp.unlink(missing_ok=True)
             return str(path)
         self.bg.run(fetch, ready, fail)
+
+    # ---- el clip del grabador llega después y reemplaza al de la máquina (15 dic) ----
+    def _clips_changed(self) -> None:
+        """El servidor avisó que a alguna alerta le llegó un clip: si a la que se está mirando todavía le puede
+        llegar el suyo (o el del grabador), se la vuelve a pedir."""
+        e = self._sel_alert()
+        if e is None or e["id"] != getattr(self, "_al_shown", None):
+            return
+        if getattr(self, "_al_newer", None) is not None:
+            return self._clip_stopped()  # (el del grabador ya llegó y esperaba su momento: ¿ya se puede cambiar?)
+        cam = next((c for c in self.cameras if c["id"] == e.get("camera_id")), None)
+        if clip_may_change(e, cam):
+            self._refresh_alert(e["id"])
+
+    def _refresh_alert(self, eid: int) -> None:
+        """Pide de nuevo una alerta (sola: no toda la lista) y, si es la que se mira, le pone el clip que tenga."""
+        asked = time.time()
+
+        def done(fresh) -> None:
+            if not isinstance(fresh, dict) or fresh.get("id") != eid:
+                return
+            from .alerta_video import clip_key
+            if not hasattr(self, "_al_item_at"):
+                self._al_item_at = {}
+            self._al_item_at[eid] = asked
+            for i, old in enumerate(self.alerts):
+                if old["id"] == eid:
+                    if clip_key(fresh)[1] < clip_key(old)[1]:
+                        return  # (una respuesta que se atrasó: la lista ya tiene un clip más nuevo)
+                    # la de la lista queda al día (volver a elegirla ya trae el clip nuevo). En otro diccionario: el
+                    # de antes lo tiene el reproductor, con el clip que está mostrando
+                    fresh = {**old, **{k: fresh[k] for k in CLIP_KEYS if k in fresh}}
+                    self.alerts[i] = fresh
+                    break
+            self._clip_update(fresh)
+        self.bg.run(lambda: self.api.get(f"/api/events/{eid}"), done,
+                    lambda exc: log.debug("No se pudo volver a pedir la alerta %s: %s", eid, exc))
+
+    def _clip_update(self, e: dict) -> None:
+        """La alerta que se está mirando, con lo último del servidor: si le llegó su clip, se baja; si el del
+        grabador (más fluido) reemplazó al de la máquina, se cambia (y la IA de esta PC lo analiza de nuevo). Con el
+        video corriendo no se corta: se cambia cuando se pausa o termina."""
+        from .alerta_video import clip_key
+        if e.get("id") != getattr(self, "_al_shown", None) or not e.get("clip_url"):
+            return
+        player = self.player
+        shown, cur = getattr(player, "event", None), getattr(player, "key", None)
+        if shown is None or shown.get("id") != e["id"] or cur is None or clip_key(e)[1] <= cur[1]:
+            return  # (otra alerta, o el mismo clip que ya se ve; nunca se vuelve a uno anterior)
+        cam = next((c for c in self.cameras if c["id"] == e.get("camera_id")), None)
+        if player.path is None:  # todavía sin clip a la vista (no había llegado, o se estaba bajando el anterior)
+            player.set_event(e)
+            self._alert_desc(e, cam)
+            if getattr(self, "_clip_job", None) is not None:  # (recién elegida: el pedido que estaba por salir)
+                try:
+                    self.v.root.after_cancel(self._clip_job)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._fetch_clip(e)
+            return
+        if player.playing or player.saving or player.pending_save is not None:
+            # no se corta lo que se está viendo (ni el video que se está guardando): se cambia al pausar o terminar
+            self._al_newer = e
+            if player.playing:
+                self._alert_desc(player.event, cam, "  ·  Llegó el video del grabador (más fluido): se cambia al "
+                                                    "pausar o al terminar.")
+            self._download_clip(e, lambda _p: None, lambda _exc: None)  # (así el cambio es al instante)
+            return
+        self._clip_swap(e)
+
+    def _clip_stopped(self) -> None:
+        """El video dejó de correr (pausa o final): si mientras tanto llegó el del grabador, ahora se cambia."""
+        e = getattr(self, "_al_newer", None)
+        if e is None or e.get("id") != getattr(self, "_al_shown", None):
+            return
+        player = self.player
+        if player.playing or player.saving or player.pending_save is not None:
+            return  # (volvió a correr, o se está guardando el video: la próxima)
+        self._clip_swap(e)
+
+    def _clip_swap(self, e: dict) -> None:
+        """Cambia el clip que se ve por la versión nueva de la misma alerta (el del grabador). Queda en el mismo
+        momento que se estaba mirando (medido desde la alerta) y la IA de esta PC lo analiza de cero: siempre con la
+        IA. Si el video había llegado al final, queda como al abrir: 4 s antes de la alerta."""
+        self._al_newer = None
+        player = self.player
+        last, resume = player.shown, None
+        if player.reader is not None and player.offset is not None and not (
+                player.duration > 0 and player.pos >= player.duration - 0.1):
+            resume = player.pos - player.offset
+        cam = next((c for c in self.cameras if c["id"] == e.get("camera_id")), None)
+        self._alert_desc(e, cam)
+        player.select(e, cam, TYPE_NAMES.get(e["type"], e["type"]), resume=resume)
+        if last is not None:  # (lo último que se veía, hasta que baje el nuevo: sin pantalla negra)
+            player.show_photo(last)
+        self._fetch_clip(e)
+        toasts = getattr(self, "toasts", None)
+        if toasts is not None:
+            toasts.show("Llegó el video del grabador (más fluido)")
 
     def save_alert_video(self, with_ai: bool) -> None:
         """«⬇ Guardar video»: el clip de la alerta elegida en un MP4 de esta PC, con lo que vio la IA (lo mismo que el
@@ -3980,9 +4209,11 @@ class Oficina:
                 self.toasts.show("Video guardado")
             if self.mb.askyesno(NOMBRE, f"Listo: {path}\n\n¿Abrirlo ahora?"):
                 open_file(path)
+            self._clip_stopped()  # (si mientras se guardaba llegó el video del grabador, ahora se cambia)
 
         def fail(why: str) -> None:
             self.mb.showerror(NOMBRE, f"No se pudo guardar el video: {why}")
+            self._clip_stopped()
         if not with_ai:
             import shutil
 
@@ -4028,7 +4259,8 @@ class Oficina:
         idx = self.al_tree.index(str(e["id"]))
 
         def done(res):
-            e["label"] = res.get("label")
+            for x in [e] + [x for x in self.alerts if x["id"] == e["id"] and x is not e]:
+                x["label"] = res.get("label")  # (la de la lista puede ser otra copia: le llegó su clip mientras tanto)
             iid = str(e["id"])  # (la lista se pudo recargar mientras tanto: llegó otra alerta o la revisó otro)
             if self.al_state.get() == "Sin revisar":
                 if self.al_tree.exists(iid):

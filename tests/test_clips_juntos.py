@@ -111,18 +111,32 @@ def test_el_worker_baja_un_solo_tramo_y_se_lo_da_a_las_dos(tmp_path, monkeypatch
         path.write_bytes(b"video")
         return True
     monkeypatch.setattr(worker_mod, "download_nvr_clip", download)
-    monkeypatch.setattr(worker_mod, "NVR_WRITE_DELAY_SECONDS", -1e9)  # (sin esperar a que el grabador lo escriba)
+    monkeypatch.setattr(worker_mod, "write_mp4", lambda frames, path: bool(path.write_bytes(b"de la maquina")))
+
+    class Ya:  # (la cola de pedidos al grabador, sin esperar a que lo tenga escrito)
+        def full(self):
+            return False
+
+        def submit(self, delay, fn):
+            fn()
+    monkeypatch.setattr(worker_mod.grabador, "later", lambda: Ya())
     (c,) = clips
     w._make_clip(c, w._findings.pop(c.uuid), [(u, w._findings.pop(u)) for u in c.also])
     assert len(bajadas) == 1  # una sola vez del grabador
     start, end = bajadas[0]
     assert end - start >= timedelta(seconds=9 + 2 - c.start_ts - 0.3)  # hasta después de la segunda
     import json
-    infos = [json.loads((tmp_path / f.uuid / "clip.json").read_text()) for f in findings]
+    # las dos salieron primero con el clip de la máquina...
+    assert [json.loads((tmp_path / f.uuid / "clip.json").read_text())["source"] for f in findings] == ["buffer"] * 2
+    # ...y el del grabador las reemplaza a las dos: el mismo archivo, cada una con su segundo
+    infos = [json.loads((tmp_path / f"{f.uuid}-g" / "clip.json").read_text()) for f in findings]
     assert [i["source"] for i in infos] == ["nvr", "nvr"]
     assert infos[0]["offset_s"] < infos[1]["offset_s"]  # cada una en su segundo
     assert abs(infos[1]["offset_s"] - infos[0]["offset_s"] - 4.0) < 0.5
-    assert (tmp_path / findings[1].uuid / "clip.mp4").read_bytes() == b"video"
+    for f in findings:
+        assert (tmp_path / f"{f.uuid}-g" / "clip.mp4").read_bytes() == b"video"
+        assert json.loads((tmp_path / f"{f.uuid}-g" / "meta.json").read_text()) | {"queued_at": 0} == {
+            "uuid": f.uuid, "replace": True, "queued_at": 0}
 
 
 def test_sin_grabador_el_clip_del_buffer_tambien_se_comparte(tmp_path, monkeypatch):
