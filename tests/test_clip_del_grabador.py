@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 import pytest
 
+import agent.cameras as cameras_mod
 import agent.worker as worker_mod
 from agent import grabador
 from agent.worker import CameraWorker
@@ -284,6 +285,28 @@ def test_las_pistas_del_reloj_se_prueban_una_vez_por_consulta():
     assert rec.next_shift([3600.0, 0.0], ask, now=300.0, asked=False) is None
 
 
+def test_si_no_entrega_nada_solo_se_prueba_que_este_atrasado():
+    rec = grabador.Recorder(name="g")
+    asks = []
+
+    def ask():
+        asks.append(1)
+        return [-2320.0, -13120.0]
+    # no entregó nada con el pedido sin correr: la pista más probable, si dice que está atrasado, y una sola vez
+    assert rec.next_shift([0.0], ask, now=1000.0, asked=False, behind=True) == -2320.0
+    assert rec.next_shift([0.0], ask, now=1010.0, asked=False, behind=True) is None and len(asks) == 1
+    # ...pero si después un clip sí llega y no coincide, las pistas se prueban como siempre
+    assert rec.next_shift([0.0], ask, now=1020.0) == -2320.0
+    assert rec.next_shift([0.0, -2320.0], ask, now=1020.0) == -13120.0
+    # un reloj en hora o adelantado no explica que no entregue
+    for hints in ([0.0, -10800.0], [312.0], [3.0], []):
+        rec = grabador.Recorder(name="g")
+        assert rec.next_shift([0.0], lambda h=hints: h, now=1000.0, asked=False, behind=True) is None
+    # sin `behind`, que no entregue no dispara la consulta (como antes)
+    rec = grabador.Recorder(name="g")
+    assert rec.next_shift([0.0], ask, now=1000.0, asked=False) is None and len(asks) == 1
+
+
 def test_una_pista_que_resulta_queda_aprendida():
     rec = grabador.Recorder(name="dvr")
     assert rec.judge(0.0, _Res(False)) is False
@@ -416,8 +439,9 @@ def test_las_pistas_de_la_pagina_van_primero(monkeypatch):
     cam = _cam(80)
     monkeypatch.setattr(grabador, "device_clock", lambda c: (sin_zona(2026, 12, 14, 14, 2, 10), uy))
     monkeypatch.setattr(grabador, "recorder_clock", lambda h, p: sin_zona(2026, 12, 14, 14, 2, 12))
-    # la página y el RTSP dicen lo mismo (a 2 s): una sola pista; la otra cuenta del RTSP (en hora universal), después
-    assert grabador.hints_of(cam, now) == [3730.0, -7068.0]
+    # si la página contesta, alcanza con lo que dice (el RTSP no aclara si es hora local o universal: sumaría una
+    # pista de 3 horas de diferencia que es otra bajada para nada)
+    assert grabador.hints_of(cam, now) == [3730.0]
     monkeypatch.setattr(grabador, "device_clock", lambda c: None)
     assert grabador.hints_of(cam, now) == [3732.0, -7068.0]
     monkeypatch.setattr(grabador, "recorder_clock", lambda h, p: None)
@@ -440,8 +464,10 @@ class Sigue:
 class Maquina:
     """Una cámara analizando `scene` y un grabador que graba lo mismo con su reloj corrido `clock` segundos."""
 
-    def __init__(self, tmp_path, monkeypatch, clock: float = 0.0, hints=None, empty: bool = False):
-        self.clock, self.hints, self.empty = clock, hints, empty
+    def __init__(self, tmp_path, monkeypatch, clock: float = 0.0, hints=None, empty: bool = False,
+                 mudo: bool = False, motivo: str = "nada"):
+        self.clock, self.hints, self.empty, self.mudo = clock, hints, empty, mudo  # `mudo`: no entrega nada, nunca
+        self.motivo = motivo  # (lo que diría `download_nvr_clip` cuando no entrega)
         self.bajadas: list[float] = []  # con cuánto corrimiento se pidió cada vez
         self.preguntas = 0
         self.tmp = tmp_path
@@ -463,7 +489,9 @@ class Maquina:
         asked = (start - WALL0).total_seconds()
         self.bajadas.append(round(asked - self._pedido, 1))
         t0, seconds = asked - self.clock, (end - start).total_seconds()
-        if t0 < 0 or t0 + seconds > self.ts + 0.5:  # (eso no lo tiene grabado: es de antes de prender, o el futuro)
+        cameras_mod._download.why = ""
+        if self.mudo or t0 < 0 or t0 + seconds > self.ts + 0.5:  # (no lo tiene: de antes de prender, o el futuro)
+            cameras_mod._download.why = self.motivo
             return False
         recorder_clip(path, t0, seconds, people=not self.empty)
         return True
@@ -544,6 +572,59 @@ def test_lo_aprendido_que_quedo_viejo_se_olvida(tmp_path, monkeypatch):
     assert abs(rec.shift) < 2 and m.w.status()["nvr"] == "ok"
 
 
+def test_un_grabador_con_el_reloj_atrasado_no_entrega_nada_y_se_corrige_solo(tmp_path, monkeypatch):
+    """15 dic, el otro grabador de la farmacia: 38 min 40 s atrasado. Lo que se le pide, para él todavía no pasó: no
+    entregaba nada (ni un clip en semanas). Se le pregunta la hora y se le pide con esa diferencia."""
+    m = Maquina(tmp_path, monkeypatch, clock=-2320.0, hints=[-2320.0, -13120.0])
+    info = m.alerta(30.0)
+    assert m.bajadas == [0.0, -2320.0] and m.preguntas == 1
+    assert info["source"] == "nvr" and abs(info["offset_s"] - 10.0) <= 0.5
+    st = m.w.status()
+    assert st["nvr"] == "corregido" and abs(st["nvr_shift_s"] + 2320) <= 1 and st["nvr_n"] == "1/0/0/1"
+    from agent.oficina import nvr_text
+    assert "39 min atrasado" in nvr_text(st)  # (38 min 40 s)
+    info = m.alerta(60.0)  # la siguiente ya se pide con la diferencia: una sola bajada
+    assert len(m.bajadas) == 3 and abs(m.bajadas[2] + 2320) <= 0.5 and info["source"] == "nvr" and m.preguntas == 1
+
+
+def test_un_grabador_que_no_entrega_con_el_reloj_bien_no_gasta_bajadas_de_mas(tmp_path, monkeypatch):
+    # la hora la dice bien (por RTSP, que no aclara la zona: la otra cuenta da 3 horas menos y no se prueba)
+    m = Maquina(tmp_path, monkeypatch, mudo=True, hints=[0.0, -10800.0])
+    assert [m.alerta(t)["source"] for t in (30.0, 60.0, 90.0)] == ["buffer"] * 3
+    assert m.bajadas == [0.0, 0.0, 0.0] and m.preguntas == 1  # (la hora se pregunta cada media hora, no por clip)
+    st = m.w.status()
+    assert "nvr" not in st and st["nvr_n"] == "0/0/0/3"  # no es que entregue otra cosa: no entrega
+
+
+def test_que_no_entregue_no_lo_explica_un_reloj_adelantado(tmp_path, monkeypatch):
+    m = Maquina(tmp_path, monkeypatch, mudo=True, hints=[312.0])
+    assert m.alerta(30.0)["source"] == "buffer" and m.bajadas == [0.0]
+
+
+def test_la_prueba_del_reloj_atrasado_es_una_vez_por_consulta(tmp_path, monkeypatch):
+    m = Maquina(tmp_path, monkeypatch, mudo=True, hints=[-500.0, -11300.0])  # dice que está atrasado, y tampoco entrega
+    assert m.alerta(30.0)["source"] == "buffer" and m.bajadas == [0.0, -500.0]
+    assert m.alerta(60.0)["source"] == "buffer" and m.bajadas == [0.0, -500.0, 0.0]  # no se repite con cada clip
+    assert m.preguntas == 1 and m.w.status()["nvr_n"] == "0/0/0/3"
+    rec = grabador.recorder_of(m.w.hik)
+    rec.hint_at -= grabador.HINT_EVERY_S + 1  # pasó la media hora: se le vuelve a preguntar y a probar
+    m.alerta(90.0)
+    assert m.bajadas[3:] == [0.0, -500.0] and m.preguntas == 2
+
+
+def test_con_el_reloj_atrasado_si_entrega_otro_momento_no_se_insiste(tmp_path, monkeypatch):
+    # está 400 s atrasado, pero la pista más probable dice 2320: con esa diferencia entrega otro momento. La alerta
+    # lleva el clip de la máquina, sin probar las otras pistas y sin contarlo como «entrega otro momento» (eso es para
+    # lo que entrega sin correr el pedido: no se pausa al grabador por una pista que no era)
+    m = Maquina(tmp_path, monkeypatch, clock=-400.0, hints=[-2320.0, -400.0])
+    m.ts = 3000.0
+    info = m.alerta(3030.0)
+    assert info["source"] == "buffer" and m.bajadas == [0.0, -2320.0]
+    st = m.w.status()
+    assert "nvr" not in st and st["nvr_n"] == "0/1/0/1"
+    assert grabador.recorder_of(m.w.hik).allowed() and grabador.recorder_of(m.w.hik).bad == 0
+
+
 def test_las_camaras_del_mismo_grabador_comparten_lo_aprendido(tmp_path, monkeypatch):
     m = Maquina(tmp_path, monkeypatch)
     otra = CameraWorker({"id": 4, "name": "Caja", "connection": {"host": "DVR.ejemplo", "rtsp_port": 10554,
@@ -574,9 +655,137 @@ def test_el_estado_lleva_la_cuenta_para_afinar(tmp_path, monkeypatch):
     m.alerta(30.0)
     m.alerta(60.0)
     st = m.w.status()
-    assert st["nvr"] == "ok" and st["nvr_n"] == "2/0/0" and st["nvr_score"] > 0.6
+    assert st["nvr"] == "ok" and st["nvr_n"] == "2/0/0/0" and st["nvr_score"] > 0.6
     assert "nvr_shift_s" not in st  # (menos de un segundo: no se informa)
     assert len(st) <= 30  # (el servidor guarda hasta 30 datos por cámara)
+
+
+def test_el_estado_dice_por_que_el_grabador_no_entrega(tmp_path, monkeypatch):
+    # (15 dic: Ancap entregó 9 de 99 y Mayorista 7 de 50, y sin entrar a la máquina no se sabía por qué)
+    m = Maquina(tmp_path, monkeypatch, mudo=True, hints=[], motivo="453 Not Enough Bandwidth")
+    m.alerta(30.0)
+    m.alerta(60.0)
+    m.motivo = "nada"
+    m.alerta(90.0)
+    st = m.w.status()
+    assert st["nvr_n"] == "0/0/0/3" and st["nvr_fail"] == "453 Not Enough Bandwidth ×2 · nada ×1"
+    assert "nvr" not in st  # (nada que decir del reloj: no entregó ningún clip para comparar)
+    assert len(st) <= 30  # (el servidor guarda hasta 30 datos por cámara)
+    from agent.oficina import nvr_text
+    assert nvr_text(st) == ""  # (la app no dice nada del reloj por esto)
+
+
+def test_los_motivos_se_cuentan_hasta_un_tope():
+    rec = grabador.Recorder("dvr")
+    for i in range(grabador.MAX_REASONS + 5):
+        rec.missed(f"motivo {i}")
+    rec.missed("motivo 0")
+    rec.missed("")  # (sin motivo: cuenta igual como no entregado)
+    assert rec.n_missing == grabador.MAX_REASONS + 7
+    assert len(rec.misses) == grabador.MAX_REASONS + 1 and rec.misses["otros"] == 5 and rec.misses["motivo 0"] == 2
+    assert rec.fail_text().split(" · ")[0] == "otros ×5" and rec.fail_text().count("×") == grabador.TOP_REASONS
+    largo = grabador.Recorder("dvr")
+    largo.missed("x" * 300)
+    assert len(largo.fail_text()) <= grabador.REASON_CHARS + 4
+    assert grabador.Recorder("dvr").fail_text() == ""
+
+
+def test_el_motivo_de_ffmpeg_va_en_pocas_palabras_y_sin_direcciones():
+    from core.clips import failure_reason
+    url = "rtsp://vigia:Clave.12@camaras.ejemplo.test:10554/Streaming/tracks/401?starttime=20261215T100000Z"
+    casos = {
+        f"[rtsp @ 0x55d0] method DESCRIBE failed: 404 Not Found\n{url}: Server returned 404 Not Found": "404 Not Found",
+        f"[rtsp @ 0x1] method SETUP failed: 453 Not Enough Bandwidth\n{url}: Server returned 4XX Client Error, "
+        "but not one of 40{0,1,3,4}": "453 Not Enough Bandwidth",
+        f"[rtsp @ 0x1] method DESCRIBE failed: 401 Unauthorized\n{url}: Server returned 401 Unauthorized "
+        "(authorization failed)": "401 Unauthorized",
+        f"[tcp @ 0x1] Connection to tcp://camaras.ejemplo.test:10554?timeout=10000000 failed: Connection refused\n"
+        f"{url}: Connection refused": "conexión rechazada",
+        f"{url}: Connection timed out": "sin respuesta",
+        f"{url}: Operation timed out": "sin respuesta",
+        f"{url}: Invalid data found when processing input": "datos inválidos",
+        f"[tcp @ 0x1] Failed to resolve hostname camaras.ejemplo.test: Name or service not known":
+            "no se encontró el nombre",
+        f"{url}: Server returned 5XX Server Error reply": "ffmpeg: Server returned Server Error reply",
+        f"[out#0/mp4 @ 0x1] Nothing was written into output file camaras.ejemplo.test 10554":
+            "ffmpeg: Nothing was written into output file",
+        "": "ffmpeg falló", "   \n": "ffmpeg falló",
+    }
+    for texto, esperado in casos.items():
+        dicho = failure_reason(texto)
+        assert dicho == esperado, (texto, dicho)
+        assert "ejemplo" not in dicho and "Clave" not in dicho and "10554" not in dicho and len(dicho) <= 48
+
+
+def test_por_que_no_quedo_el_tramo_del_grabador(tmp_path, monkeypatch):
+    from core import clips
+    cam = cameras_mod.build_camera({"host": "dvr.ejemplo", "rtsp_port": 10554, "brand": "hikvision",
+                                    "username": "vigia", "password": "x"})
+    t0 = WALL0
+    t1 = WALL0 + timedelta(seconds=16)
+    out = tmp_path / "c.mp4"
+    resp = {"ok": True, "dur": 16.0, "why": ""}
+
+    def transcode(url, dst, **kw):
+        clips._failure.why = resp["why"]
+        if resp["ok"]:
+            out.write_bytes(b"x")
+        return resp["ok"]
+
+    monkeypatch.setattr(cameras_mod, "transcode_h264", transcode)
+    monkeypatch.setattr(cameras_mod, "video_duration", lambda p: resp["dur"])
+    assert cameras_mod.download_nvr_clip(cam, t0, t1, out) and cameras_mod.download_failure() == ""
+    resp.update(dur=0.0)  # (abrió y no mandó video de ese rato)
+    assert not cameras_mod.download_nvr_clip(cam, t0, t1, out) and cameras_mod.download_failure() == "nada"
+    assert not out.exists()
+    resp.update(dur=5.0)  # (menos de la mitad)
+    assert not cameras_mod.download_nvr_clip(cam, t0, t1, out) and cameras_mod.download_failure() == "corto"
+    resp.update(dur=9.0)  # (más de la mitad: sirve)
+    assert cameras_mod.download_nvr_clip(cam, t0, t1, out) and cameras_mod.download_failure() == ""
+    resp.update(ok=False, why="453 Not Enough Bandwidth")
+    assert not cameras_mod.download_nvr_clip(cam, t0, t1, out)
+    assert cameras_mod.download_failure() == "453 Not Enough Bandwidth"
+    resp.update(why="")  # (falló sin decir por qué)
+    assert not cameras_mod.download_nvr_clip(cam, t0, t1, out) and cameras_mod.download_failure() == "no bajó"
+    # el motivo es de cada hilo: lo que le pasó a otra cámara no se mezcla
+    visto = []
+    hilo = threading.Thread(target=lambda: visto.append(cameras_mod.download_failure()))
+    hilo.start()
+    hilo.join()
+    assert visto == [""]
+
+
+def test_ffmpeg_deja_dicho_por_que_fallo(tmp_path, monkeypatch):
+    from core import clips
+    monkeypatch.setattr(clips, "use_gpu", lambda *a: False)
+    monkeypatch.setattr(clips.shutil, "which", lambda name: f"/usr/bin/{name}")
+    out = tmp_path / "out.mp4"
+    plan = []
+
+    def run(cmd, **kw):
+        paso = plan.pop(0)
+        if paso == "tiempo":
+            raise clips.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        if paso == "bien":
+            out.write_bytes(b"x")
+        if paso in ("bien", "vacio"):
+            return type("R", (), {"returncode": 0, "stderr": b""})()
+        return type("R", (), {"returncode": 1, "stderr": paso.encode()})()
+
+    monkeypatch.setattr(clips.subprocess, "run", run)
+    plan.append("[rtsp @ 0x1] method PLAY failed: 503 Service Unavailable\nrtsp://u:clave@dvr.ejemplo:10554/x: "
+                "Server returned 5XX Server Error reply")
+    assert not clips.transcode_h264("rtsp://u:clave@dvr.ejemplo:10554/x", out, timeout=120)
+    assert clips.last_failure() == "503 Service Unavailable"
+    plan.append("tiempo")
+    assert not clips.transcode_h264("rtsp://u:clave@dvr.ejemplo:10554/x", out, timeout=120)
+    assert clips.last_failure() == "tardó más de 120 s"
+    plan.append("vacio")
+    assert not clips.transcode_h264("rtsp://u:clave@dvr.ejemplo:10554/x", out, timeout=120)
+    assert clips.last_failure() == "sin video"
+    plan.append("bien")
+    assert clips.transcode_h264("rtsp://u:clave@dvr.ejemplo:10554/x", out, timeout=120)
+    assert clips.last_failure() == ""  # (anduvo: no queda el motivo de la vez anterior)
 
 
 def test_se_puede_volver_a_lo_de_antes(tmp_path, monkeypatch):

@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from core.clips import redact, transcode_h264, video_duration
+from core.clips import last_failure, redact, transcode_h264, video_duration
 
 log = logging.getLogger("vigia.camaras")
 
@@ -177,20 +177,33 @@ def build_camera(cfg: dict) -> BaseCamera:
     return HikCamera.from_config(cfg)
 
 
+_download = threading.local()
+
+
+def download_failure() -> str:
+    """Por qué el último `download_nvr_clip` de este hilo no dejó el tramo, en pocas palabras y sin direcciones: lo que
+    contestó el equipo («404 Not Found», «453 Not Enough Bandwidth»), «sin respuesta», «nada» (abrió y no mandó
+    video de ese rato), «corto» (mandó menos de la mitad)… «» si lo dejó."""
+    return getattr(_download, "why", "")
+
+
 def download_nvr_clip(cam: BaseCamera, start: datetime, end: datetime, out: str | Path,
                       timeout: int = 120) -> bool:
-    """Descarga del grabador el tramo [start, end] y lo deja en H.264. False si no sirve.
+    """Descarga del grabador el tramo [start, end] y lo deja en H.264. False si no sirve (por qué: `download_failure`).
 
     Sirve para cualquier marca: solo usa `playback_url` de la cámara.
     """
+    _download.why = ""
     duration = (end - start).total_seconds()
     url = cam.playback_url(start, end)
     ok = transcode_h264(url, out, timeout=timeout, duration=duration, extra_input=cam.ffmpeg_input_args())
     if not ok:
-        log.info("No se pudo bajar la grabación del equipo (%s)", cam.redacted(url))
+        _download.why = last_failure() or "no bajó"
+        log.info("No se pudo bajar la grabación del equipo (%s): %s", cam.redacted(url), _download.why)
         return False
     got = video_duration(out) or 0.0
     if got < duration * 0.5:
+        _download.why = "nada" if got < 1.0 else "corto"
         log.info("Grabación incompleta (%.1fs de %.1fs); se usa el buffer local", got, duration)
         Path(out).unlink(missing_ok=True)
         return False

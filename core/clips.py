@@ -25,6 +25,40 @@ def redact(text: str) -> str:
     return _CREDENTIALS.sub(r"\1***@", text)
 
 
+# Por qué no anduvo el último `transcode_h264` de este hilo, en pocas palabras y sin direcciones ni claves (15 dic: los
+# grabadores entregan el tramo que se les pide 1 de cada 10 veces y, sin entrar a la máquina, no se sabía por qué: va
+# al estado de la cámara, `nvr_fail`)
+_failure = threading.local()
+_REPLY = re.compile(r"(?:failed: |returned )(\d{3} [A-Za-z][A-Za-z ]{0,40})")
+_KNOWN_FAILURES = (("connection refused", "conexión rechazada"), ("timed out", "sin respuesta"),
+                   ("no route to host", "sin red"), ("network is unreachable", "sin red"),
+                   ("failed to resolve", "no se encontró el nombre"),
+                   ("name or service not known", "no se encontró el nombre"),
+                   ("invalid data found", "datos inválidos"), ("connection reset", "se cortó"),
+                   ("broken pipe", "se cortó"), ("end of file", "se cortó"))
+
+
+def last_failure() -> str:
+    """Por qué no anduvo el último `transcode_h264` de este hilo («» si anduvo)."""
+    return getattr(_failure, "why", "")
+
+
+def failure_reason(text: str) -> str:
+    """Lo que dijo ffmpeg al fallar, en pocas palabras y sin direcciones ni claves: lo que contestó el equipo («404 Not
+    Found», «453 Not Enough Bandwidth») o la clase de falla («sin respuesta», «conexión rechazada»…)."""
+    m = _REPLY.search(text)
+    if m:
+        return m.group(1).strip()
+    low = text.lower()
+    for key, name in _KNOWN_FAILURES:
+        if key in low:
+            return name
+    last = text.strip().splitlines()[-1] if text.strip() else ""
+    # (solo las palabras: ni direcciones, ni números, ni «[rtsp @ 0x…]»)
+    words = " ".join(w for w in re.sub(r"\[[^\]]*\]", " ", last).split() if w.isalpha())
+    return f"ffmpeg: {words[:40].strip()}" if words else "ffmpeg falló"
+
+
 def _decode(f) -> np.ndarray | None:
     if isinstance(f, (bytes, bytearray, memoryview)):
         return cv2.imdecode(np.frombuffer(f, np.uint8), cv2.IMREAD_COLOR)
@@ -322,8 +356,10 @@ def transcode_args(src: str, dst: str, mode: str, max_width: int = 1280, extra_i
 
 def transcode_h264(src: str | Path, dst: str | Path, max_width: int = 1280, timeout: int = 180,
                    extra_input: list[str] | None = None, duration: float | None = None) -> bool:
+    _failure.why = ""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
+        _failure.why = "sin ffmpeg"
         return False
     modes = (["entera"] if _whole_gpu() else []) + ["placa"] if use_gpu(ffmpeg) else []
     for mode in modes + ["procesador"]:
@@ -333,6 +369,7 @@ def transcode_h264(src: str | Path, dst: str | Path, max_width: int = 1280, time
             r = subprocess.run(cmd, timeout=timeout, capture_output=True, check=False)
         except subprocess.TimeoutExpired:
             log.warning("ffmpeg excedió el tiempo procesando %s", redact(str(src)))
+            _failure.why = f"tardó más de {timeout:.0f} s"
             return False
         if r.returncode != 0:
             text = r.stderr.decode(errors="replace").strip() if r.stderr else ""
@@ -347,8 +384,12 @@ def transcode_h264(src: str | Path, dst: str | Path, max_width: int = 1280, time
                 continue
             err = redact(text.splitlines()[-1] if text else "")
             log.warning("ffmpeg falló (%s): %s", redact(str(src)), err)
+            _failure.why = failure_reason(text)
             return False
-        return Path(dst).exists() and Path(dst).stat().st_size > 0
+        done = Path(dst).exists() and Path(dst).stat().st_size > 0
+        if not done:
+            _failure.why = "sin video"
+        return done
     return False
 
 

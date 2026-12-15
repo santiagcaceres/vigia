@@ -12,7 +12,10 @@ Por cada grabador (dirección + puerto del video), en este proceso:
 2. Si no coincide, se le pregunta la hora al grabador: por su página si el puerto web está abierto (Hikvision
    `/ISAPI/System/time`, Dahua `getCurrentTime`, con el usuario de la cámara) y por la cabecera «Date» de su
    respuesta RTSP (sin clave). Se prueba con esa diferencia; si coincide, queda aprendida.
-3. Si nada coincide, la alerta lleva el clip que arma la máquina con lo que analizó (siempre es el momento correcto).
+3. Si el grabador no entrega nada, puede ser que tenga el reloj ATRASADO: para él, el rato que se le pide todavía
+   no pasó (15 dic, el otro grabador de la farmacia: 38 min 40 s atrasado, y en semanas no entregó un solo clip). Se le
+   pregunta la hora igual y, si dice que está atrasado, se prueba una vez con esa diferencia.
+4. Si nada coincide, la alerta lleva el clip que arma la máquina con lo que analizó (siempre es el momento correcto).
    Con `PAUSE_AFTER` clips seguidos sin coincidir se deja de bajarle a ese grabador por un rato (no gasta máquina) y
    después se vuelve a probar.
 
@@ -170,6 +173,11 @@ def clock_hints(seen: datetime | None, now_utc: datetime, tz_offset_s: float) ->
     return out
 
 
+MAX_REASONS = 8  # motivos distintos de «no entregó» que se cuentan por grabador (los demás, juntos en «otros»)
+TOP_REASONS = 3  # los que van al estado de la cámara
+REASON_CHARS = 48
+
+
 @dataclass
 class Recorder:
     """Lo que se sabe de los clips de un grabador (en este proceso)."""
@@ -182,6 +190,7 @@ class Recorder:
     hints: list[float] = field(default_factory=list)
     hint_at: float = -1e12
     hints_done: bool = False  # ya se probaron las pistas de esta consulta (no se repiten con cada clip)
+    behind_done: bool = False  # ya se probó «tiene el reloj atrasado» con esta consulta (cuando no entrega nada)
     note: str = ""  # para el estado de la cámara: «ok», «corregido», «no_coincide», «pausa»
     # para afinar los umbrales con datos de verdad (van en el estado de la cámara): el parecido del último clip
     # comparado y cuántos coincidieron, no coincidieron y no se pudieron comparar desde que arrancó el proceso
@@ -189,11 +198,31 @@ class Recorder:
     n_ok: int = 0
     n_bad: int = 0
     n_unknown: int = 0
+    n_missing: int = 0  # pedidos que el grabador no entregó (no hubo qué comparar)
+    misses: dict = field(default_factory=dict)  # por qué no los entregó: motivo → cuántas veces
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def allowed(self, now: float | None = None) -> bool:
         """¿Se le baja el clip a este grabador ahora? (No, mientras dura la pausa por clips que no coincidían.)"""
         return (time.monotonic() if now is None else now) >= self.off_until
+
+    def missed(self, why: str = "") -> None:
+        """El grabador no entregó el tramo pedido (para la cuenta del estado). `why`: el motivo, en pocas palabras
+        (`cameras.download_failure`): se cuentan hasta `MAX_REASONS` motivos distintos, el resto va en «otros»."""
+        with self.lock:
+            self.n_missing += 1
+            if why:
+                key = why[:REASON_CHARS]
+                if key not in self.misses and len(self.misses) >= MAX_REASONS:
+                    key = "otros"
+                self.misses[key] = self.misses.get(key, 0) + 1
+
+    def fail_text(self) -> str:
+        """Por qué no entrega, para el estado de la cámara: los motivos que más se repiten («nada ×61 · corto ×20 ·
+        453 Not Enough Bandwidth ×9»). «» si no faltó ninguno o no se sabe el motivo."""
+        with self.lock:
+            top = sorted(self.misses.items(), key=lambda kv: -kv[1])[:TOP_REASONS]
+        return " · ".join(f"{k} ×{n}" for k, n in top)
 
     def judge(self, shift: float, res, now: float | None = None) -> bool:
         """Lo que dio comparar un clip bajado con el corrimiento `shift`: ¿se usa? Aprende de paso."""
@@ -231,19 +260,25 @@ class Recorder:
                                 self.name, pause / 60)
             return False
 
-    def next_shift(self, tried: list[float], ask, now: float | None = None, asked: bool = True) -> float | None:
+    def next_shift(self, tried: list[float], ask, now: float | None = None, asked: bool = True,
+                   behind: bool = False) -> float | None:
         """Otro corrimiento para probar con este mismo clip, o None. Primero sin corrimiento (lo aprendido puede haber
         quedado viejo: le arreglaron el reloj). Después, si `asked`, lo que diga el reloj del grabador: `ask()` le
         pregunta la hora y devuelve las pistas (`clock_hints`); se le pregunta como mucho cada `HINT_EVERY_S`, y las
-        pistas que no sirvieron no se vuelven a probar hasta la consulta siguiente."""
+        pistas que no sirvieron no se vuelven a probar hasta la consulta siguiente.
+
+        `behind`: el grabador no entregó NADA con el pedido sin correr. Eso lo explica un reloj atrasado (para él, ese
+        rato todavía no pasó; uno adelantado entrega otro momento, no nada): se prueba solo la pista más probable, solo
+        si dice que está atrasado, y una vez por consulta (un grabador que no entrega por otro motivo no gasta más que
+        la pregunta de la hora cada `HINT_EVERY_S`)."""
         now = time.monotonic() if now is None else now
         if all(abs(t) > NEAR_S for t in tried):
             return 0.0
-        if not asked:
+        if not asked and not behind:
             return None
         with self.lock:  # (otra cámara del mismo grabador espera acá a que termine la consulta: unos segundos)
             if now - self.hint_at >= HINT_EVERY_S:
-                self.hint_at, self.hints_done = now, False
+                self.hint_at, self.hints_done, self.behind_done = now, False, False
                 try:
                     self.hints = list(ask() or [])
                 except Exception:  # noqa: BLE001 - preguntar la hora no puede frenar el clip
@@ -251,6 +286,14 @@ class Recorder:
                 if self.hints:
                     log.info("Grabador %s: según su reloj puede estar corrido %s s contra la máquina", self.name,
                              " o ".join(f"{h:+.0f}" for h in self.hints))
+            if behind:
+                h = self.hints[0] if self.hints else None
+                if self.behind_done or h is None or h > -NEAR_S or any(abs(h - t) <= NEAR_S for t in tried):
+                    return None
+                self.behind_done = True
+                log.info("Grabador %s: no entregó el tramo y su reloj marca %.0f s menos que el de la máquina; se "
+                         "prueba pidiéndolo con esa diferencia", self.name, -h)
+                return h
             if self.hints_done:
                 return None
             for h in self.hints:
@@ -278,19 +321,20 @@ MAX_HINTS = 3  # como mucho tantos corrimientos para probar por consulta (cada u
 
 
 def hints_of(cam, now_utc: datetime | None = None) -> list[float]:
-    """Le pregunta la hora al grabador de `cam` y la pasa a pistas de cuánto está corrido: primero lo que dice su
-    página (más confiable), después la cabecera de su respuesta RTSP. Sin repetir (dos a menos de `NEAR_S` son la
-    misma)."""
+    """Le pregunta la hora al grabador de `cam` y la pasa a pistas de cuánto está corrido, la más probable primero. Si
+    su página contesta, alcanza (es lo que marca su reloj, dicho por él, con su zona); si no (sin puerto web, o el
+    usuario no puede leerla), la cabecera de su respuesta RTSP, que no dice si es hora local o universal: las dos
+    cuentas, la más chica primero. Sin repetir (dos a menos de `NEAR_S` son la misma)."""
     fixed = now_utc is not None
     now_utc = now_utc or datetime.now(timezone.utc)
     off = now_utc.astimezone(cam.tz).utcoffset()
     tz = off.total_seconds() if off is not None else 0.0
-    hints: list[float] = []
     page = device_clock(cam)
     if page is not None:
-        hints += page_hints(page[0], page[1], now_utc if fixed else datetime.now(timezone.utc), tz)
-    seen = recorder_clock(cam.host, cam.rtsp_port)
-    hints += clock_hints(seen, now_utc if fixed else datetime.now(timezone.utc), tz)
+        hints = page_hints(page[0], page[1], now_utc if fixed else datetime.now(timezone.utc), tz)
+    else:
+        seen = recorder_clock(cam.host, cam.rtsp_port)
+        hints = clock_hints(seen, now_utc if fixed else datetime.now(timezone.utc), tz)
     out: list[float] = []
     for h in hints:
         if all(abs(h - o) > NEAR_S for o in out):

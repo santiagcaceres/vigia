@@ -29,7 +29,7 @@ from core.rules import RuleEngine, parse_config
 from core.scorer import Scorer
 
 from . import grabador
-from .cameras import build_camera, download_nvr_clip, retry_wait
+from .cameras import build_camera, download_failure, download_nvr_clip, retry_wait
 from .live import LiveStreamer, hud
 from .outbox import Outbox, ServerClient
 
@@ -932,7 +932,7 @@ class CameraWorker:
         spots = [(x.ts - c.start_ts, (x.bbox[0] / x.frame_size[0], x.bbox[1] / x.frame_size[1],
                                       x.bbox[2] / x.frame_size[0], x.bbox[3] / x.frame_size[1]))
                  for _u, x in alerts if x is not None and len(x.bbox) == 4 and min(x.frame_size) > 0]
-        shift, tried = rec.shift, []
+        shift, tried, lost = rec.shift, [], False
         while shift is not None and not self._stop.is_set():
             move = timedelta(seconds=shift)
             got = download_nvr_clip(self.hik, start + move, end + move, out)
@@ -944,27 +944,33 @@ class CameraWorker:
             if res is not None:
                 log.info("[%s] el clip del grabador no se usa (%s; parecido %.2f): la alerta lleva el de la máquina",
                          self.name, res.why or "no coincide", res.score)
-                if res.ok is None:
-                    return None  # (no se pudo comparar: probar otro momento no lo arregla)
-            elif len(tried) > 1 or abs(shift) <= grabador.NEAR_S:
-                return None  # (el grabador no entregó ese tramo: como siempre, el clip de la máquina)
-            shift = rec.next_shift(tried, lambda: grabador.hints_of(self.hik), asked=res is not None)
+                if res.ok is None or lost:
+                    return None  # (no se pudo comparar, o era la prueba del reloj atrasado: no se insiste)
+            else:
+                rec.missed(download_failure())
+                if len(tried) > 1:
+                    return None  # (el grabador no entregó ese tramo: como siempre, el clip de la máquina)
+                # no entregó nada sin correr el pedido: ¿tiene el reloj atrasado y para él ese rato todavía no pasó?
+                lost = abs(shift) <= grabador.NEAR_S
+            shift = rec.next_shift(tried, lambda: grabador.hints_of(self.hik), asked=res is not None, behind=lost)
         return None
 
     def _nvr_status(self) -> dict:
         """Cómo vienen los clips del grabador de esta cámara, para el estado: «ok», «corregido» (su reloj está corrido
         y se le pide con la diferencia), «no_coincide» o «pausa» (entrega otro momento: va el clip de la máquina); y,
         para afinar la comparación con datos de verdad, el parecido del último clip y la cuenta de los que coincidieron,
-        no coincidieron y no se pudieron comparar («12/1/3») desde que arrancó el proceso."""
+        no coincidieron, no se pudieron comparar y los que el grabador no entregó («12/1/3/40») desde que arrancó el
+        proceso, con los motivos que más se repiten de los que no entregó (`nvr_fail`: «nada ×31 · corto ×9»)."""
         if not self.hik.nvr_clips or self.hik.source_url or not grabador.enabled():
             return {}
         rec = grabador.recorder_of(self.hik)
-        if not rec.note and not rec.n_unknown:
+        if not rec.note and not rec.n_unknown and not rec.n_missing:
             return {}
         return {**({"nvr": rec.note} if rec.note else {}),
                 **({"nvr_shift_s": round(rec.shift)} if abs(rec.shift) >= 1 else {}),
                 **({"nvr_score": rec.last_score} if rec.last_score is not None else {}),
-                "nvr_n": f"{rec.n_ok}/{rec.n_bad}/{rec.n_unknown}"}
+                "nvr_n": f"{rec.n_ok}/{rec.n_bad}/{rec.n_unknown}/{rec.n_missing}",
+                **({"nvr_fail": why} if (why := rec.fail_text()) else {})}
 
     def _clips_done(self, alerts: list, out: Path, source: str, offset_of) -> None:
         """El clip `out` (de la primera alerta) también para las demás: cada una con una copia en su lugar de la cola

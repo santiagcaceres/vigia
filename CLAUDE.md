@@ -661,21 +661,46 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
       del grabador; las del otro grabador, ninguno. Empezó el 1 dic (primer clip del grabador) y explotó el 9 dic,
       con los clips de 16 s: el grabador entrega otro rato y la persona ya no sale. En la app, el reproductor
       dibujaba el recuadro de la máquina en rojo sobre el lugar vacío.
-    - **Sin confirmar con imágenes** (la sesión no pudo ver ningún clip): si el grabador tiene mal la hora o si
-      arranca el tramo mucho antes de lo pedido (códec «+» con pocos cuadros clave). Las dos cosas dan lo mismo.
+    - **Confirmado con imágenes (14 y 15 dic): los dos grabadores de la farmacia tienen mal la hora.** El dueño
+      pidió que la sesión mirara los clips («vamos a hacer lo necesario para que las veas»): con un usuario de
+      operador creado para eso, usado solo para leer y borrado al terminar (el dueño aprobó ese ingreso, por única
+      vez; el 15 dic se borraron el usuario y su sesión) se bajaron ~110 clips y fotos al espacio de la sesión (nunca
+      al repo; borrados también). La hora impresa en la imagen contra la hora
+      real de cada alerta, cámara por cámara (37):
+      - **Grabador de las cámaras 211 a 217: 5 min 12 s ADELANTADO** (las 7, y «pasillo» 165, que es una cámara IP
+        con la hora de ese grabador). Se le pedía [alerta − 10 s, alerta + 6 s] y entregaba lo que ÉL había fechado
+        así: lo de 5 min 12 s antes. En el clip el reloj marcaba justo la hora pedida y el lugar estaba vacío (la
+        silla, el pasillo, la caja sin nadie). Quien se queda más de 5 minutos (un empleado en el mostrador) sale
+        igual: por eso la mitad se marcaba «normal». Ya estaba corrido el 1 dic. Comprobado también por lo que se
+        ve: en 8 pares de 8 (cámaras 211, 212 y 214; 1, 2, 3, 4 y 8 dic), el clip del grabador de una alerta coincide
+        con lo que la máquina había visto 5 min 12 s antes (parecido 0,90 a 0,96 con `core/cotejo.py`).
+      - **Grabador de las cámaras 158 a 164: 38 min 40 s ATRASADO** (6 cámaras; se atrasa ~7 s por día: nadie lo pone
+        en hora). Lo que se le pedía, para él todavía no había pasado: por eso no entregó ni un clip en semanas
+        (`nvr_clips` prendido y 0 clips del grabador).
+      - Ancap (8 cámaras), Cristino (3 grabadores, 8 cámaras) y Mayorista Alberto (2 grabadores, 7 cámaras): en hora
+        (1 a 4 s de diferencia: lo que tarda el video en llegar a la máquina).
+      - La alerta del 8 dic sobre la «silla vacía» junto a la caja era casi seguro esto mismo: en la foto de otra
+        alerta de esa cámara hay un cliente sentado en esa silla y en el clip del grabador la silla está vacía. Los
+        filtros de «no es una persona» de ese día atacaron una causa que probablemente no existía (no molestan).
+      - **Para el técnico:** poner en hora los dos grabadores de la farmacia y dejarles prendida la hora automática
+        (NTP). Hasta entonces, para buscar un hecho en sus grabaciones hay que sumarle 5 min 12 s a la hora real en
+        uno y restarle 38 min 40 s en el otro.
   - **Arreglo del día:** `nvr_clips = false` en esas 7 cámaras (SQL + `config_rev`). Desde las 15:45 sus alertas
     llevan el clip de la máquina. Volver atrás, cuando el técnico revise la hora del grabador: `update cameras set
-    nvr_clips = true where id in (211,212,213,214,215,216,217)` y subir `config_rev`.
+    nvr_clips = true where id in (211,212,213,214,215,216,217)` y subir `config_rev`. (El 15 dic se prendió de nuevo
+    en dos, 211 y 214, de prueba: ver «Sin probar todavía».)
     - Comprobado ese día en esas 7 cámaras: de 08:05 a 15:40 (clip del grabador), 36 «falsa alarma» de 68 alertas;
       de 16:03 a 18:00 (clip de la máquina), 0 de 9 revisadas (11 alertas).
     - Los tres que revisan marcaban parecido (5 días): con el clip de ese grabador, 49-73 % «falsa alarma»; con el
       de la máquina, en la misma farmacia, 16-20 %; en Ancap 1-4 %, Mayorista 4-7 %, Cristino 0 %.
-  - **Lo que queda en la farmacia con el clip bueno (sin resolver):** 16-20 % «falsa alarma», más que en los otros
-    clientes. «pasillo» (165) junta 65 de 316 en 5 días (21 %) y «depo 4» (158) 7 de 29. Tienen las mismas medidas
-    que las «normal» (persona de medio cuadro de alto, confianza 0,75-0,78, movimiento 0,44-0,47, seguida 36-65 s,
-    en los mismos lugares de la imagen): no son cosas quietas. Sin ver los clips no se sabe si es «el gesto no fue
-    tal» o el recuadro rojo que el reproductor viejo dejaba fijo mientras la persona se iba. Las zonas de la
-    farmacia siguen sin marcar bien (una sola «góndola» que tapa casi todo, sin zona de personal).
+  - **Lo que queda en la farmacia con el clip bueno:** 16-20 % «falsa alarma», más que en los otros clientes:
+    «pasillo» (165) 65 de 316 en 5 días (21 %) y «depo 4» (158) 7 de 29, con las mismas medidas que las «normal».
+    Vistas 6 de esas alertas: son personas de verdad con el gesto mal leído. «pasillo» mira casi desde arriba
+    (alguien agachado frente al estante de abajo, un empleado reponiendo, clientes con cosas en la mano); «depo 4»
+    es un depósito donde los empleados, de túnica, manipulan mercadería. Es el límite conocido de los gestos (cámaras
+    muy picadas, personal sin zona «Personal»). Las zonas de la farmacia siguen sin marcar bien (una sola «góndola»
+    que tapa casi todo, sin zona de personal). «pasillo» da ~63 alertas por día y ningún hurto confirmado: marcarle
+    zonas o apagarle los gestos es decisión del dueño.
   - **Máquinas: el clip del grabador se comprueba antes de usarlo** (`core/cotejo.py`, `agent/grabador.py`,
     `CameraWorker._recorder_clip`; rige desde la actualización de la noche).
     - `cotejo.compare`: compara lo que **se mueve** en los cuadros que analizó la máquina (cada uno contra el de
@@ -687,15 +712,20 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
       «no se sabe». Ese clip se usa solo si los 2 anteriores de ese grabador coincidieron.
     - Por grabador (dirección + puerto del video, en cada proceso): lo corrido se aprende de a poco y el pedido
       siguiente ya sale corrido. Si no coincide, se le pregunta la hora al grabador —por su página
-      (`/ISAPI/System/time` de Hikvision, `getCurrentTime` de Dahua, con el usuario de la cámara) y por la cabecera
-      «Date» de su respuesta RTSP, sin clave; a lo sumo cada 30 min— y se prueba con esa diferencia (hasta 3). Si
-      nada coincide, la alerta lleva el clip de la máquina. Con 3 seguidos sin coincidir no se le baja nada por 30
-      min (después 1 h, 2 h… hasta 6 h): no gasta máquina.
+      (`/ISAPI/System/time` de Hikvision, `getCurrentTime` de Dahua, con el usuario de la cámara) y, si la página no
+      contesta, por la cabecera «Date» de su respuesta RTSP, sin clave; a lo sumo cada 30 min— y se prueba con esa
+      diferencia (hasta 3). Si nada coincide, la alerta lleva el clip de la máquina. Con 3 seguidos sin coincidir no
+      se le baja nada por 30 min (después 1 h, 2 h… hasta 6 h): no gasta máquina.
+    - **Si el grabador no entrega nada (15 dic):** puede tener el reloj atrasado (lo pedido, para él, todavía no
+      pasó). Se le pregunta la hora igual y, solo si la pista más probable dice que está atrasado, se prueba una vez
+      por consulta con esa diferencia (`Recorder.next_shift(behind=True)`); si coincide, queda aprendida. Un grabador
+      en hora que no entrega por otro motivo no gasta bajadas de más (solo la pregunta de la hora cada 30 min).
     - Si bajar o comparar falla por cualquier motivo, la alerta lleva el clip de la máquina (antes quedaba sin clip).
     - Estado de la cámara: `nvr` («ok», «corregido», «no_coincide», «pausa»), `nvr_shift_s`, `nvr_score` (parecido
-      del último) y `nvr_n` («coincidieron/no/no se sabe» desde que arrancó el proceso). Para mirarlo: `select
-      c->>'camera_id', c->>'nvr', c->>'nvr_shift_s', c->>'nvr_score', c->>'nvr_n' from agents a,
-      json_array_elements(a.last_status->'cameras') c where c->>'nvr_n' is not null`.
+      del último), `nvr_n` («coincidieron/no/no se sabe/sin entregar» desde que arrancó el proceso) y `nvr_fail` (por
+      qué no entregó, los 3 motivos que más se repiten: «nada ×31 · corto ×9 · 453 Not Enough Bandwidth ×2»). Para
+      mirarlo: `select c->>'camera_id', c->>'nvr', c->>'nvr_shift_s', c->>'nvr_score', c->>'nvr_n', c->>'nvr_fail'
+      from agents a, json_array_elements(a.last_status->'cameras') c where c->>'nvr_n' is not null`.
     - `VIGIA_COTEJO=no` vuelve a lo de antes (usar el clip del grabador sin comparar).
     - **Medido acá, solo con escenas armadas** (figuras que caminan sin repetirse, segunda calidad contra
       principal): del mismo momento, parecido 0,77-0,84 (0,48-0,64 con cuadros perdidos, tiempos corridos al azar y
@@ -705,10 +735,40 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
       imagen (7 de 40 en una escena de dos figuras que van y vienen como péndulos).
     - Costo: ~1 s de procesador por clip del grabador (hoy ~70 por día entre Ancap y Mayorista), contra los ~3 s
       que cuesta bajarlo; a un grabador que entrega otra cosa se le deja de bajar.
-    - **Nunca probado con un grabador de verdad.** No se sabe cuánto parecido dan dos transmisiones reales del mismo
-      momento: si diera menos de 0,45, esos clips pasarían a ser los de la máquina (se ve en `nvr_n`). Tampoco se
-      sabe si los grabadores de acá mandan la cabecera «Date» ni si el usuario de la cámara puede leer la hora por la
-      página. Mirar `nvr_n` y `nvr_score` al otro día y ajustar `MATCH` con esos números.
+    - **Medido con video real (15 dic)**, con pares «clip de la máquina + clip del grabador» del mismo rato que ya
+      estaban guardados (dos alertas seguidas de la misma cámara, una con cada clip): 19 pares comparables de Ancap,
+      Bazar Tacuarembó y los dos grabadores de Mayorista → 17 con parecido 0,87 a 0,97, uno 0,63 y una cámara con
+      varias personas sentadas moviendo las manos 0,46 (por tramos de 20 s, 0,39 a 0,65: esa llevaría el clip de la
+      máquina la mitad de las veces). De otro momento (53 comparaciones: otra alerta de la misma cámara, y los clips
+      del grabador adelantado de la farmacia): 0,00 a 0,07 casi siempre y 0,23 como mucho. Lo corrido que encontró:
+      de −0,3 a −4,4 s (lo que tarda el video en llegar: el segundo de la alerta en el clip del grabador ahora se
+      corrige con eso). 2 de 21 pares no se pudieron comparar (casi nada se movía); de 37 clips cortos del 14 dic, los
+      37 tienen movimiento de sobra. `MATCH` 0,45 queda. (Los tiempos de los cuadros de la máquina se sacaron del
+      MP4 guardado, no del buffer: en producción son más exactos.)
+    - **En producción (15 dic, de 04:40 a 10:05 de Uruguay: la primera mañana con la comparación andando):** lo
+      que el grabador entregó, coincidió siempre: Ancap 9 de 9 (parecido 0,94 y 0,96) y Mayorista Alberto 6 de 6
+      (0,95 y 0,98); ningún «no coincide» ni «no se sabe». Lo corrido que aprendió: −1 s en Ancap y −3 s en un
+      grabador de Mayorista (lo mismo que se había leído en las imágenes).
+    - **Los grabadores entregan pocas veces el tramo** (viene de antes, no es de la comparación: el 30 nov Mayorista
+      ya entregaba 90 de 656): esa mañana, Ancap 9 de 99 alertas y Mayorista 7 de 50; las demás llevaron el clip de
+      la máquina (el momento correcto, pero con ~5 imágenes por segundo en vez del video fluido del grabador). No se
+      sabe por qué (¿el grabador todavía no escribió ese rato en el disco a los 15 s?, ¿sin transmisiones libres?,
+      ¿graba solo con movimiento?). Desde el 15 dic cada bajada que falla deja su motivo, en pocas palabras y sin
+      direcciones (`core.clips.failure_reason`, `cameras.download_failure`: lo que contestó el equipo —«404 Not
+      Found», «453 Not Enough Bandwidth», «401 Unauthorized»—, «sin respuesta», «nada» = abrió y no mandó video de
+      ese rato, «corto» = menos de la mitad, «tardó más de 120 s»), y el estado los cuenta por grabador
+      (`nvr_fail`). **Mirarlo al otro día** y, según lo que diga, esperar más antes de pedir (`VIGIA_NVR_DELAY`, hoy
+      15 s) o reintentar una vez. Ojo si aparece «401»: cada alerta sería un intento con clave rechazada y el
+      grabador puede bloquear a la máquina (27 nov): habría que frenar las bajadas de ese grabador.
+    - **Sin probar todavía:** que los grabadores de acá digan la hora (por la página con el usuario de la cámara, o la
+      cabecera «Date»): de eso depende que los dos de la farmacia se corrijan solos. Se ve en `nvr_shift_s`: el
+      atrasado, recién con el código del 15 dic (la actualización de la noche del 15 al 16) y apenas tenga una
+      alerta (sigue con `nvr_clips` prendido); el adelantado, con la **prueba del 15 dic a las 10:25**: se volvió a
+      prender `nvr_clips` en dos cámaras suyas, Gondolas 1 (211) y Salón (214), las dos en la misma parte de la
+      máquina (`config_rev` 704). Con la comparación andando no hay riesgo (lo que no coincide lleva el clip de la
+      máquina). Si queda «corregido» con ~+312 s, prenderlo en las otras cinco (212, 213, 215, 216, 217); si queda
+      «no_coincide» o «pausa», el grabador no dice su hora o no deja leerla: esperar al técnico (o volver a apagar:
+      `update cameras set nvr_clips = false where id in (211, 214)` y subir `config_rev`).
   - **App 1.59.1** (Windows y Mac; GitHub canceló la de Mac por no tener una Mac libre y se sumó con `solo_mac`).
     - Reproductor de «Alertas» (`alerta_video.alert_person`): la persona de la alerta se busca en lo que vio la IA
       de la PC a 0,6 s del momento y va en rojo **ella** (por su número), aunque se corra del recuadro. Si la IA ya
