@@ -1911,6 +1911,14 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   706): daba 75 de las 188 alertas de gestos de Cristino en 7 días, ninguna hurto. Como exterior no mira gestos y solo
   tendría «fuera de horario», que no salta mientras Cristino no tenga horario cargado. Volver atrás: `profile =
   'general'` y subir `config_rev`.
+  Ese día, también a pedido del dueño (`config_rev` 707), las entradas de Cristino: a «Canal 3» (170) se le sacó la
+  zona de entrada «puerta» (sin sentido: contaba a todos los que pasaban, 500 en 7 días, y se sumaba al total del
+  cliente) y la de «Canal 1» (189), «puer» (un triángulo chico con sentido «derecha»: 206 entraron y 238 salieron en 7
+  días), pasó a línea con la misma cuenta de «Pasar a línea» (`polygon_to_line`: vertical en x 0,377, de y 0,24 a 0,31,
+  flecha a la derecha). Se hizo sin ver la imagen: la línea es corta (7 % del alto) y conviene mirarla en la app y
+  estirarla a todo el ancho de la puerta. «Canal 4» (188, «entrada_3», 0 entraron y 1 salió) quedó igual: hay que
+  mirarla sobre la imagen. Si Canal 3 era la puerta de otro local del cliente, ese local quedó sin conteo hasta
+  marcarle una línea (por ejemplo en «Entrada Agraciada», 168).
 - **Pestaña «Máquinas»: ver y prender las máquinas virtuales desde la app (29 oct, pedido del dueño; app 1.31.0).**
   Solo admin. Una sola lista: cada máquina con lo que dice **Google Cloud** (prendida / apagada / arrancando, tipo,
   Spot, desde cuándo) y lo que dice **el sistema** (en línea, sin conexión desde HH:MM, qué analiza: máquina → cliente →
