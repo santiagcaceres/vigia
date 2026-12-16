@@ -90,6 +90,17 @@ Gateway** suyo con una Elastic IP. Esa IP del NAT es la que ven los grabadores (
 clientes). Ojo con el costo: el NAT cobra por hora y **por GB** (todo el video de las cámaras pasa por ahí); lo acordado
 era subred pública con una Elastic IP por máquina y sin NAT (se lo pedimos a Tigo el 24 nov).
 
+**Hecho el 15 dic (16:52 de Uruguay):** Tigo sacó el NAT y la máquina sale con su propia Elastic IP. Esa es ahora la IP
+que ven los grabadores y la que se autoriza en los routers de los clientes (el número lo tiene el dueño). Para
+comprobarlo en la máquina (las dos líneas tienen que dar lo mismo):
+
+```bash
+TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60"); echo "IP propia: $(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4)"; echo "Sale con:  $(curl -s https://checkip.amazonaws.com)"
+```
+
+Si «IP propia» sale vacía o las dos difieren, el tráfico sale por otro lado (otro NAT): avisarle a Tigo. El video que
+entra ya no se paga por GB; lo que sale a internet sí (salida de datos de AWS, con 100 GB gratis por mes).
+
 Se instaló a mano, por **Session Manager** (Conectar → «Administrador de sesiones de SSM»; el rol de la máquina ya lo
 permite):
 
@@ -260,7 +271,7 @@ se analizan.
 
 **1. Cambiar el tamaño** (consola de AWS, Norte de Virginia): EC2 → Instancias → la máquina → Estado de la instancia →
 **Detener** (esperar «Detenida») → Acciones → Configuración de la instancia → **Cambiar el tipo de instancia** →
-`g4dn.2xlarge` → Aplicar → Estado de la instancia → **Iniciar**. La IP de salida no cambia (es la del NAT). Al prender,
+`g4dn.2xlarge` → Aplicar → Estado de la instancia → **Iniciar**. La IP de salida no cambia (es la Elastic IP de la máquina). Al prender,
 la máquina baja la última versión del programa y arranca el análisis sola. El disco local de la 2xlarge (NVMe) no se
 usa: lo nuestro está en el disco de siempre y no se pierde al detenerla.
 

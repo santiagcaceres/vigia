@@ -718,6 +718,9 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     - AWS: si ~85 % pasan a llevar el del grabador, ~3 GB más por día por el NAT de Tigo (~1 GB de subida y ~2 de
       bajada del grabador, esto último sin medir) ≈ US$ 4 a 7 por mes a precio de lista. El 15 dic se le había
       dicho ~2 al dueño: estaba calculado con clips más livianos. Sin más máquina (~0,03 procesadores de promedio).
+      **Desde que Tigo sacó el NAT (15 dic, 16:52)** la bajada del grabador no se paga; queda ~1 GB por día de
+      subida como salida de datos de AWS (≈ US$ 0 a 3 por mes según cuánto de los 100 GB gratis por mes se use).
+      **Primer día (16 dic, 08 a 11 h):** 141 de 202 alertas (70 %) quedaron con el clip del grabador.
     - Supabase (plan Pro, 100 GB de archivos incluidos): el 15 dic había 30 GB y crecía 0,8 GB por día; con esto,
       ~1,8 GB por día → con los 60 días de `RETENTION_DAYS`, ~105 GB: **en unos dos meses toca lo incluido**
       (excedente: US$ 0,021 por GB por mes; con «Spend Cap» prendido no cobra pero puede restringir el proyecto).
@@ -2012,7 +2015,12 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     repo**.
   - **En marcha desde el 24 nov:** Tigo entregó un usuario IAM administrador y **su propia g4dn.xlarge** (Ubuntu 24.04
     común, subred privada, salida por un NAT Gateway suyo con Elastic IP: la IP que ven los grabadores es la del NAT; el
-    NAT cobra por GB de video, se les pidió lo acordado: subred pública + Elastic IP por máquina). No se usó la plantilla:
+    NAT cobra por GB de video, se les pidió lo acordado: subred pública + Elastic IP por máquina). **Desde el 15 dic a
+    las 16:52 de Uruguay ya no hay NAT:** la máquina sale con su propia Elastic IP (comprobado el 16 dic: la IP pública de
+    la instancia y la IP con la que sale a internet son la misma; el número lo tiene el dueño, no va en este archivo).
+    El cambio cortó todas las cámaras a la vez y volvieron solas en un minuto; ningún local dejó de andar por la IP
+    nueva. El video que entra ya no paga por GB; lo que sale a internet (clips, fotos, estado) sí, como salida de
+    datos de AWS. No se usó la plantilla:
     driver `nvidia:580-server-open` a mano + `instalar.sh` con `VIGIA_GPU=si VIGIA_FIJA=si ENTRENAR=si
     ACTUALIZAR_DIARIO=si` por Session Manager (pasos en `deploy/aws/TIGO.md`, «Cómo quedó de verdad»). **Midió 17 cámaras
     de hurto** (2 procesos de 8; limita el procesador de 4 vCPU, no la T4) y a los minutos tenía 22 asignadas; la de
