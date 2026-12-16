@@ -1907,6 +1907,10 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   **1 dic:** en Mayorista Alberto se apagaron los gestos de las cámaras de caja (Caja ×2, camara 15, Frente Caja, caja
   F; ids 181, 183, 184, 185, 192; `gestures = {"enabled": []}` por SQL + `config_rev`): de 160 alertas de gestos esa
   mañana, 107 eran de esas cajas y el operador las marcó «normal» (pagar, guardar el vuelto). Siguen en góndolas.
+  **16 dic:** Cristino · «calle» (136) pasó del tipo «general» a «exterior» a pedido del dueño (SQL + `config_rev`
+  706): daba 75 de las 188 alertas de gestos de Cristino en 7 días, ninguna hurto. Como exterior no mira gestos y solo
+  tendría «fuera de horario», que no salta mientras Cristino no tenga horario cargado. Volver atrás: `profile =
+  'general'` y subir `config_rev`.
 - **Pestaña «Máquinas»: ver y prender las máquinas virtuales desde la app (29 oct, pedido del dueño; app 1.31.0).**
   Solo admin. Una sola lista: cada máquina con lo que dice **Google Cloud** (prendida / apagada / arrancando, tipo,
   Spot, desde cuándo) y lo que dice **el sistema** (en línea, sin conexión desde HH:MM, qué analiza: máquina → cliente →
