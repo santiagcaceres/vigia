@@ -2722,6 +2722,9 @@ python -m agent.dahua     --host IP --user vigia --password ****             # p
 ```
 
 - Sin `DATABASE_URL` usa SQLite local; sin Supabase guarda archivos en disco. Así corre local.
+- **SQL sin preguntar (17 dic, pedido del dueño: «que hagas todo solo»):** `.claude/settings.json` permite
+  `mcp__Supabase__execute_sql` sin pedir permiso en las sesiones de Claude (también cambios en producción: subir
+  `config_rev` y anotarlos acá como siempre). Supabase puede pedir confirmación aparte para borrados.
 - **Agente como .exe (21 oct):** `.github/workflows/agente-windows.yml` compila `VigiaAgente.exe` con
   PyInstaller (`agente_pc.py` + `agente_pc.spec`, modelo ONNX adentro) en `windows-latest`; se lanza a
   mano (Actions → Run workflow) o con un tag `agente-v*` (también publica en Releases). El agente lee
