@@ -390,3 +390,73 @@ def test_sin_ejemplos_de_gestos_se_entrena_con_las_variables_de_antes():
     assert len(LEGACY_NAMES) == 18 and not any("gesture" in n or "mano_" in n for n in LEGACY_NAMES)
     assert vector_names([{"type": "merodeo"}, {"type": "salida_sin_pago"}]) == LEGACY_NAMES
     assert vector_names([{"type": "merodeo"}, {"type": MANO_BOLSA}]) == VECTOR_NAMES
+
+
+# ---------------------------------------------------------------- en la caja (17 dic, Ancap San Luis)
+# 3140 alertas de gestos en 7 días de las dos cámaras de caja, ninguna hurto: clientes que pagan (la billetera, la
+# tarjeta, el vuelto) en el bolsillo o dentro de la campera, y la cajera.
+
+def test_en_la_caja_tampoco_avisa_la_mano_dentro_de_la_ropa():
+    eng = GestureEngine(GestureConfig(enabled=ALL))
+    hits, _ = take_then(eng, dict(rw=(115, 160), re=(80, 175)), 6, at_checkout=True)
+    assert hits == [] and eng.summary(1)["suppressed"].get("en la caja (pagar)")
+
+
+def test_una_alerta_de_gesto_por_persona_cada_30_s():
+    # la misma persona: «ropa» y a los pocos segundos «bolsillo» (Ancap, caja 2, 17 dic: dos alertas a 10 s): una sola
+    eng = GestureEngine(GestureConfig(enabled=ALL))
+    hits, ts = take_then(eng, dict(rw=(115, 160), re=(80, 175)), 6)
+    assert [h.type for h in hits] == [MANO_ROPA]
+    more, ts = take_then(eng, POCKET_R, 6, t0=ts + 8.0)
+    assert more == []
+    # pasados los 30 s, otra toma y el bolsillo sí avisan
+    later, _ = take_then(eng, POCKET_R, 6, t0=ts + 30.0)
+    assert [h.type for h in later] == [MANO_BOLSILLO]
+
+
+CAJA = {"name": "caja", "type": "checkout", "polygon": [[0.0, 0.0], [0.5, 0.0], [0.5, 0.6], [0.0, 0.6]]}
+
+
+def _caja_engine(zones):
+    _, cfg = parse_config({"zones": [], "gestures": {"enabled": [MANO_BOLSILLO, MANO_ROPA]}})
+    zs, _ = parse_config({"zones": zones})
+    return RuleEngine(zs, cfg)
+
+
+def _run(eng, frames, foot_y, t0=0.0, fps=5.0):
+    """Una persona (track 1) en un cuadro de 1000x1000 con los pies en (100, foot_y) píxeles; `frames`: posturas
+    (las de pose(), corridas para que caigan dentro del recuadro)."""
+    events, ts = [], t0
+    for kp in frames:
+        top = foot_y - 350.0
+        k = kp.copy()
+        k[:, 1] += top - 50.0
+        t = Track(1, (40.0, top, 160.0, foot_y), "persona", 0.0, ts, hits=10)
+        t.kpts = k
+        events += eng.update([t], ts, (1000, 1000))
+        ts += 1.0 / fps
+    return events, ts
+
+
+def _take_then(after, n_after):
+    return [pose()] * 10 + [pose(**REACH_R)] * 3 + [pose(rw=(95, 150), re=(70, 140))] + [pose(**after)] * n_after
+
+
+def test_junto_a_la_caja_y_recien_salido_de_ella_no_avisa():
+    # sin zona de caja, el gesto avisa (la cámara no tiene góndolas: cualquier toma cuenta)
+    eng = _caja_engine([])
+    evs, _ = _run(eng, _take_then(POCKET_R, 6), foot_y=640.0)
+    assert [e.type for e in evs] == [MANO_BOLSILLO]
+    # los pies 4 cm (de 100) por debajo de la caja dibujada: el cliente se para delante del mostrador
+    for foot_y in (580.0, 630.0):
+        eng = _caja_engine([CAJA])
+        evs, _ = _run(eng, _take_then(dict(rw=(115, 160), re=(80, 175)), 6), foot_y=foot_y)
+        assert evs == [], foot_y
+    # pagó en la caja y guarda la billetera al irse, 6 s después de salir: no avisa
+    eng = _caja_engine([CAJA])
+    _, ts = _run(eng, [pose()] * 10 + [pose(**REACH_R)] * 3 + [pose(rw=(95, 150), re=(70, 140))], foot_y=500.0)
+    evs, _ = _run(eng, [pose()] * 25 + [pose(**POCKET_R)] * 6, foot_y=800.0, t0=ts)
+    assert evs == []
+    # lejos de la caja, mucho después (otra toma en otro lado y el bolsillo): avisa como siempre
+    evs, _ = _run(eng, _take_then(POCKET_R, 6), foot_y=900.0, t0=ts + 40.0)
+    assert [e.type for e in evs] == [MANO_BOLSILLO]

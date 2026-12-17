@@ -92,7 +92,7 @@ SUPPRESS_TEXT = {"sin toma vista antes": "no se vio que tomara algo antes",
                  "las dos manos a la vez (acomodarse)": "las dos manos a la vez (acomodarse la ropa)",
                  "la mano ya estaba ahí antes de tomar": "la mano ya estaba ahí antes de tomar",
                  "postura (mano quieta mucho rato)": "la mano se quedó quieta mucho rato (es postura, no un gesto)",
-                 "en la caja (pagar)": "estaba en la caja (pagar)",
+                 "en la caja (pagar)": "estaba en la caja, junto a ella o recién salido (pagar)",
                  "zona de personal": "estaba en la zona de personal"}
 _KEEP = object()
 

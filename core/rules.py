@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time
 
 from .agresion import AGRESION, CAIDA, AggressionConfig, AggressionEngine
-from .geometry import BBox, Point, bbox_foot, point_in_polygon
+from .geometry import BBox, Point, bbox_foot, point_in_polygon, segment_distance
 from .gestos import (
     GESTURE_TYPES,
     MANO_BOLSA,
@@ -122,6 +122,15 @@ class Zone:
 
     def contains(self, nx: float, ny: float) -> bool:
         return not self.line and point_in_polygon(nx, ny, self.polygon)
+
+    def near(self, nx: float, ny: float, margin: float) -> bool:
+        """Adentro o a `margin` (fracción de la imagen) del borde."""
+        if self.contains(nx, ny):
+            return True
+        if self.line or len(self.polygon) < 3:
+            return False
+        pts = self.polygon
+        return any(segment_distance((nx, ny), pts[i], pts[(i + 1) % len(pts)]) <= margin for i in range(len(pts)))
 
 
 @dataclass
@@ -268,6 +277,7 @@ class _TrackState:
     last_ts: float
     last_foot: Point | None = None
     last_shelf: tuple[str, float] | None = None  # última góndola pisada y cuándo (para los gestos)
+    last_checkout: float | None = None  # cuándo estuvo en la caja (o junto a ella) por última vez (para los gestos)
     zone_since: dict[str, float] = field(default_factory=dict)
     totals: dict[str, float] = field(default_factory=lambda: {t: 0.0 for t in ZONE_TYPES})
     visits: dict[str, int] = field(default_factory=lambda: {t: 0 for t in ZONE_TYPES})
@@ -297,6 +307,12 @@ STILL_THING_SAMPLES = 3
 
 class RuleEngine:
     NEAR_SHELF_SECONDS = 5.0  # la toma cuenta si la persona pisó una góndola hasta tanto antes
+    # (17 dic) los gestos no avisan en la caja, ni junto a ella (los pies a menos de CHECKOUT_MARGIN del borde de la
+    # zona: el cliente que paga se para delante del mostrador y la zona suele quedar dibujada un poco más allá), ni hasta
+    # CHECKOUT_GRACE_SECONDS después de salir (guarda la billetera o el vuelto mientras se va). En Ancap San Luis, de
+    # 3140 alertas de gestos en 7 días de las dos cajas, 2661 eran de gente que estuvo en la zona «Caja»; ninguna hurto
+    CHECKOUT_MARGIN = 0.04
+    CHECKOUT_GRACE_SECONDS = 10.0
 
     def __init__(self, zones: list[Zone], config: RuleConfig | None = None):
         self.zones = zones
@@ -347,6 +363,8 @@ class RuleEngine:
             st.last_foot = (nx, ny)
 
             now = {z.name: z for z in self.zones if z.contains(nx, ny)}
+            if any(z.type == "checkout" and z.near(nx, ny, self.CHECKOUT_MARGIN) for z in self.zones):
+                st.last_checkout = ts
             entered = [n for n in now if n not in st.zone_since]
             for n in entered:
                 st.zone_since[n] = ts
@@ -425,8 +443,9 @@ class RuleEngine:
         # otras personas: no los recuadros que caen casi enteros dentro del de esta (el detector a veces da otro
         # recuadro con el torso y el brazo estirado de la misma persona)
         others = [o.bbox for o in self._people if o.id != t.id and _inside_ratio(o.bbox, t.bbox) < 0.8]
-        hits = self.gestures.step(t.id, t.kpts, t.bbox, ts, near_shelf=near,
-                                  at_checkout=any(z.type == "checkout" for z in now.values()),
+        # en la caja, junto a ella o recién salido de ella (pagar: CHECKOUT_MARGIN, CHECKOUT_GRACE_SECONDS)
+        at_checkout = st.last_checkout is not None and ts - st.last_checkout <= self.CHECKOUT_GRACE_SECONDS
+        hits = self.gestures.step(t.id, t.kpts, t.bbox, ts, near_shelf=near, at_checkout=at_checkout,
                                   staff=any(z.type == "staff" for z in now.values()), bags=mine,
                                   others=others, frame_h=size[1], motion=getattr(t, "motion", None),
                                   person=getattr(t, "kpts_score", None))

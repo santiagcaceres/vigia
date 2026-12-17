@@ -288,7 +288,8 @@ class GestureEngine:
              bags: list | None = None, others: list | None = None, frame_h: float | None = None,
              motion: float | None = None, person: float | None = None) -> list[GestureHit]:
         """Un cuadro de la persona `tid` (con `kp=None` si no se la vio o no se le miró la postura). `near_shelf`:
-        está (o estuvo hace poco) en una góndola, o la cámara no tiene góndolas marcadas. `bags`: recuadros de bolsos,
+        está (o estuvo hace poco) en una góndola, o la cámara no tiene góndolas marcadas. `at_checkout`: está en la
+        caja (o junto a ella, o salió hace un momento: core/rules.RuleEngine): ahí no avisa. `bags`: recuadros de bolsos,
         carteras o mochilas que ve el detector. `others`: recuadros de las otras personas (estirar el brazo hacia
         otra persona, pasarle algo, no es tomar). `frame_h`: alto del cuadro (el tamaño mínimo es relativo).
         `motion`: qué parte del recuadro cambió en la imagen contra ~1 s antes (core/tracker); `person`: el puntaje con
@@ -390,7 +391,10 @@ class GestureEngine:
                 p.suppressed[why] = p.suppressed.get(why, 0) + 1
                 continue
             last = p.fired.get(gesture)
-            if (last is not None and ts - last < cfg.cooldown_seconds) or ts - p.last_fire < 10.0:
+            # (17 dic) una alerta de gesto por persona cada `cooldown_seconds` (30 s), sea el mismo gesto u otro: antes
+            # entre gestos distintos eran 10 s y la misma persona daba «ropa» y enseguida «bolsillo» (Ancap, caja 2:
+            # 273 alertas en 7 días a menos de 30 s de otra de la misma persona; una sola marcada «dudosa»)
+            if (last is not None and ts - last < cfg.cooldown_seconds) or ts - p.last_fire < cfg.cooldown_seconds:
                 continue
             p.fired[gesture], p.last_fire = ts, ts
             hits.append(self._hit(tid, p, h, side, gesture, dwell, since_take, weak_bag, body, kp, ts))
@@ -501,7 +505,10 @@ class GestureEngine:
         thing = self.not_a_person(p, ts) if ts is not None else None
         if thing:
             return thing
-        if gesture == MANO_BOLSILLO and at_checkout:
+        if at_checkout:
+            # en la caja se saca y se guarda la billetera, la tarjeta, el celular y el vuelto: en el bolsillo y también
+            # dentro de la campera o la camisa (17 dic, Ancap San Luis: 3140 alertas en 7 días de las dos cajas,
+            # ninguna hurto; antes solo se descartaba el bolsillo)
             return "en la caja (pagar)"
         if dwell >= self.POSTURE_SECONDS:
             return "postura (mano quieta mucho rato)"

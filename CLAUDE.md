@@ -1785,6 +1785,23 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     Usa `metrics_summary()` (main.py), lo mismo que `/api/metrics`. Web: botón «⬇ Descargar PDF» en Métricas y en el
     Resumen del cliente (el período elegido). App: Clientes → Métricas → «Exportar (PDF o Excel)…» (PDF de un cliente,
     o el CSV de antes, de uno o de todos).
+- **Sin gestos en la caja (17 dic, el dueño con capturas y 4 clips de Ancap San Luis: «me está dando muchas alertas
+  falsas… hay que hacer que mejore»).** En 7 días hubo 6508 alertas de gestos y 3140 eran de las dos cámaras de caja de
+  Ancap (201 «caja», 202 «caja 2»; tipo «General», solo zonas «Caja»): 0 hurtos, 33 «dudosas», 2969 «normal». Los clips:
+  clientes pagando (la mano al bolsillo a buscar o guardar la billetera, la mano al pecho) y la misma persona con
+  «ropa» y a los 10 s «bolsillo». Antes solo se descartaba el bolsillo con los pies dentro de la zona «Caja»: la ropa
+  no, y el cliente que paga se para delante del mostrador (los pies quedaban 2-3 % por debajo de la zona dibujada) o
+  guarda la billetera mientras se va. Ahora (`core/rules.RuleEngine`): los gestos no avisan con los pies en una zona
+  «Caja», a menos de `CHECKOUT_MARGIN` (4 % de la imagen) de su borde (`Zone.near`) ni hasta `CHECKOUT_GRACE_SECONDS`
+  (10 s) después (`_TrackState.last_checkout`), y el descarte vale para bolsillo y ropa (`core/gestos._suppress`). Y
+  una alerta de gesto por persona cada `cooldown_seconds` (30 s) aunque sea otro gesto (273 alertas de 6508 eran de la
+  misma persona a menos de 30 s; una sola «dudosa»). **Lo que se pierde:** quien se guarda algo en la caja (un
+  chicle del exhibidor junto al mostrador) ya no da alerta: en la caja el gesto de robar es el mismo que el de pagar.
+  El tipo de cámara «Caja» ya no miraba gestos por eso (`CAMERA_PROFILES`); esto los deja para quien está lejos del
+  mostrador. De las 33 «dudosas» de las cajas, 21 eran de gente que estuvo en la zona «Caja». Rige en las máquinas
+  desde la actualización de la noche. Pruebas: `tests/test_gestos.py` (las de «en la caja»). Lo que queda: Farmacia
+  Pitagoras (1708 alertas en 7 días, 40 % «falsa alarma» en Salón, perfumería, Gondolas 1 y 3: cámaras casi cenitales,
+  sin zona «Personal»; las góndolas marcadas tapan toda la imagen) y Mayorista Alberto (953, casi todas «normal»).
 - **Gestos de ocultamiento por postura (29 oct, pedido del dueño: «mano al bolsillo y mano dentro del cuerpo… dejame la
   detección perfecta»; app 1.30.0).** «Perfecta» no existe: lo mejor publicado con pose en tiendas reales es PoseLift
   (AUC 67-69) y RetailS con hurtos reales (61); Paza da precisión 89,5 % y recall 59 % en clips curados. Es un indicio
@@ -1812,8 +1829,9 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
        detector junto a la mano, 1 s; sin bolso detectado: manos bajas delante del cuerpo con el codo doblado, el doble
        de tiempo y solo parada).
     3. **Descartes**: sin toma, dos manos a la vez (acomodarse), la mano que ya estaba en la cadera cuando tomó
-       (apoyada), 15 s quieta (postura), bolsillo en la caja (pagar), zona de personal, la mano junto a otra persona.
-       Enfriamiento: el mismo gesto de la misma persona cada 30 s; entre gestos, 10 s.
+       (apoyada), 15 s quieta (postura), en la caja (pagar: bolsillo y ropa; ver «Sin gestos en la caja» abajo), zona
+       de personal, la mano junto a otra persona. Enfriamiento: una alerta de gesto por persona cada 30 s, sea el
+       mismo gesto u otro (hasta el 17 dic, entre gestos distintos eran 10 s).
   - **Tipos de evento** `mano_bolsillo` (alta), `mano_ropa` (alta), `mano_bolsa` (media), en `EVENT_TYPES`,
     `RULE_PRIORITY` y `SEVERITY`; medidas nuevas en `FEATURE_NAMES` (gesture_dwell_s, since_take_s, takes, reaches,
     wrist_conf_drop, bag_seen, pose_ok_ratio). El Scorer usa las variables con las que se entrenó (un modelo viejo
