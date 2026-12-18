@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Cronograma: menos falsas alarmas y una IA que acierte más</title>
+<style>
+  @page { size: A4; }
+  :root { --ink:#1b1f24; --muted:#5b6470; --line:#d9dee5; --accent:#011b5d; --ok:#2f8f46; --warn:#b7791f; --bad:#c0392b;
+          --bg:#f4f6f8; --f1:#e3ebfa; --rec:#fde7cc; --train:#dcf1e1; --off:#eceff3; --test:#f6dcdc; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Inter, Arial, sans-serif; color: var(--ink); font-size: 9.8pt; line-height: 1.38; margin: 0; }
+  h1 { font-size: 20pt; margin: 0 0 2px; letter-spacing: -0.3px; color: #fff; line-height: 1.15; }
+  h2 { font-size: 13.5pt; margin: 12px 0 6px; color: var(--accent); page-break-after: avoid; }
+  h3 { font-size: 11pt; margin: 9px 0 4px; color: var(--accent); page-break-after: avoid; }
+  p { margin: 4px 0; }
+  ul, ol { margin: 4px 0 4px 18px; padding: 0; }
+  li { margin: 2px 0; }
+  .hero { background: var(--accent); color: #fff; border-radius: 10px; padding: 12px 18px; display: flex; gap: 16px;
+          align-items: center; margin-bottom: 12px; }
+  .hero img { width: 58px; height: 58px; }
+  .hero .brand { font-size: 9.5pt; letter-spacing: 2px; text-transform: uppercase; opacity: .85; font-weight: 700; }
+  .hero .sub { font-size: 11.5pt; opacity: .92; margin-top: 3px; }
+  .lead { font-size: 10.4pt; }
+  .box { border: 1px solid var(--line); border-left: 5px solid var(--accent); padding: 7px 12px; margin: 8px 0; border-radius: 7px;
+         page-break-inside: avoid; }
+  .box.ok { border-left-color: var(--ok); }
+  .box.warn { border-left-color: var(--warn); }
+  .box.bad { border-left-color: var(--bad); }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 8px 0; page-break-inside: avoid; }
+  .kpis div { background: var(--bg); border-radius: 8px; padding: 7px 10px; font-size: 9pt; }
+  .kpis > div > b:first-child { display: block; color: var(--accent); font-size: 15pt; line-height: 1.15; }
+  .kpis .good > b:first-child { color: var(--ok); }
+  .three { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin: 8px 0; page-break-inside: avoid; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 8px 0; page-break-inside: avoid; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 9.3pt; }
+  .card h3 { margin-top: 0; }
+  .card.m1 { border-top: 4px solid var(--accent); }
+  .card.m2 { border-top: 4px solid var(--warn); }
+  .card.m3 { border-top: 4px solid var(--ok); }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0; font-size: 9pt; }
+  th, td { border: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: var(--bg); }
+  tr { page-break-inside: avoid; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .week { font-size: 8.6pt; }
+  .week td:first-child { width: 12%; font-weight: 700; white-space: nowrap; }
+  .week td:nth-child(2), .week td:nth-child(3) { width: 31%; }
+  .week tr.off td { background: var(--off); color: var(--muted); }
+  .week tr.rec td { background: #fff7ed; }
+  .week tr.hito td { background: #eef6ef; }
+  .phase { display: inline-block; font-size: 8.4pt; font-weight: 700; border-radius: 10px; padding: 1px 8px; margin-left: 6px;
+           vertical-align: middle; color: var(--accent); background: var(--f1); }
+  .phase.p2 { background: var(--train); color: #1f6b33; }
+  .phase.p3 { background: var(--rec); color: #8a5a12; }
+  .cal { display: grid; grid-template-columns: 58px repeat(5, 1fr); gap: 4px; margin: 8px 0; page-break-inside: avoid; }
+  .cal .h { font-weight: 700; color: var(--accent); font-size: 8.8pt; text-align: center; padding: 3px 0; }
+  .cal .w { font-weight: 700; color: var(--muted); font-size: 8pt; padding: 5px 2px; line-height: 1.2; }
+  .cal .d { border-radius: 6px; padding: 4px 6px; font-size: 8pt; line-height: 1.22; min-height: 44px; background: var(--f1); }
+  .cal .d b { display: block; font-size: 8.6pt; color: var(--accent); }
+  .cal .rec { background: var(--rec); }
+  .cal .train { background: var(--train); }
+  .cal .test { background: var(--test); }
+  .cal .off { background: var(--off); color: var(--muted); }
+  .cal .off b { color: var(--muted); }
+  .cal .hito { outline: 2px solid var(--ok); outline-offset: -2px; }
+  .legend { font-size: 8.4pt; color: var(--muted); margin-top: 2px; }
+  .legend span { display: inline-block; width: 11px; height: 11px; border-radius: 3px; vertical-align: -1px; margin: 0 3px 0 10px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 8.8pt; }
+  .pb { page-break-before: always; }
+  .wk { break-inside: avoid; page-break-inside: avoid; }
+  .tag { display: inline-block; font-weight: 700; font-size: 8pt; padding: 0 5px; border-radius: 4px; background: var(--bg); color: var(--accent); }
+</style>
+</head>
+<body>
+
+<div class="hero">
+  <img src="../public/img/logo-blanco.png" alt="">
+  <div>
+    <div class="brand">Analítica Crítica · uso interno</div>
+    <h1>Cronograma: menos falsas alarmas y una IA que acierte más</h1>
+    <div class="sub">Del viernes 18 de diciembre de 2026 al viernes 29 de enero de 2027, y la rutina de después · lunes a viernes · dos técnicos</div>
+  </div>
+</div>
+
+<p class="lead">Dos objetivos, en este orden: <b>1) que lleguen muchas menos alertas que no son hurto</b>, sin perder las
+que sí, y <b>2) enseñarle a la IA cómo se ve un hurto</b> con videos marcados, y medir cuántos ve. El sistema sigue
+andando los fines de semana y feriados; nosotros trabajamos de lunes a viernes, así que el plan está armado para que
+<b>nada nuevo empiece a regir un viernes ni antes de un feriado</b>.</p>
+
+<h2>Dónde estamos</h2>
+<div class="kpis">
+  <div><b>≈ 935</b>alertas por día (del 11 al 17 de diciembre, 6.549 en 7 días, 41 cámaras)</div>
+  <div><b>44</b>fueron hurto (1) o dudosas (43): <b>menos de 1 de cada 100</b></div>
+  <div><b>607</b>falsas alarmas; 468 de la Farmacia, casi todas antes del 15 de diciembre (ayer, 9)</div>
+  <div class="good"><b>−85 %</b>en las cajas de Ancap desde hoy a las 04:30: 25 alertas contra 147-197 a la misma hora los días anteriores</div>
+</div>
+<table>
+  <tr><th>Cliente</th><th class="num">Cámaras</th><th class="num">Alertas en 7 días</th><th class="num">Hurto o dudosa</th><th class="num">Normal</th><th class="num">Falsa alarma</th><th class="num">Sin revisar</th></tr>
+  <tr><td>Ancap San Luis</td><td class="num">8</td><td class="num">3.696</td><td class="num">34</td><td class="num">3.415</td><td class="num">98</td><td class="num">149</td></tr>
+  <tr><td>Farmacia Pitagoras</td><td class="num">14</td><td class="num">1.696</td><td class="num">7</td><td class="num">1.183</td><td class="num">468 (28 %)</td><td class="num">38</td></tr>
+  <tr><td>Mayorista Alberto</td><td class="num">7</td><td class="num">953</td><td class="num">1</td><td class="num">896</td><td class="num">41</td><td class="num">15</td></tr>
+  <tr><td>Cristino</td><td class="num">11</td><td class="num">202</td><td class="num">2</td><td class="num">178</td><td class="num">0</td><td class="num">22</td></tr>
+  <tr><td>Auto servis el paso</td><td class="num">1</td><td class="num">2</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">2</td></tr>
+</table>
+<p class="small muted">Lo que cambió hoy: las cámaras ya no avisan de «mano al bolsillo» ni «mano en la ropa» de alguien que
+está en la caja, junto a ella o que acaba de pagar (10 s), y dan como mucho una alerta de gesto por persona cada 30 s. La IA
+de movimientos todavía no está entrenada (hay 6 clips subidos, en ninguno se hizo clic en la persona) y ningún cliente tiene
+el filtro de alertas prendido.</p>
+
+<h2>Metas</h2>
+<div class="three">
+  <div class="card m1"><h3>Miércoles 23 de diciembre</h3>
+    <ul><li>Menos de <b>500 alertas por día</b>.</li>
+        <li>Zonas nuevas en Farmacia, Ancap y Mayorista.</li>
+        <li>Los dos grabadores de la Farmacia en hora.</li></ul></div>
+  <div class="card m2"><h3>Viernes 8 de enero</h3>
+    <ul><li>Menos de <b>300 por día</b>.</li>
+        <li>«Falsa alarma» <b>por debajo del 10 %</b> en cada cliente.</li>
+        <li>80 hurtos actuados marcados y la IA de movimientos entrenada por primera vez.</li>
+        <li>Primera medida: de 10 hurtos, cuántos ve hoy el sistema.</li></ul></div>
+  <div class="card m3"><h3>Viernes 29 de enero</h3>
+    <ul><li>Menos de <b>200 por día</b> (unas 5 por cámara).</li>
+        <li>«Falsa alarma» por debajo del <b>5 %</b>.</li>
+        <li>En la prueba ciega (hurtos que la IA nunca vio): <b>7 de cada 10</b> con alerta.</li>
+        <li><b>Ninguna</b> dudosa ni hurto perdido por los filtros.</li></ul></div>
+</div>
+<div class="box warn"><b>Lo honesto.</b> «A la perfección» no existe: los mejores sistemas publicados, con video real de
+tiendas, ven unos 6 de cada 10 hurtos. Las metas son para medir si vamos bien, no promesas. Un hurto actuado es más fácil
+que uno real; por eso también se guardan los reales. Si sumamos cámaras, la meta se mira por cámara (unas 5 alertas por día
+cada una). Nada de esto suma costo de máquinas.</div>
+
+<h2>Cómo nos organizamos</h2>
+<div class="two">
+  <div class="card m1"><h3>Técnico 1</h3>
+    <p>Ancap San Luis, Mayorista Alberto y Cristino (26 cámaras): revisa sus alertas, marca sus zonas y entrena sus filtros.</p></div>
+  <div class="card m1"><h3>Técnico 2</h3>
+    <p>Farmacia Pitagoras, Minas, Auto servis el paso y los clientes nuevos: lo mismo. Además, la hora de los grabadores de la Farmacia.</p></div>
+</div>
+<p>Las grabaciones de hurtos actuados y los entrenamientos se hacen <b>entre los dos</b>. <b>Claude</b> mide, arma los
+informes, mira los clips que le manden y corrige el código. Claude no puede programarse avisos solo: <b>Santiago</b> le
+pregunta «¿cómo vamos?» cada lunes (y cuando quiera), consigue los permisos para grabar y toma las decisiones de cada cliente.</p>
+
+<h3>Reglas de la semana</h3>
+<table>
+  <tr><th>Qué</th><th>Cuándo</th><th>Por qué</th></tr>
+  <tr><td>Cambios de código</td><td>Lunes a miércoles</td><td>Llegan a las máquinas a las 04:30 del día siguiente, con alguien para mirarlos.</td></tr>
+  <tr><td>Zonas, «Alertas que da…», filtros y la IA de movimientos (rigen en un minuto)</td><td>Lunes a jueves, hasta las 15:00</td><td>Queda la tarde para revisar con «Ver con la IA de esta PC» que esté bien.</td></tr>
+  <tr><td>Viernes y vísperas de feriado</td><td>Sin cambios</td><td>El fin de semana nadie mira. Se prepara, se etiqueta y se repasa la semana.</td></tr>
+  <tr><td>Revisar alertas</td><td>Todos los días hábiles, 9:00 y 16:30</td><td>Sin etiqueta no se aprende nada. Los lunes, también las del fin de semana.</td></tr>
+</table>
+<p class="small muted">Feriados: viernes 25 de diciembre y viernes 1 de enero. Jueves 24 y jueves 31 los tomamos como jornada
+corta (si se trabaja el día entero, se adelanta lo de la semana siguiente). Miércoles 6 de enero (Reyes): si se toma el día,
+lo de ese día pasa al jueves. Carnaval: lunes 8 y martes 9 de febrero.</p>
+
+<h2>Las tres fases</h2>
+<table>
+  <tr><th>Fase</th><th>Fechas</th><th>Qué se logra</th></tr>
+  <tr><td><b>1 · Bajar el ruido</b></td><td>18 al 23 de diciembre</td><td>Zonas bien marcadas, grabadores en hora, el arreglo de la caja medido, los primeros filtros. Es lo que más baja las alertas.</td></tr>
+  <tr><td><b>2 · Enseñarle</b></td><td>28 de diciembre al 15 de enero</td><td>Tres grabaciones de hurtos actuados (unos 110 hurtos y 60 escenas normales), la IA de movimientos entrenada y la primera prueba ciega.</td></tr>
+  <tr><td><b>3 · Afinar y extender</b></td><td>18 al 29 de enero</td><td>Las cámaras que siguen molestando, el resto de los clientes, la segunda prueba ciega y el informe final.</td></tr>
+</table>
+
+<!-- ======================= CALENDARIO ======================= -->
+<div class="wk">
+<h2>El calendario de un vistazo</h2>
+<div class="cal">
+  <div></div><div class="h">Lunes</div><div class="h">Martes</div><div class="h">Miércoles</div><div class="h">Jueves</div><div class="h">Viernes</div>
+
+  <div class="w">Hoy</div><div class="off"></div><div class="off"></div><div class="off"></div><div class="off"></div>
+  <div class="d"><b>18 dic</b>Medir las cajas (−85 %). Hora de la Farmacia. Preparar zonas.</div>
+
+  <div class="w">21-25 dic<br>Fase 1</div>
+  <div class="d"><b>21</b>Zonas Farmacia y Ancap. Informe por cámara.</div>
+  <div class="d"><b>22</b>Zonas Mayorista y Cristino. Clips a Claude. Último cambio de código del año.</div>
+  <div class="d hito"><b>23 · Meta 1</b>Filtros de Ancap y Farmacia. Medir.</div>
+  <div class="d off"><b>24 · corta</b>Etiquetar. Preparar la grabación.</div>
+  <div class="d off"><b>25</b>Navidad</div>
+
+  <div class="w">28 dic-1 ene<br>Fase 2</div>
+  <div class="d"><b>28</b>Etiquetar Navidad. Ensayar y probar la cámara.</div>
+  <div class="d rec"><b>29 · Grabación 1</b>40 hurtos + 20 normales. Subir.</div>
+  <div class="d rec"><b>30</b>Marcar la grabación 1. Primera medida.</div>
+  <div class="d off"><b>31 · corta</b>Etiquetar.</div>
+  <div class="d off"><b>1 ene</b>Año Nuevo</div>
+
+  <div class="w">4-8 ene<br>Fase 2</div>
+  <div class="d"><b>4</b>Etiquetar fin de año. Informe.</div>
+  <div class="d rec"><b>5 · Grabación 2</b>Otro local o cámara. Subir.</div>
+  <div class="d rec"><b>6</b>Marcar la grabación 2. (Reyes: confirmar)</div>
+  <div class="d train"><b>7 · Entrenar</b>IA de movimientos (1.ª vez). Filtros.</div>
+  <div class="d hito"><b>8 · Meta 2</b>Medir. Sin cambios.</div>
+
+  <div class="w">11-15 ene<br>Fase 2</div>
+  <div class="d train"><b>11</b>Prender la IA si el día 7 dio bien. Mirarla.</div>
+  <div class="d test"><b>12 · Prueba ciega 1</b>Grabación 3 en vivo, con todo prendido.</div>
+  <div class="d rec"><b>13</b>Marcar la grabación 3. Resultado.</div>
+  <div class="d train"><b>14 · Entrenar</b>Con las 3 grabaciones. Filtros.</div>
+  <div class="d"><b>15</b>Repaso. Sin cambios.</div>
+
+  <div class="w">18-22 ene<br>Fase 3</div>
+  <div class="d"><b>18</b>Informe: qué cámaras siguen molestando.</div>
+  <div class="d"><b>19</b>Clips a Claude. Correcciones.</div>
+  <div class="d"><b>20</b>Zonas del resto de las cámaras.</div>
+  <div class="d train"><b>21</b>Filtros de Mayorista y Cristino.</div>
+  <div class="d"><b>22</b>Repaso. Sin cambios.</div>
+
+  <div class="w">25-29 ene<br>Fase 3</div>
+  <div class="d"><b>25</b>Informe.</div>
+  <div class="d test"><b>26 · Prueba ciega 2</b>Grabación 4 en vivo.</div>
+  <div class="d rec"><b>27</b>Marcar la grabación 4. Resultado.</div>
+  <div class="d train"><b>28 · Entrenar</b>Con todo. Filtros.</div>
+  <div class="d hito"><b>29 · Meta 3</b>Informe final de enero.</div>
+</div>
+<div class="legend">
+  <span style="background:var(--f1)"></span>Bajar el ruido y medir
+  <span style="background:var(--rec)"></span>Grabar y marcar
+  <span style="background:var(--train)"></span>Entrenar y activar
+  <span style="background:var(--test)"></span>Prueba ciega
+  <span style="background:var(--off)"></span>Feriado o jornada corta
+  <span style="background:#fff;outline:2px solid var(--ok);outline-offset:-2px"></span>Meta
+</div>
+</div>
+
+
+<h3>Las 12 cámaras que más alertas dieron (11 al 17 de diciembre)</h3>
+<table>
+  <tr><th>Cliente · cámara</th><th class="num">Alertas</th><th class="num">Hurto o dudosa</th><th class="num">Falsa alarma</th><th>Qué hacer</th><th>Quién</th></tr>
+  <tr><td>Ancap · caja</td><td class="num">1.603</td><td class="num">16</td><td class="num">30</td><td>Ya arreglado hoy: medir</td><td>Claude</td></tr>
+  <tr><td>Ancap · caja 2</td><td class="num">1.570</td><td class="num">15</td><td class="num">47</td><td>Ya arreglado hoy: medir</td><td>Claude</td></tr>
+  <tr><td>Farmacia · pasillo</td><td class="num">333</td><td class="num">3</td><td class="num">61</td><td>Góndolas solo en el piso; si sigue, Santiago decide si se le apagan los gestos</td><td>T2</td></tr>
+  <tr><td>Farmacia · perfumería</td><td class="num">327</td><td class="num">0</td><td class="num">86</td><td>Zona «Personal» en el mostrador del fondo</td><td>T2</td></tr>
+  <tr><td>Farmacia · Salón</td><td class="num">303</td><td class="num">0</td><td class="num">132</td><td>Zonas nuevas (hoy una góndola tapa toda la imagen)</td><td>T2</td></tr>
+  <tr><td>Mayorista · Entrada Heladera</td><td class="num">286</td><td class="num">0</td><td class="num">16</td><td>Góndola solo frente a las heladeras; «Personal» donde reponen</td><td>T1</td></tr>
+  <tr><td>Mayorista · gondola 2</td><td class="num">275</td><td class="num">0</td><td class="num">7</td><td>Revisar zonas; mandar 3 clips a Claude</td><td>T1</td></tr>
+  <tr><td>Mayorista · gondola fia</td><td class="num">269</td><td class="num">0</td><td class="num">13</td><td>Revisar zonas; mandar 3 clips a Claude</td><td>T1</td></tr>
+  <tr><td>Farmacia · Gondolas 1</td><td class="num">177</td><td class="num">2</td><td class="num">66</td><td>Zonas nuevas</td><td>T2</td></tr>
+  <tr><td>Ancap · heladeras</td><td class="num">153</td><td class="num">1</td><td class="num">6</td><td>Góndola solo frente a las heladeras</td><td>T1</td></tr>
+  <tr><td>Farmacia · Gondolas 3</td><td class="num">146</td><td class="num">0</td><td class="num">48</td><td>Zonas nuevas</td><td>T2</td></tr>
+  <tr><td>Farmacia · Caja</td><td class="num">138</td><td class="num">0</td><td class="num">34</td><td>Zona «Caja» del lado del cliente y «Personal» del otro</td><td>T2</td></tr>
+</table>
+<p class="small muted">Ninguna de estas 12 cámaras tiene zona «Personal». En la Farmacia, casi todas las «falsas alarmas» eran clips de otro momento, por la hora corrida de sus grabadores: desde el 15 de diciembre la máquina comprueba el clip y bajaron de 188 por día a menos de 10. Ponerlos en hora igual hace falta, para que llegue el video fluido del grabador. Lo que queda es el volumen de «normal»: eso es lo que bajan las zonas y los filtros.</p>
+
+<!-- ======================= SEMANAS ======================= -->
+<div class="wk">
+<h2>Día por día</h2>
+<p class="small muted">Todos los días, aunque no figure: <b>9:00 a 9:45</b> y <b>16:30 a 17:00</b> cada técnico revisa las
+alertas de sus clientes (etiqueta del 1 al 4 y guarda los hurtos reales). Lo de cada día va después de eso.</p>
+
+<h3>Viernes 18 de diciembre (hoy) <span class="phase">Fase 1 · Bajar el ruido</span></h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1 · Ancap, Mayorista, Cristino</th><th>Técnico 2 · Farmacia, Minas y los demás</th><th>Claude · Santiago</th></tr>
+  <tr><td>Vie 18</td>
+    <td>Etiquetar las sin revisar (149 de Ancap, 15 de Mayorista, 22 de Cristino). Mirar 10 alertas de las cajas de Ancap de hoy: ¿queda alguna de alguien pagando? Anotarlo.</td>
+    <td>Poner en hora los dos grabadores de la Farmacia y prenderles la hora automática (NTP). Preparar las zonas de la Farmacia en papel o captura: dónde va cada una. Se guardan el lunes.</td>
+    <td><b>Claude:</b> medida de las cajas (hecha: −85 %).<br><b>Santiago:</b> elegir el local de la grabación 1 y pedir el permiso. Conseguir una tercera persona para actuar.</td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Semana del 21 al 25 de diciembre <span class="phase">Fase 1 · Bajar el ruido</span></h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1</th><th>Técnico 2</th><th>Claude · Santiago</th></tr>
+  <tr><td>Lun 21</td>
+    <td>Etiquetar el fin de semana. Zonas de Ancap (góndolas, heladeras): «Góndola» solo en el piso delante de cada estante, «Personal» donde reponen. Revisar con «Ver con la IA de esta PC».</td>
+    <td>Etiquetar el fin de semana. Guardar las zonas de la Farmacia (14 cámaras): «Personal» detrás de los mostradores, «Góndola» solo en el piso, «Caja» del lado del cliente. Revisar con «Ver con la IA».</td>
+    <td><b>Claude:</b> informe por cámara de la semana (falsas, normales, dudosas) y las 10 que más molestan.<br><b>Santiago:</b> confirmar local y hora de la grabación del 29.</td></tr>
+  <tr><td>Mar 22</td>
+    <td>Zonas de Mayorista (Entrada Heladera, gondola 2, gondola fia) y de Cristino. Mandarle a Claude 3 clips de gondola 2 y de gondola fia con «⬇ Guardar video» → «Con la IA».</td>
+    <td>Mandarle a Claude 3 clips de cada una de las 4 cámaras de la Farmacia con más falsas (Salón, perfumería, pasillo, Gondolas 1), también «Con la IA».</td>
+    <td><b>Claude:</b> mirar los clips, buscar lo que se repite (empleados reponiendo, gente con canasto…) y corregirlo. <b>Último cambio de código antes de Navidad</b> (rige el miércoles).</td></tr>
+  <tr class="hito"><td>Mié 23<br>Meta 1</td>
+    <td>«Entrenar IA hurtos» → «Filtro de alertas», alcance Ancap: entrenar. Prenderlo solo si la app dice que pierde menos de 1 de cada 10 dudosas. Si dice que faltan datos, se espera a enero.</td>
+    <td>Lo mismo con la Farmacia.</td>
+    <td><b>Claude:</b> medir el cambio del martes y la meta 1 (menos de 500 por día).<br><b>Santiago:</b> decidir si alguien revisa alertas el 24 de tarde y el 25 o quedan para el lunes 28.</td></tr>
+  <tr class="off"><td>Jue 24<br>corta</td>
+    <td>Etiquetar. Imprimir el guion de la grabación (última página) y juntar ropa para cambiarse: 3 camperas, gorra, mochila, bolsa.</td>
+    <td>Etiquetar. Preparar la planilla de la grabación (una fila por escena).</td>
+    <td>Sin cambios.</td></tr>
+  <tr class="off"><td>Vie 25</td><td colspan="3">Navidad. Las máquinas siguen; las alertas se revisan el lunes.</td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Semana del 28 de diciembre al 1 de enero <span class="phase p2">Fase 2 · Enseñarle</span></h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1</th><th>Técnico 2</th><th>Claude · Santiago</th></tr>
+  <tr><td>Lun 28</td>
+    <td colspan="2">Toda la mañana: etiquetar Navidad (del jueves 24 al domingo 27), cada uno sus clientes. De tarde, los dos: ensayar el guion 15 minutos y probar la cámara elegida: ¿se ve a la persona de cuerpo entero? ¿qué hora marca el grabador?</td>
+    <td><b>Claude:</b> informe de Navidad.<br><b>Santiago:</b> confirmar con el local la grabación del martes antes de abrir.</td></tr>
+  <tr class="rec"><td>Mar 29<br>Grabación 1</td>
+    <td colspan="2">Antes de abrir, unas 2 horas, los dos más el tercer actor: <b>40 hurtos y 20 escenas normales</b> frente a una cámara de góndola que se esté analizando (guion al final). Planilla con la hora de inicio y fin de cada escena <b>según el reloj del grabador</b>. De tarde: bajar el video («Bajar grabación…» de la app, tramos de 30 min, o exportarlo del grabador a un pendrive) y subirlo en «Entrenar IA hurtos» → «⬆ Subir clips…».</td>
+    <td><b>Claude:</b> con la planilla, contar cuántos hurtos dieron alerta durante la grabación.</td></tr>
+  <tr class="rec"><td>Mié 30</td>
+    <td>Marcar los hurtos 1 a 20: «Inicio del hurto», «Fin del hurto», <b>clic en la persona</b>, «Cómo». El tramo de escenas normales: «✔ Es un clip normal».</td>
+    <td>Marcar los hurtos 21 a 40. Hacer clic en la persona en los 3 clips viejos de Minas, que tienen la marca sin persona.</td>
+    <td><b>Claude:</b> primera medida (línea base): de cada 10 hurtos actuados, cuántos ve hoy el sistema y por qué se perdió los otros.</td></tr>
+  <tr class="off"><td>Jue 31<br>corta</td><td colspan="2">Etiquetar.</td><td>Sin cambios.</td></tr>
+  <tr class="off"><td>Vie 1</td><td colspan="3">Año Nuevo.</td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Semana del 4 al 8 de enero <span class="phase p2">Fase 2 · Enseñarle</span></h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1</th><th>Técnico 2</th><th>Claude · Santiago</th></tr>
+  <tr><td>Lun 4</td>
+    <td colspan="2">Etiquetar fin de año (del jueves 31 al domingo 3). Preparar la grabación 2: otra ropa, otros productos.</td>
+    <td><b>Claude:</b> informe semanal.<br><b>Santiago:</b> confirmar la grabación 2 en <b>otro local u otra cámara</b> (mejor una que mire más desde arriba, como las de la Farmacia).</td></tr>
+  <tr class="rec"><td>Mar 5<br>Grabación 2</td>
+    <td colspan="2">Lo mismo que el 29: 40 hurtos y 20 normales, con otra ropa y, si se puede, otro actor. De tarde, bajar y subir.</td>
+    <td><b>Claude:</b> contar las alertas de la grabación 2.</td></tr>
+  <tr class="rec"><td>Mié 6</td>
+    <td>Marcar los hurtos 1 a 20 de la grabación 2.</td>
+    <td>Marcar los hurtos 21 a 40 de la grabación 2.</td>
+    <td class="small">Reyes: si se toma el día, esto pasa al jueves y el entrenamiento al lunes 11.</td></tr>
+  <tr class="rec"><td>Jue 7<br>Entrenar</td>
+    <td>«IA de movimientos», alcance «Todos los clientes»: <b>entrenar, sin prenderla todavía</b>. Volver a entrenar el filtro de Ancap con las etiquetas nuevas.</td>
+    <td>Volver a entrenar el filtro de la Farmacia. Guardar en la carpeta común los hurtos reales que hayan salido.</td>
+    <td><b>Claude:</b> leer el resultado de la IA y decir si conviene prenderla el lunes (qué parte de los hurtos ve y cuántas falsas daría).</td></tr>
+  <tr class="hito"><td>Vie 8<br>Meta 2</td>
+    <td colspan="2">Sin cambios. Repaso de la semana con Santiago (30 min): las 5 cámaras que más molestan y qué se hace la semana que viene.</td>
+    <td><b>Claude:</b> medir la meta 2 (menos de 300 por día y falsas por debajo del 10 % en cada cliente).</td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Semana del 11 al 15 de enero <span class="phase p2">Fase 2 · Enseñarle</span></h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1</th><th>Técnico 2</th><th>Claude · Santiago</th></tr>
+  <tr><td>Lun 11</td>
+    <td colspan="2">Etiquetar el fin de semana. Si Claude dijo que sí: <b>prender la IA de movimientos</b> antes de las 12 y mirar sus alertas nuevas («Posible hurto (IA de movimientos)») hasta el martes. Si da muchas falsas, apagarla.</td>
+    <td><b>Claude:</b> informe semanal y de la IA.<br><b>Santiago:</b> confirmar la grabación 3 en un local o cámara donde no se grabó.</td></tr>
+  <tr class="rec"><td>Mar 12<br>Prueba ciega 1</td>
+    <td colspan="2"><b>Grabación 3</b>: 30 hurtos y 20 normales, en vivo, con todo prendido, en un lugar y con ropa que la IA nunca vio. Se cuenta qué dio alerta en el momento. Bajar y subir, <b>sin marcar todavía</b>.</td>
+    <td><b>Claude:</b> con la planilla, cuántos hurtos de cada 10 dieron alerta (reglas, gestos o la IA) y cuántas falsas en las escenas normales.</td></tr>
+  <tr class="rec"><td>Mié 13</td>
+    <td>Marcar los hurtos 1 a 15 de la grabación 3 (ya medida, ahora sirve para entrenar).</td>
+    <td>Marcar los hurtos 16 a 30.</td>
+    <td><b>Claude:</b> informe de la prueba ciega 1.</td></tr>
+  <tr class="rec"><td>Jue 14<br>Entrenar</td>
+    <td colspan="2">Entrenar de nuevo la IA de movimientos con las 3 grabaciones y los hurtos reales. Prender la nueva solo si Claude dice que es mejor que la anterior. Filtros de Ancap y Farmacia.</td>
+    <td><b>Claude:</b> comparar la nueva con la anterior.</td></tr>
+  <tr><td>Vie 15</td><td colspan="2">Sin cambios. Repaso de la semana.</td><td></td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Semana del 18 al 22 de enero <span class="phase p3">Fase 3 · Afinar y extender</span></h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1</th><th>Técnico 2</th><th>Claude · Santiago</th></tr>
+  <tr><td>Lun 18</td><td colspan="2">Etiquetar el fin de semana.</td>
+    <td><b>Claude:</b> informe: qué cámaras siguen molestando y qué dijo la IA de movimientos en una semana.</td></tr>
+  <tr><td>Mar 19</td>
+    <td>3 clips de cada una de sus 3 cámaras peores, a Claude.</td>
+    <td>Lo mismo con las suyas.</td>
+    <td><b>Claude:</b> corregir lo que se repite (rige el miércoles).</td></tr>
+  <tr><td>Mié 20</td>
+    <td>Zonas y «Alertas que da…» de las cámaras de Cristino que faltan.</td>
+    <td>Lo mismo en Minas, Auto servis y los clientes nuevos.</td>
+    <td><b>Santiago:</b> decidir lo que quedó en duda en el informe (por ejemplo, apagar gestos en alguna cámara).</td></tr>
+  <tr><td>Jue 21</td>
+    <td>Entrenar el filtro de Mayorista y el de Cristino (prenderlos con la misma regla: menos de 1 dudosa perdida de cada 10).</td>
+    <td>Volver a entrenar el de la Farmacia.</td>
+    <td></td></tr>
+  <tr><td>Vie 22</td><td colspan="2">Sin cambios. Repaso de la semana.</td><td></td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Semana del 25 al 29 de enero <span class="phase p3">Fase 3 · Afinar y extender</span></h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1</th><th>Técnico 2</th><th>Claude · Santiago</th></tr>
+  <tr><td>Lun 25</td><td colspan="2">Etiquetar el fin de semana. Preparar la grabación 4 (otro lugar, otra ropa; si se puede, con la luz de la tarde).</td>
+    <td><b>Claude:</b> informe semanal.<br><b>Santiago:</b> confirmar la grabación 4.</td></tr>
+  <tr class="rec"><td>Mar 26<br>Prueba ciega 2</td>
+    <td colspan="2"><b>Grabación 4</b>, en vivo y con todo prendido: 30 hurtos y 20 normales, en un lugar nuevo. Bajar y subir sin marcar.</td>
+    <td><b>Claude:</b> cuántos de cada 10, comparado con la prueba ciega 1.</td></tr>
+  <tr class="rec"><td>Mié 27</td><td>Marcar los hurtos 1 a 15 de la grabación 4.</td><td>Marcar los hurtos 16 a 30.</td><td></td></tr>
+  <tr class="rec"><td>Jue 28<br>Entrenar</td><td colspan="2">Entrenar la IA de movimientos con todo y los filtros de todos los clientes.</td><td><b>Claude:</b> comparar y decir cuál queda prendida.</td></tr>
+  <tr class="hito"><td>Vie 29<br>Meta 3</td><td colspan="2">Sin cambios. Reunión con Santiago: resultados de enero.</td>
+    <td><b>Claude:</b> informe final: alertas por día, falsas por cliente, las dos pruebas ciegas, qué falta y qué sigue.</td></tr>
+</table>
+</div>
+
+<!-- ======================= RUTINA ======================= -->
+<h2>Desde febrero: la rutina de cada semana</h2>
+<table>
+  <tr><th>Cuándo</th><th>Técnicos</th><th>Claude · Santiago</th></tr>
+  <tr><td><b>Todos los días</b></td><td>9:00 y 16:30: revisar las alertas del día y guardar los hurtos reales (30-45 min cada uno).</td><td></td></tr>
+  <tr><td><b>Lunes</b></td><td>Las alertas del fin de semana (1 h).</td><td>Santiago pregunta «¿cómo vamos?»; Claude da el informe semanal.</td></tr>
+  <tr><td><b>Martes</b></td><td>3 clips de las 3 cámaras peores de cada uno, a Claude. Ajustar zonas.</td><td>Claude corrige lo que se repite.</td></tr>
+  <tr><td><b>Miércoles</b></td><td>Zonas de las cámaras nuevas.</td><td>Último día para cambios de código de la semana.</td></tr>
+  <tr><td><b>Jueves</b></td><td>Volver a entrenar los filtros. Cada 2 semanas, la IA de movimientos con los hurtos reales nuevos.</td><td>Claude compara y dice si se prende.</td></tr>
+  <tr><td><b>Viernes</b></td><td>Sin cambios. Repaso de 30 minutos.</td><td></td></tr>
+  <tr><td><b>Una vez por mes</b></td><td>Una grabación de 30 hurtos actuados en un lugar nuevo (la prueba ciega del mes).</td><td>Claude mide si mejora mes a mes.</td></tr>
+  <tr><td><b>Cliente nuevo</b></td><td>Zonas el primer día; sus alertas bien revisadas los primeros 5 días hábiles; el filtro cuando junte etiquetas.</td><td></td></tr>
+</table>
+
+<h2>Cómo etiquetar (la misma vara para los dos)</h2>
+<table>
+  <tr><th>Tecla</th><th>Cuándo</th></tr>
+  <tr><td><span class="tag">1</span> Hurto</td><td>Se ve que toma un producto y lo esconde (bolsillo, ropa, bolsa, manga) sin pagarlo. Además: «⬇ Guardar video» → «Original» a la carpeta común.</td></tr>
+  <tr><td><span class="tag">2</span> Dudosa</td><td>Podría ser: no se ve bien, pero vale que alguien lo mire. Ante la duda entre 1 y 2, va 2.</td></tr>
+  <tr><td><span class="tag">3</span> Normal</td><td>Una persona de verdad haciendo algo normal: pagar, sacar el celular, acomodarse la ropa, reponer.</td></tr>
+  <tr><td><span class="tag">4</span> Falsa alarma</td><td>No hay ninguna persona, la persona no hace ningún gesto, o el video muestra otro momento.</td></tr>
+</table>
+<ul>
+  <li><b>Siempre mirando el clip</b> (barra espaciadora), nunca de memoria ni por la foto.</li>
+  <li>Persona real haciendo algo normal es <b>3</b>, no 4. El 4 es para cuando el sistema se equivocó de lo que ve.</li>
+  <li>No dejar alertas sin etiqueta: sin etiqueta no se aprende nada.</li>
+  <li>La primera semana, revisar juntos 20 alertas y comparar: si no coinciden, acordar la vara antes de seguir.</li>
+</ul>
+
+<h2>Cómo marcar un clip en «Entrenar IA hurtos»</h2>
+<ol>
+  <li>«⬆ Subir clips…»: elegir los videos, el cliente y la cámara donde se grabaron. La PC los analiza (tarda más o menos lo que dura el video).</li>
+  <li>Ir al comienzo del hurto → «Inicio del hurto»; al final → «Fin del hurto».</li>
+  <li><b>Hacer clic en la persona que roba.</b> Sin el clic, la IA no sabe quién fue y aprende mal.</li>
+  <li>Elegir «Cómo» (bolsillo, ropa, bolsa, otro) → «✔ Guardar este hurto». Un clip puede tener varios hurtos.</li>
+  <li>Un tramo donde solo hay escenas normales: «✔ Es un clip normal».</li>
+</ol>
+<div class="box"><b>La prueba ciega.</b> Las grabaciones 3 y 4 se hacen en un lugar y con ropa que la IA nunca vio, y se
+miden <b>en vivo</b> antes de marcarlas. Es la única medida honesta: si se mide con los mismos videos con los que aprendió,
+siempre da bien. Recién después se marcan y pasan a entrenar.</div>
+
+<h2>Lo que puede frenar el plan</h2>
+<ul>
+  <li><b>El permiso para grabar.</b> Sin local no hay grabación, y sin grabaciones la IA no aprende: es lo primero que tiene que conseguir Santiago.</li>
+  <li><b>Etiquetar todos los días.</b> Si se juntan, los filtros entrenan con datos viejos o incompletos.</li>
+  <li><b>Lo que la IA no ve bien:</b> cámaras que miran casi desde arriba, personas chicas o tapadas, de noche (infrarrojo). Ahí va a acertar menos.</li>
+  <li><b>Cada filtro puede esconder algo.</b> Por eso la regla de no perder dudosas, y cada lunes Claude revisa las dudosas que el filtro habría descartado.</li>
+</ul>
+
+<!-- ======================= GUION ======================= -->
+<h2 class="pb">Guion de la grabación de hurtos actuados</h2>
+<h3>Antes</h3>
+<ul>
+  <li><b>Permiso escrito</b> del dueño del local y de cada persona que actúa (aparecen en video). Grabar <b>antes de abrir</b>, sin clientes. Los productos se devuelven al final.</li>
+  <li>Una cámara de góndola del local que <b>se esté analizando</b>, a la distancia normal de un cliente. Mirarla en «Ver con la IA de esta PC»: la persona tiene que verse entera y con su número.</li>
+  <li>Anotar la hora que marca el grabador en la imagen: la planilla va con <b>esa</b> hora.</li>
+  <li>Los videos son de uso interno: no se mandan por WhatsApp ni se suben a ningún otro lado.</li>
+</ul>
+<h3>Cómo actuar</h3>
+<ul>
+  <li>Natural: no mirar a la cámara, no exagerar. Entrar caminando desde afuera de la imagen, pararse frente al estante unos segundos y recién ahí tomar.</li>
+  <li>Entre escena y escena, salir de la imagen 5 segundos.</li>
+  <li>Cambiar de campera o gorra cada 10 escenas. Mezclar de frente, de costado y de espaldas, rápido y lento.</li>
+</ul>
+<div class="two">
+  <div>
+    <h3>40 hurtos</h3>
+    <table>
+      <tr><th>Escena</th><th class="num">Veces</th></tr>
+      <tr><td>Al bolsillo del pantalón (adelante y atrás)</td><td class="num">8</td></tr>
+      <tr><td>Al bolsillo de la campera</td><td class="num">6</td></tr>
+      <tr><td>Dentro de la ropa (debajo del buzo, en la cintura)</td><td class="num">8</td></tr>
+      <tr><td>A la mochila, cartera o bolsa propia</td><td class="num">8</td></tr>
+      <tr><td>A la manga</td><td class="num">4</td></tr>
+      <tr><td>Tapado por un compañero</td><td class="num">4</td></tr>
+      <tr><td>Dos productos en la misma pasada</td><td class="num">2</td></tr>
+    </table>
+  </div>
+  <div>
+    <h3>20 escenas normales</h3>
+    <table>
+      <tr><th>Escena</th><th class="num">Veces</th></tr>
+      <tr><td>Toma, mira y devuelve</td><td class="num">4</td></tr>
+      <tr><td>Toma y lo pone en el canasto o carro, a la vista</td><td class="num">4</td></tr>
+      <tr><td>Saca el celular, lo mira y lo guarda</td><td class="num">3</td></tr>
+      <tr><td>Saca la billetera, busca plata</td><td class="num">2</td></tr>
+      <tr><td>Se acomoda la ropa, manos al bolsillo sin nada</td><td class="num">3</td></tr>
+      <tr><td>Se ata el pelo o se acomoda la mochila</td><td class="num">2</td></tr>
+      <tr><td>Empleado reponiendo</td><td class="num">2</td></tr>
+    </table>
+  </div>
+</div>
+<p class="small muted">Para las pruebas ciegas (grabaciones 3 y 4): 30 hurtos con el mismo reparto, un poco menos de cada uno, y las mismas 20 escenas normales.</p>
+<h3>Planilla (una fila por escena)</h3>
+<table>
+  <tr><th>N.º</th><th>Hora inicio (grabador)</th><th>Hora fin</th><th>Quién</th><th>Escena</th><th>De frente / costado / espaldas</th><th>¿Dio alerta? (lo llena Claude)</th></tr>
+  <tr><td>1</td><td>07:12:05</td><td>07:12:40</td><td>Actor A, campera azul</td><td>Al bolsillo del pantalón</td><td>Costado</td><td></td></tr>
+  <tr><td>2</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>3</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+</table>
+
+
+</body>
+</html>
