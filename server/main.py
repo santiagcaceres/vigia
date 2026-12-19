@@ -31,7 +31,8 @@ from sqlalchemy.orm import defer
 from core.agresion import AGGRESSION_TYPES, AggressionConfig
 from core.deteccion import DetectionConfig
 from core.gestos import ACTIVE_GESTURES, GESTURE_TYPES, RETIRED_GESTURES, GestureConfig
-from core.metrics import empty_bucket, merge_bucket, post_stats, restrict_bucket, table_stats, wait_stats
+from core.metrics import (VEHICLE_KEYS, empty_bucket, merge_bucket, post_stats, restrict_bucket, station_ok,
+                          table_stats, wait_stats, without_old_vehicles)
 from core.rules import (EVENT_TYPES, EXTRA_FEATURES, FUERA_DE_HORARIO, NEW_ZONE_TYPES, NO_WAIT_TYPES, RETIRED_TYPES,
                         RULE_TYPES, TABLE_ZONE_TYPES, UNFILTERED_TYPES,
                         SEVERITY, clean_rules, parse_config)
@@ -709,6 +710,11 @@ class ZoneIn(BaseModel):
     wait: bool | None = None
 
 
+class ReportSkipIn(BaseModel):
+    # avisos de la revisión del reporte que un administrador marcó «no aplica» en este cliente (core/calidad.py)
+    codes: list[str] = []
+
+
 class ZoneLimitsIn(BaseModel):
     # «demora estándar» por sector: nombre de zona -> segundos. Un valor <= 0 o ausente = sin umbral.
     limits: dict[str, float] = {}
@@ -1066,7 +1072,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "webhook_url": c.webhook_url, "notify_channels": notifier.available(c),
                 "plans": list(c.plans or ["hurto"]), "hours": c.hours,
                 "analysis_location": c.analysis_location or "general", "zone_limits": c.zone_limits or {},
-                "created_at": iso(c.created_at)}
+                "report_skip": list(c.report_skip or []), "created_at": iso(c.created_at)}
 
     def user_dict(u: User) -> dict:
         return {"id": u.id, "username": u.username, "role": u.role, "client_id": u.client_id, "active": u.active}
@@ -1999,6 +2005,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         bump_rev(s)
         s.commit()
         return client_out(s, c)
+
+    @app.put("/api/clients/{cid}/report-skip")
+    def set_report_skip(cid: int, body: ReportSkipIn, _: User = Depends(admin_only), s=Depends(db)) -> dict:
+        """Avisos de la revisión del reporte que en este cliente no aplican («este local no tiene tienda»): dejan de
+        frenar el reporte. Solo los que se pueden saltear (`calidad.SKIPPABLE`); la lista entera cada vez."""
+        from core.calidad import SKIPPABLE
+        c = get_or_404(s, Client, cid, "Cliente")
+        bad = [code for code in body.codes if code not in SKIPPABLE]
+        if bad:
+            raise HTTPException(422, "Eso no se puede saltear: " + ", ".join(bad[:5]))
+        c.report_skip = sorted(set(body.codes)) or None
+        s.commit()
+        return {"ok": True, "report_skip": list(c.report_skip or [])}
+
+    @app.get("/api/clients/{cid}/report-check")
+    def client_report_check(cid: int, days: int = Query(7, ge=1, le=90), user: User = Depends(current_user),
+                            s=Depends(db)) -> dict:
+        """Lo que falta configurar o arreglar antes de mandarle un reporte a este cliente (para el equipo: el cliente
+        no lo ve). `days`: el período en que se mira qué cámaras mandaron datos."""
+        if user.role == "cliente":
+            raise HTTPException(403, "Solo para el equipo")
+        client = get_or_404(s, Client, cid, "Cliente")
+        today = datetime.now(ZoneInfo(client.timezone)).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+        m = metrics_summary(s, client, today - timedelta(days=days - 1), today)
+        return {"client_id": client.id, "client_name": client.name, **m["check"], "station": m["station"]}
 
     @app.put("/api/clients/{cid}/zone-limits")
     def set_zone_limits(cid: int, body: ZoneLimitsIn, _: User = Depends(staff), s=Depends(db)) -> dict:
@@ -4317,7 +4348,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, "Falta client_id")
         client = get_or_404(s, Client, client_id, "Cliente")
         today = datetime.now(ZoneInfo(client.timezone)).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
-        return {**metrics_summary(s, client, today - timedelta(days=days - 1), today, camera_id), "days": days}
+        m = metrics_summary(s, client, today - timedelta(days=days - 1), today, camera_id)
+        if user.role == "cliente":  # lo que falta configurar es para el equipo: el cliente ve solo lo que ya se mide
+            m["check"] = {"has": m["check"]["has"]}
+        return {**m, "days": days}
 
     def metrics_summary(s, client: Client, since: datetime, until: datetime, camera_id: int | None = None) -> dict:
         """Métricas de un cliente entre dos días (inclusive, hora del local): totales, por día, por hora y por
@@ -4330,20 +4364,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, "Es un período muy largo para tantas cámaras: pedí menos días")
         rows = q.all()
         own = plans_of(client)
-        cams, measures = {}, {}
-        for cid, name, saved in s.query(Camera.id, Camera.name, Camera.plans).filter(Camera.client_id == client.id):
-            cams[cid], measures[cid] = name, pick_plans(saved, own)
+        cams, measures, cam_zones, cam_on = {}, {}, {}, {}
+        for cid, name, saved, zones, enabled in s.query(Camera.id, Camera.name, Camera.plans, Camera.zones,
+                                                        Camera.enabled).filter(Camera.client_id == client.id):
+            cams[cid], measures[cid], cam_zones[cid], cam_on[cid] = name, pick_plans(saved, own), zones or [], enabled
         total = empty_bucket()
         by_day: dict[str, dict] = {}
         by_hour: dict[int, dict] = {}
         by_cam: dict[int, dict] = {}
+        # los vehículos de antes del 19 dic se contaban uno por cada número de seguimiento y en todas las cámaras
+        # (cientos de veces de más): esos cubos no suman vehículos. `station`: desde cuándo hay conteo que vale
+        # (paradas en los surtidores) y si en el período quedó afuera algo del método viejo
+        station_from, old_vehicles = None, False
+        for r in rows:
+            if "estacion" not in measures.get(r.camera_id, own):
+                continue
+            if station_ok(r.data):
+                station_from = r.bucket_start if station_from is None else min(station_from, r.bucket_start)
+            elif any((r.data or {}).get(k) for k in VEHICLE_KEYS):
+                old_vehicles = True
         # cada cámara suma solo lo que mide: la de afuera no cuenta gente si el cliente mide eso con otra
-        restricted = [(r, restrict_bucket(r.data, own, measures.get(r.camera_id, own))) for r in rows]
-        # esperas y puestos son de un lugar: dos cámaras con «Caja» o «personal_2» no son la misma caja. En los totales
-        # (no en «Por cámara»), un nombre que está en más de una cámara va con el nombre de la cámara adelante
+        restricted = [(r, restrict_bucket(without_old_vehicles(r.data), own, measures.get(r.camera_id, own)))
+                      for r in rows]
+        # zonas, esperas, puestos y surtidores son de un lugar: dos cámaras con «Caja» o «góndola_1» no son el mismo
+        # lugar. En los totales (no en «Por cámara»), un nombre que está en más de una cámara va con el nombre de la
+        # cámara adelante
+        SHARED_KEYS = ("zones", "waits", "posts", "staff_dwell", "tables", "pumps")
         seen: dict[str, set[int]] = {}
         for r, data in restricted:
-            for key in ("waits", "posts", "staff_dwell", "tables"):
+            for key in SHARED_KEYS:
                 for name in (data.get(key) or {}):
                     seen.setdefault(name, set()).add(r.camera_id)
         shared = {name for name, ids in seen.items() if len(ids) > 1}
@@ -4355,7 +4404,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 whole = dict(data)
                 cam = cams.get(r.camera_id, f"Cámara {r.camera_id}")
                 cam = f"{cam} (#{r.camera_id})" if cam in twin else cam
-                for key in ("waits", "posts", "staff_dwell", "tables"):
+                for key in SHARED_KEYS:
                     whole[key] = {(f"{cam} · {name}" if name in shared else name): v
                                   for name, v in (data.get(key) or {}).items()}
             total = merge_bucket(total, whole)
@@ -4363,8 +4412,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             by_day[d] = merge_bucket(by_day.get(d, empty_bucket()), whole)
             by_hour[r.bucket_start.hour] = merge_bucket(by_hour.get(r.bucket_start.hour, empty_bucket()), whole)
             by_cam[r.camera_id] = merge_bucket(by_cam.get(r.camera_id, empty_bucket()), data)
+        # la revisión para el equipo: qué falta configurar y los nombres que va a leer el cliente (core/calidad.py)
+        from core.calidad import report_check
+        locs = locations(s)
+        with_data = {cid for cid, b in by_cam.items() if b.get("frames")}
+        check = report_check(own, [
+            {"id": cid, "name": cams[cid], "zones": cam_zones[cid], "measures": measures[cid],
+             "analyzed": bool(cam_on[cid]) and locs.get(cid) == "servidores",
+             "has_data": (cid in with_data) if camera_id is None else None} for cid in sorted(cams)],
+            client.report_skip or [])
         return {"client_id": client.id, "client_name": client.name, "plans": list(client.plans or ["hurto"]),
                 "since": since.date().isoformat(), "until": until.date().isoformat(),
+                "check": check,
+                "station": {"from": station_from.date().isoformat() if station_from else None, "old": old_vehicles},
                 # «demora estándar» por sector (segundos): la web y el PDF marcan «demora» donde el promedio la supera
                 "zone_limits": client.zone_limits or {},
                 "total": total,
@@ -4375,10 +4435,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/metrics/report.pdf")
     def metrics_report(client_id: int | None = None, desde: str | None = None, hasta: str | None = None,
-                       days: int | None = Query(None, ge=1, le=366), user: User = Depends(current_user),
-                       s=Depends(db)) -> Response:
+                       days: int | None = Query(None, ge=1, le=366), borrador: bool = False,
+                       user: User = Depends(current_user), s=Depends(db)) -> Response:
         """Reporte de métricas en PDF de un cliente (cualquier usuario: un cliente, solo el suyo). Período: `desde` y
-        `hasta` (AAAA-MM-DD) o los últimos `days` días; por defecto, los últimos 7."""
+        `hasta` (AAAA-MM-DD) o los últimos `days` días; por defecto, los últimos 7.
+
+        Para el equipo: si al cliente le falta algo por configurar o tiene nombres sin definir (`calidad.report_check`),
+        no sale (409 con la lista) salvo con `borrador=1`, que lo da marcado «BORRADOR INTERNO» y con la lista de
+        pendientes en la primera página. El cliente siempre recibe su reporte, solo con las partes que ya se miden
+        bien y sin instrucciones."""
         client_id = scope_client(user, client_id)
         if client_id is None:
             raise HTTPException(422, "Elegí un cliente")
@@ -4395,6 +4460,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if (d2 - d1).days > 366:
             raise HTTPException(422, "Como mucho un año por vez")
         m = metrics_summary(s, client, d1, d2)
+        internal = user.role != "cliente"
+        draft = internal and not m["check"]["ok"]
+        if draft and not borrador:
+            from core.calidad import check_text
+            raise HTTPException(409, check_text(client.name, m["check"]))
         plans = list(client.plans or ["hurto"])
         alerts = security = None
         if "hurto" in plans or "violencia" in plans:
@@ -4420,8 +4490,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         d = security.setdefault(kind, {})
                         d[label or "sin_etiqueta"] = d.get(label or "sin_etiqueta", 0) + n
         from .reporte import metrics_pdf  # fpdf2 se carga solo cuando se pide un reporte
-        pdf = metrics_pdf(client.name, plans, d1.date(), d2.date(), m, alerts, security)
-        fname = f"metricas_{file_safe(client.name, 'cliente')}_{d1:%Y-%m-%d}_a_{d2:%Y-%m-%d}.pdf"
+        pdf = metrics_pdf(client.name, plans, d1.date(), d2.date(), m, alerts, security, draft=draft)
+        fname = (f"{'BORRADOR_' if draft else ''}metricas_{file_safe(client.name, 'cliente')}"
+                 f"_{d1:%Y-%m-%d}_a_{d2:%Y-%m-%d}.pdf")
         return Response(content=pdf, media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
@@ -4502,7 +4573,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         groups: dict[tuple, dict] = {}
         for r in rows:
             key = (r.bucket_start if agrupar == "hora" else r.bucket_start.replace(hour=0), r.client_id, r.camera_id)
-            data = restrict_bucket(r.data, own.get(r.client_id, []), measures(r.camera_id, r.client_id))
+            data = restrict_bucket(without_old_vehicles(r.data), own.get(r.client_id, []),
+                                   measures(r.camera_id, r.client_id))
             groups[key] = merge_bucket(groups.get(key, empty_bucket()), data)
 
         def num(v: float, dec: int = 1) -> str:
@@ -4511,11 +4583,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         head = ["Fecha"] + (["Hora"] if agrupar == "hora" else []) + [
             "Cliente", "Cámara", "Tiempo promedio en escena (min)", "Máximo a la vez", "Ingresos",
             "Egresos", "Empleados", "Vehículos", "Vehículos en surtidor", "Espera promedio en surtidor (min)", "Surtidor sin atender",
-            "Visitas a la tienda", "Zonas (visitas · minutos)", *WAIT_CSV_HEAD, *STAFF_CSV_HEAD, *TABLE_CSV_HEAD]
+            "Visitas a la tienda", "Zonas (minutos de gente)", *WAIT_CSV_HEAD, *STAFF_CSV_HEAD, *TABLE_CSV_HEAD]
         lines = [";".join(head)]
         for (when, cl_id, cam_id), b in sorted(groups.items(), key=lambda kv: (kv[0][0], cls.get(kv[0][1], ""),
                                                                                   cams.get(kv[0][2], ""))):
-            zones = " | ".join(f"{name}: {z.get('visits', 0)} · {num(z.get('dwell_s', 0) / 60)}"
+            # (sin la cantidad de «visitas»: la misma persona cuenta de nuevo cada vez que el seguimiento la pierde)
+            zones = " | ".join(f"{name}: {num(z.get('dwell_s', 0) / 60)}"
                                for name, z in sorted((b.get("zones") or {}).items()))
             cl_plans = own.get(cl_id, [])
             cells = [when.strftime("%d/%m/%Y")] + ([when.strftime("%H:00")] if agrupar == "hora" else []) + [

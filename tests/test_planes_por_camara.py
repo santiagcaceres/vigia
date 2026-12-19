@@ -36,7 +36,8 @@ def test_restrict_bucket_saca_lo_que_la_camara_no_mide():
     data = {"people": 5, "people_dwell_s": 50.0, "people_max": 2, "entries": 4, "exits": 3, "door": 1, "staff": 1,
             "staff_entries": 1, "zones": {"g": {"type": "shelf", "visits": 2, "dwell_s": 9.0}},
             "vehicles": 3, "vehicles_dwell_s": 30.0, "vehicles_max": 2, "pump_vehicles": 2, "pump_wait_s": 20.0,
-            "pump_wait_n": 2, "pump_unattended": 1, "shop_visits": 1, "frames": 900}
+            "pump_wait_n": 2, "pump_unattended": 1, "shop_visits": 1, "frames": 900,
+            "pumps": {"Surtidor 1": {"n": 2, "sum_s": 30.0}}}
     solo_gente = restrict_bucket(data, TODOS, ["hurto", "comercio"])
     # (un cubo de antes no trae «waits»: la espera de los clientes, que también es de «comercio»)
     assert all(solo_gente.get(k) == data.get(k) for k in PEOPLE_KEYS) and solo_gente["frames"] == 900
@@ -264,13 +265,13 @@ def test_las_metricas_del_cliente_suman_lo_que_mide_cada_camara(app):
         # las dos cámaras ven de todo (la de afuera también ve gente y la de adentro, autos por la vidriera)
         d_adentro = {"people": 10, "people_dwell_s": 600, "people_max": 3, "entries": 8, "exits": 7, "door": 1,
                      "staff": 1, "zones": {"Góndola": {"type": "shelf", "visits": 6, "dwell_s": 120}},
-                     "vehicles": 3, "pump_vehicles": 1, "frames": 500}
+                     "vehicles": 3, "pump_vehicles": 1, "frames": 500, "veh_v": 2}
         d_playa = {"people": 4, "people_dwell_s": 80, "people_max": 2, "entries": 2,
                    "zones": {"Surtidor 1": {"type": "pump", "visits": 4, "dwell_s": 60}},
                    "vehicles": 6, "vehicles_dwell_s": 300, "pump_vehicles": 5, "pump_wait_s": 100, "pump_wait_n": 4,
-                   "pump_unattended": 1, "shop_visits": 2, "frames": 400}
+                   "pump_unattended": 1, "shop_visits": 2, "frames": 400, "veh_v": 2}
         prev = {"camera_id": playa["id"], "bucket_start": (hour - timedelta(hours=1)).isoformat(),
-                "data": {"people": 1, "vehicles": 2}}
+                "data": {"people": 1, "vehicles": 2, "veh_v": 2}}
         r = a.post("/api/agent/metrics", headers=h, json={"buckets": [
             {"camera_id": adentro["id"], "bucket_start": hour.isoformat(), "data": d_adentro},
             {"camera_id": playa["id"], "bucket_start": hour.isoformat(), "data": d_playa}, prev]})
@@ -290,10 +291,10 @@ def test_las_metricas_del_cliente_suman_lo_que_mide_cada_camara(app):
         assert (rows["Tienda adentro"]["Ingresos"], rows["Tienda adentro"]["Vehículos"]) == ("8", "0")
         assert (rows["Playa"]["Ingresos"], rows["Playa"]["Vehículos"], rows["Playa"]["Visitas a la tienda"]) == (
             "0", "8", "2")
-        assert rows["Playa"]["Tiempo promedio en escena (min)"] == "" and rows["Playa"]["Zonas (visitas · minutos)"] == ""
+        assert rows["Playa"]["Tiempo promedio en escena (min)"] == "" and rows["Playa"]["Zonas (minutos de gente)"] == ""
         # y el PDF sale (usa lo mismo)
         pytest.importorskip("fpdf")
-        pdf = a.get("/api/metrics/report.pdf", params={"client_id": cid, "days": 1})
+        pdf = a.get("/api/metrics/report.pdf", params={"borrador": 1, "client_id": cid, "days": 1})
         assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
         # todas como el cliente: igual que antes de poder elegir (se suma todo)
         a.post("/api/cameras/plans", json={"camera_ids": [adentro["id"], playa["id"]], "plans": None})

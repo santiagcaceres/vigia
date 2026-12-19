@@ -216,7 +216,7 @@ def test_el_excel_trae_la_espera_y_los_puestos(app):
         cid, today = send_metrics(a)
         head, rows = csv_rows(a, cid, today.date().isoformat())
         head = head[:-len(TABLE_CSV_HEAD)]  # (al final van las columnas de gastronomía)
-        assert head[-len(NEW_COLS):] == NEW_COLS and head[-len(NEW_COLS) - 1] == "Zonas (visitas · minutos)"
+        assert head[-len(NEW_COLS):] == NEW_COLS and head[-len(NEW_COLS) - 1] == "Zonas (minutos de gente)"
         by_cam = {r["Cámara"]: r for r in rows}
         assert [by_cam["Caja"][k] for k in NEW_COLS] == ["4", num(307.5 / 60), num(700 / 60), "2", "0,5", "7,0",
                                                          "83", "15,0", "2"]
@@ -264,13 +264,13 @@ def test_el_pdf_trae_tiempo_de_espera_y_empleados(app):
     pytest.importorskip("fpdf")
     with admin(app) as a:
         cid, _ = send_metrics(a)
-        r = a.get("/api/metrics/report.pdf", params={"client_id": cid, "days": 1})
+        r = a.get("/api/metrics/report.pdf", params={"borrador": 1, "client_id": cid, "days": 1})
         assert r.status_code == 200 and r.content.startswith(b"%PDF")
         text = text_of(r.content)
         assert "Seguimiento de empleados" in text  # en los planes del encabezado
         assert "Tiempo de espera" in text and "Fila caja" in text
         assert "5:08" in text and "11:40" in text  # promedio (307,5 s) y máximo (700 s)
-        assert "con clientes esperando y nadie en su puesto (la zona de personal más cercana): 7 min" in text
+        assert "con clientes esperando y nadie en su puesto: 7 min" in text
         assert "se fueron sin que hubiera nadie: 1" in text
         assert "Empleados a la vista (por cámara): promedio 1,3, máximo 2 a la vez" in text  # 7200 s en 5400 s
         assert "Mostrador" in text and "83 %" in text and "15:00" in text
@@ -280,7 +280,7 @@ def test_el_pdf_trae_tiempo_de_espera_y_empleados(app):
         assert "no se sabe quién es quién" in text
         # sin los planes, sin las secciones
         otro, _ = send_metrics(a, plans=("hurto",), name="Kiosco Oeste")
-        text = text_of(a.get("/api/metrics/report.pdf", params={"client_id": otro, "days": 1}).content)
+        text = text_of(a.get("/api/metrics/report.pdf", params={"borrador": 1, "client_id": otro, "days": 1}).content)
         assert "Tiempo de espera" not in text and "Empleados a la vista" not in text
 
 
@@ -302,9 +302,18 @@ def test_el_pdf_de_varios_dias_y_sin_zona_de_personal():
          "by_hour": [], "by_camera": [{"camera_id": 1, "name": "Caja", **total}]}
     text = text_of(metrics_pdf("Almacén", ["comercio", "empleados"], date(2026, 11, 2), date(2026, 11, 3), m, None))
     assert "Tiempo de espera" in text and "lun 02/11" in text and "mar 03/11" in text  # una fila por día
-    assert "marcá la zona «Personal (empleados)»" in text  # sin personal: no se sabe si había quien atienda
-    # ni puestos ni tiempo mirado (una máquina sin actualizar): se dice qué falta, sin inventar «máximo 1, promedio 0»
-    assert "Sin datos de los puestos en este período" in text and "Empleados a la vista" not in text
+    # 19 dic: al cliente no le llegan instrucciones de configuración («marcá la zona…», «Sin datos de los puestos…»):
+    # lo que falta se le dice al equipo en la revisión (y en la primera página del borrador). Sin puestos, la sección
+    # de empleados no va, y no se inventa «máximo 1, promedio 0».
+    assert "marcá" not in text and "Sin datos de los puestos" not in text and "Hace falta" not in text
+    assert "Empleados a la vista" not in text and "Puesto" not in text
+    # el borrador interno sí lo dice, en su primera página
+    check = {"ok": False, "blockers": [{"code": "sin_personal", "text": "Falta marcar las zonas de personal",
+                                        "fix": "En la app: ✎ Marcar zonas → tipo «Personal (empleados)»."}],
+             "warnings": [], "names": {"cameras": ["Caja"], "zones": ["Fila"]}, "has": {"staff": False}}
+    draft = text_of(metrics_pdf("Almacén", ["comercio", "empleados"], date(2026, 11, 2), date(2026, 11, 3),
+                                {**m, "check": check}, None, draft=True))
+    assert "BORRADOR INTERNO" in draft and "Falta marcar las zonas de personal" in draft and "Marcar zonas" in draft
 
 
 # ------------------------------------------------------------------ revisión adversarial (3 nov)

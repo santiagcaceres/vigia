@@ -102,7 +102,7 @@ def test_alertas_por_cliente_y_camara_y_exportar_metricas(app):
     assert "Personas" not in lines[0]  # la suma de personas cuenta repetidas: no va
     # (egresos vacío: sin puerta con sentido; después empleados y vehículos)
     assert lines[1].split(";")[:9] == ["20/10/2026", "Kiosco Centro", "Caja", "1,7", "3", "7", "", "0", "0"]
-    assert "Góndola: 4 · 5,0" in lines[1]
+    assert "Góndola: 5,0" in lines[1]  # minutos de gente en la zona (sin «visitas»: contaban de más)
     por_hora = a.get("/api/metrics/export", params={"client_id": cl["id"], "desde": "2026-10-20",
                                                     "hasta": "2026-10-20", "agrupar": "hora"}).content.decode("utf-8-sig")
     assert por_hora.count("\r\n") == 3 and "20/10/2026;10:00;Kiosco Centro;Caja;2,0" in por_hora

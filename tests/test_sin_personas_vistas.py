@@ -48,5 +48,8 @@ def test_el_pdf_no_muestra_la_suma_de_personas(door):
         text = "".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(
             metrics_pdf("Minas", ["comercio"], since, date(2026, 10, 30), m, None))).pages)
         assert "935" not in text and "Apariciones" not in text
-        assert "Entraron" in text and "179" in text  # la puerta (o lo que falta) y las visitas por zona siguen
+        # 19 dic: sin puerta no va «Entraron» ni la instrucción de marcarla (eso se le dice al equipo, no al cliente);
+        # las zonas van por la parte del tiempo, sin «visitas» (la misma persona contaba varias veces)
+        assert ("Entraron" in text) == door and "falta marcar" not in text and "marcá" not in text
+        assert "179" not in text and "Caja" in text and "100 %" in text
         assert ("65" in text) == door

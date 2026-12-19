@@ -61,16 +61,24 @@ algo y se va cuenta como visita; y en un local donde se pide en el mostrador no 
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from .geometry import bbox_foot, crosses_segment, line_distance
+from .paradas import PumpStops, new_pump, pump_stats  # noqa: F401 - `pump_stats` lo importan el servidor y la app
 from .rules import DIRECTIONS, VEHICLE_LABEL, Zone
 from .schedule import is_open
 from .tracker import Track
 
+log = logging.getLogger("vigia.metrics")
+
 MIN_VISIT_SECONDS = 2.0  # menos que esto es ruido del detector
+# Cómo se cuentan los vehículos (`veh_v` en cada cubo). 2 (19 dic): paradas en los surtidores (core/paradas.py). Los
+# cubos de antes (sin `veh_v`) contaban un vehículo por cada número de seguimiento, en todas las cámaras: el servidor
+# no muestra esos números (`station_ok`)
+VEHICLE_COUNT_VERSION = 2
 STAFF_MIN_SECONDS = 2.0  # en la zona de personal: menos que esto puede ser un cliente que se acercó al mostrador
 CROSS_FRACTION = 0.4  # para contar un cruce, moverse al menos este tanto del ancho de la puerta en el sentido marcado
 # línea de entrada: para decir de qué lado de la línea está alguien, sus pies tienen que estar a esta parte de su altura
@@ -130,7 +138,7 @@ def empty_bucket() -> dict:
             "pump_vehicles": 0, "pump_wait_s": 0.0, "pump_wait_n": 0, "pump_unattended": 0,
             "shop_visits": 0, "frames": 0,
             "waits": {}, "posts": {}, "staff_s": 0.0, "staff_obs_s": 0.0, "staff_max": 0, "staff_dwell": {},
-            "tables": {}}
+            "tables": {}, "veh_v": 0, "pumps": {}}
 
 
 _MAX_KEYS = {"max_s", "queue_max", "staffed", "max", "attend_max_s", "serve_max_s"}  # dentro de waits/posts: se quedan con el mayor
@@ -171,8 +179,8 @@ def merge_bucket(a: dict, b: dict) -> dict:
         if k in _DICT_KEYS:
             continue
         va, vb = _num(a.get(k, 0)), _num(b.get(k, 0))
-        out[k] = max(va, vb) if k.endswith("_max") or k == "door" else va + vb
-    for key, blank in (("waits", new_wait()), ("posts", new_post()), ("tables", new_table())):
+        out[k] = max(va, vb) if k.endswith("_max") or k in ("door", "veh_v") else va + vb
+    for key, blank in (("waits", new_wait()), ("posts", new_post()), ("tables", new_table()), ("pumps", new_pump())):
         merged: dict[str, dict] = {}
         for src in (_names(a.get(key)), _names(b.get(key))):
             for name, st in src.items():
@@ -207,11 +215,30 @@ def _names(d) -> dict:
 PEOPLE_KEYS = ("people", "people_dwell_s", "people_max", "entries", "exits", "door", "staff", "staff_entries",
                "zones", "waits")  # plan «comercio» (la espera de los clientes también)
 STATION_KEYS = ("vehicles", "vehicles_dwell_s", "vehicles_max", "pump_vehicles", "pump_wait_s", "pump_wait_n",
-                "pump_unattended", "shop_visits")  # plan «estacion»
+                "pump_unattended", "shop_visits", "pumps")  # plan «estacion»
+# lo de los vehículos, que solo vale en los cubos contados con el método nuevo (`station_ok`); `shop_visits` es de
+# personas y no cambió
+VEHICLE_KEYS = ("vehicles", "vehicles_dwell_s", "vehicles_max", "pump_vehicles", "pump_wait_s", "pump_wait_n",
+                "pump_unattended", "pumps")
 STAFF_KEYS = ("posts", "staff_s", "staff_obs_s", "staff_max", "staff_dwell", "staff",
               "staff_entries")  # plan «empleados» (cuántos empleados y sus ingresos, también de «comercio»)
 GASTRO_KEYS = ("tables",)  # plan «gastronomia»
-_DICT_KEYS = ("zones", "waits", "posts", "staff_dwell", "tables")
+_DICT_KEYS = ("zones", "waits", "posts", "staff_dwell", "tables", "pumps")
+
+
+def station_ok(data: dict | None) -> bool:
+    """Los vehículos de este cubo se contaron con el método que vale (paradas en los surtidores)."""
+    return _num((data or {}).get("veh_v", 0)) >= VEHICLE_COUNT_VERSION
+
+
+def without_old_vehicles(data: dict | None) -> dict:
+    """El cubo sin los vehículos contados con el método viejo (un vehículo por cada número de seguimiento: cientos de
+    veces de más). Los cubos nuevos quedan igual."""
+    data = data or {}
+    if station_ok(data):
+        return data
+    blank = empty_bucket()
+    return {**data, **{k: blank[k] for k in VEHICLE_KEYS}}
 
 
 def restrict_bucket(data: dict, client_plans, camera_plans) -> dict:
@@ -314,13 +341,6 @@ class _Visit:
     dwell_booked: bool = False  # empleado: lo que lleva en cada zona ya se sumó a `staff_dwell` (de ahí en más, por cuadro)
 
 
-@dataclass
-class _PumpWait:
-    vehicle_id: int
-    since_ts: float
-    attended: bool = False
-
-
 def crossing(zone: Zone, start: tuple[float, float], end: tuple[float, float]) -> int:
     """+1 si de `start` a `end` (pies, normalizados) se atravesó la puerta en el sentido de entrar, -1 en el
     contrario, 0 si no la atravesó (se asomó y volvió, o se quedó)."""
@@ -362,7 +382,10 @@ class MetricsCollector:
         self._last_frame_ts: float | None = None
         self._waiting: dict[str, int] = {}  # zona de espera -> clientes esperando en el último cuadro
         self._visits: dict[int, _Visit] = {}
-        self._pump: dict[str, list[_PumpWait]] = {}  # zona surtidor -> esperas abiertas
+        self._pump_names = [z.name for z in self.by_type.get("pump", [])]
+        # vehículos parados en los surtidores (se cuenta el lugar, no el número de seguimiento: core/paradas.py)
+        self._stops = PumpStops(self._pump_names, self._book_at) if self._pump_names else None
+        self._stops_failed = False
         self._buckets: dict[datetime, dict] = {}
         self._dirty: set[datetime] = set()
         self._sent_before: datetime | None = None  # los cubos de antes de esta hora ya se mandaron y se olvidaron
@@ -385,8 +408,10 @@ class MetricsCollector:
         if self.doors or self.lines:
             b["door"] = 1
         live_ids = {t.id for t in tracks}
-        visible_people = visible_vehicles = 0
-        people_in_pump: dict[str, bool] = {}
+        visible_people = 0
+        cars: list[Track] = []  # vehículos a la vista y en qué surtidor está cada uno
+        car_zone: dict[int, str | None] = {}
+        feet: list[tuple[float, float]] = []  # dónde pisa cada persona a la vista (píxeles)
         now_counts: dict[str, int] = {}
         in_post: dict[str, int] = {}  # zona de personal -> personas adentro ahora (sean o no empleados)
         waiting: dict[str, int] = {}  # zona de espera -> clientes esperando ahora
@@ -411,13 +436,15 @@ class MetricsCollector:
                 continue
             dt = min(max(ts - v.last_seen_ts, 0.0), 1.0)
             v.last_seen_ts = v.last_ts = ts
-            if t.label == VEHICLE_LABEL:
-                visible_vehicles += 1
-            else:
-                visible_people += 1
             fx, fy = bbox_foot(t.bbox)
             nx, ny = fx / w, fy / h
             now_in = {z.name for z in self.zones if z.contains(nx, ny)}
+            if t.label == VEHICLE_LABEL:
+                cars.append(t)
+                car_zone[t.id] = next((n for n in self._pump_names if n in now_in), None)
+            else:
+                visible_people += 1
+                feet.append((fx, fy))
             for name in now_in:
                 v.zone_dwell[name] = v.zone_dwell.get(name, 0.0) + dt
             if t.label != VEHICLE_LABEL:
@@ -451,17 +478,9 @@ class MetricsCollector:
                         if secs >= TABLE_SEAT_SECONDS:
                             seated[name] = seated.get(name, 0) + 1
             v.inside = now_in
-            for name in entered:
-                z = next(z for z in self.zones if z.name == name)
-                if z.type == "pump":
-                    if t.label == VEHICLE_LABEL:
-                        self._pump.setdefault(name, []).append(_PumpWait(t.id, ts))
-                        b["pump_vehicles"] += 1
             if t.label != VEHICLE_LABEL:
                 for name in now_in:
                     now_counts[name] = now_counts.get(name, 0) + 1
-                    if any(z.name == name and z.type == "pump" for z in self.zones):
-                        people_in_pump[name] = True
                 posts_now = self._staff_names & now_in
                 for name in posts_now:
                     in_post[name] = in_post.get(name, 0) + 1
@@ -483,14 +502,6 @@ class MetricsCollector:
                         waiting[name] = waiting.get(name, 0) + 1
                     if here:
                         waiting_visits.append((v, here))
-        # espera hasta el pistero: la primera persona que pisa el surtidor atiende a los vehículos que esperan
-        for name, waits in self._pump.items():
-            if people_in_pump.get(name):
-                for pw in waits:
-                    if not pw.attended:
-                        pw.attended = True
-                        b["pump_wait_s"] += ts - pw.since_ts
-                        b["pump_wait_n"] += 1
         self._now = now_counts
         self._waiting = waiting
         # la fila de cada zona de espera y si había alguien en su puesto (la zona de personal más cercana)
@@ -511,6 +522,12 @@ class MetricsCollector:
         # cada puesto (zona de personal): cuánto tiempo hubo alguien y cuántos; y los empleados a la vista. Con horario
         # cargado, solo con el local abierto (que de noche no haya nadie en el mostrador no es un puesto descubierto)
         open_now = self.schedule is None or is_open(self.schedule, wall, 0)
+        if self._stops is not None and not self._stops_failed:
+            try:  # los vehículos en los surtidores: una falla acá no puede frenar el análisis de la cámara
+                self._stops.update(cars, lambda t: car_zone.get(t.id), feet, ts, wall, frame_dt, b, open_now)
+            except Exception:  # noqa: BLE001
+                self._stops_failed = True
+                log.exception("Métricas: falló el conteo de vehículos en los surtidores (queda apagado en esta cámara)")
         for name in (self._staff_names if open_now else ()):
             p = b["posts"].setdefault(name, new_post())
             c = in_post.get(name, 0)
@@ -524,7 +541,6 @@ class MetricsCollector:
         b["staff_obs_s"] += frame_dt
         b["staff_max"] = max(b["staff_max"], staff_now)
         b["people_max"] = max(b["people_max"], visible_people)
-        b["vehicles_max"] = max(b["vehicles_max"], visible_vehicles)
         # visitas terminadas: el tracker dejó de informar el track
         for tid in [k for k in self._visits if k not in live_ids]:
             self._finish(tid, self._visits.pop(tid))
@@ -653,18 +669,12 @@ class MetricsCollector:
             # contador (se cambiaron las zonas con la persona a la vista): recrearla vacía pisaría en el servidor todo
             # lo de esa hora; va a la hora más vieja que sigue en memoria
             key = min(self._buckets)
-        b = self._buckets.setdefault(key, empty_bucket())
-        zone_type = {z.name: z.type for z in self.zones}
         if v.label == VEHICLE_LABEL:
-            b["vehicles"] += 1
-            b["vehicles_dwell_s"] += dur
-            for name, waits in self._pump.items():
-                for pw in list(waits):
-                    if pw.vehicle_id == tid:
-                        if not pw.attended:
-                            b["pump_unattended"] += 1
-                        waits.remove(pw)
+            # un vehículo no se cuenta por su número de seguimiento (el estacionado que el detector pierde y vuelve a
+            # encontrar contaba de nuevo cada minuto): cuentan las paradas en los surtidores (`PumpStops`)
             return
+        b = self._buckets.setdefault(key, self._fresh())
+        zone_type = {z.name: z.type for z in self.zones}
         if self.is_staff(v):
             b["staff"] += 1
             b["staff_entries"] += sum(1 for c in v.crossings if c > 0)
@@ -718,6 +728,10 @@ class MetricsCollector:
             zones[z.name].update(entries=done[0], exits=done[1])
         for name in self._staff_names:
             zones[name]["staff"] = self._staff_done.get(name, 0)
+        if self._stops is not None:  # surtidores: vehículos que pararon y cuántos hay parados ahora
+            for name, st in self._stops.live().items():
+                if name in zones:
+                    zones[name]["pump"] = st
         entrance_plain = {z.name for z in self.by_type.get("entrance", []) if not z.direction and not z.line}
         out = {"zones": zones, "entries": 0, "exits": 0, "door": bool(self.doors or self.lines), "staff": 0,
                "since": self.since}
@@ -788,8 +802,26 @@ class MetricsCollector:
     def _is_door(self, name: str) -> bool:
         return any(z.name == name for z in self.doors + self.lines)
 
+    @staticmethod
+    def _fresh() -> dict:
+        return {**empty_bucket(), "veh_v": VEHICLE_COUNT_VERSION}
+
     def _bucket(self, wall: datetime) -> dict:
-        return self._buckets.setdefault(bucket_start(wall), empty_bucket())
+        key = bucket_start(wall)
+        if key not in self._buckets:
+            self._buckets[key] = self._fresh()
+        return self._buckets[key]
+
+    def _book_at(self, wall: datetime) -> dict:
+        """El cubo donde va algo que empezó a esa hora: el de esa hora o, si ya se mandó y se olvidó, el más viejo
+        que sigue en memoria (recrearlo vacío pisaría en el servidor todo lo de esa hora)."""
+        key = bucket_start(wall)
+        if key not in self._buckets and self._buckets and key < min(self._buckets):
+            key = min(self._buckets)
+        self._dirty.add(key)
+        if key not in self._buckets:
+            self._buckets[key] = self._fresh()
+        return self._buckets[key]
 
     # ---------------- envío ----------------
     def flush(self, keep_hours: int = 2) -> list[dict]:
@@ -808,9 +840,16 @@ class MetricsCollector:
         que este ya tenía: si arrancara de cero, su primer envío pisaría en el servidor lo de la hora en curso. Las
         visitas abiertas se cierran acá (con las zonas viejas); devuelve el nuevo y deja en `pending` lo que hay que
         mandar."""
+        carry = []  # los vehículos parados en un surtidor que sigue existiendo siguen siendo la misma parada
+        if self._stops is not None:
+            keep = {z.name for z in zones if z.type == "pump"}
+            carry = [st for st in self._stops._stops if st.zone in keep]
+            self._stops._stops = [st for st in self._stops._stops if st.zone not in keep]
         self.pending = self.close()
         new = MetricsCollector(zones, schedule)
         new._buckets, new._sent_before, new.since = self._buckets, self._sent_before, self.since
+        if new._stops is not None:
+            new._stops._stops = carry
         return new
 
     def close(self) -> list[dict]:
@@ -818,6 +857,11 @@ class MetricsCollector:
         for tid, v in list(self._visits.items()):
             self._finish(tid, v)
         self._visits.clear()
+        if self._stops is not None and not self._stops_failed:
+            try:
+                self._stops.close()
+            except Exception:  # noqa: BLE001
+                log.exception("Métricas: falló el cierre de las paradas en los surtidores")
         if self._tables and self._buckets:  # las mesas que seguían ocupadas: hasta donde se las vio
             b = self._buckets[max(self._buckets)]
             for name, use in list(self._tables.items()):

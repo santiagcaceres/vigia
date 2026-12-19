@@ -57,7 +57,9 @@ import numpy as np
 from core.deteccion import (DEFAULT_SENSITIVITY, FAR_PASSES, FAR_WEIGHT, MAX_SENSITIVITY, MIN_SENSITIVITY,
                             DetectionConfig)
 from core.gestos import ACTIVE_GESTURE_NAMES, GESTURE_NAMES, RETIRED_GESTURES, GestureConfig
+from core.calidad import report_check, zone_name_problem
 from core.metrics import WAIT_MIN_SECONDS, post_stats, table_stats, wait_stats
+from core.paradas import STOP_MIN_SECONDS, pump_stats
 from core.rules import NO_WAIT_TYPES, snap_edge
 from core.schedule import DAY_NAMES, DAYS, open_hours_per_week
 
@@ -478,6 +480,27 @@ NO_STAFF_CAMERA_TEXT = ("Ninguna cámara mide «Seguimiento de empleados»: eleg
                         "(en «Clientes»; sin ninguna elegida, cambia todas las del cliente).")
 
 
+def default_zone_name(ztype: str, zones: list[dict]) -> str:
+    """El nombre que se le pone a una zona si no se escribió uno: «Góndola 2», «Caja 1» (antes «góndola_2»: salía así en
+    el reporte del cliente). El primer número libre."""
+    base = ZONE_NAMES[ztype].split()[0]
+    used = {str(z.get("name") or "").strip().lower() for z in zones}
+    n = 1
+    while f"{base} {n}".lower() in used:
+        n += 1
+    return f"{base} {n}"
+
+
+def zone_name_notes(zones: list[dict]) -> list[str]:
+    """Los nombres de zona que no sirven para el reporte del cliente: «nombre»: por qué."""
+    out = []
+    for z in zones:
+        why = zone_name_problem(z.get("name") or "", z.get("type"))
+        if why:
+            out.append(f"«{z.get('name') or ''}»: {why}")
+    return out
+
+
 def overlapping_waits(zones: list[dict]) -> tuple[str, str] | None:
     """Dos zonas que miden la espera y se pisan (un vértice de una adentro de la otra, o se cruzan sus bordes): el mismo
     cliente contaría en las dos. Devuelve sus nombres o None."""
@@ -649,28 +672,136 @@ def staff_zone_missing(cam: dict, client: dict | None) -> bool:
         (z or {}).get("type") == "staff" for z in cam.get("zones") or [])
 
 
+# ------------------------------------------------------------------ el reporte, antes de mandarlo (19 dic)
+# Jorge revisó los PDF de dos clientes y encontró números imposibles («276.410 autos en una semana»), instrucciones de
+# configuración en el reporte del cliente y nombres desprolijos. Desde ahí: el reporte muestra solo lo que no se cuenta
+# dos veces y solo de lo que está configurado; lo que falta se le dice al equipo, acá y en la web (`core/calidad.py`),
+# y con algo de eso pendiente el PDF sale solo como borrador interno.
+REPORT_PLANS = {"comercio", "estacion", "empleados", "gastronomia"}  # los que salen en el reporte de métricas
+
+
+def camera_check_rows(cams: list[dict], client: dict | None) -> list[dict]:
+    """Las cámaras de un cliente, como las pide `core.calidad.report_check`."""
+    return [{"id": x.get("id"), "name": x.get("name") or "", "zones": x.get("zones") or [],
+             "measures": camera_measures(x, client), "analyzed": bool(x.get("analyzed")), "has_data": None}
+            for x in cams]
+
+
+def local_report_check(client: dict | None, cams: list[dict]) -> dict:
+    """La revisión del reporte con lo que la app ya tiene (sin pedirle nada al servidor): sirve para avisar mientras se
+    configura. La del servidor (`/api/metrics` → `check`) además sabe qué cámaras no mandaron datos."""
+    return report_check(client_plans(client), camera_check_rows(cams, client), (client or {}).get("report_skip") or [])
+
+
+def check_summary(check: dict | None) -> tuple[str, bool]:
+    """Un renglón para la cabecera del cliente: (texto, está listo)."""
+    blockers = (check or {}).get("blockers") or []
+    if not blockers:
+        return "Reporte: ✔ listo para mandarle al cliente", True
+    first = blockers[0]["text"].split(":")[0].rstrip(".")
+    more = f" y {len(blockers) - 1} más" if len(blockers) > 1 else ""
+    return f"Reporte: ⚠ todavía no se le puede mandar al cliente · {first}{more} (ver «Métricas»)", False
+
+
+def check_lines(check: dict | None) -> list[str]:
+    """Lo que falta antes de mandarle el reporte al cliente, para la ventana «Métricas» (solo lo ve el equipo)."""
+    check = check or {}
+    blockers = check.get("blockers") or []
+    warnings = [x for x in check.get("warnings") or [] if not x.get("skipped")]
+    if not blockers and not warnings:
+        return ["REPORTE: ✔ listo para mandarle al cliente.", ""]
+    lines = [f"ANTES DE MANDARLE EL REPORTE AL CLIENTE: falta arreglar {len(blockers)} cosa"
+             f"{'' if len(blockers) == 1 else 's'} (mientras tanto el PDF sale solo como borrador interno)"
+             if blockers else "REPORTE: se puede mandar. Para mirar antes:"]
+    for mark, items in (("✘", blockers), ("•", warnings)):
+        for x in items:
+            lines.append(f"  {mark} {x['text']}")
+            if x.get("fix"):
+                lines.append(f"      {x['fix']}")
+    return lines + [""]
+
+
+def check_message(name: str, check: dict | None) -> str:
+    """El mensaje cuando se pide el PDF de un cliente al que le falta configurar."""
+    blockers = (check or {}).get("blockers") or []
+    body = "\n".join(f"• {x['text']}" for x in blockers[:8]) + (f"\n• y {len(blockers) - 8} más" if len(blockers) > 8 else "")
+    return (f"El reporte de «{name}» todavía no se le puede mandar al cliente:\n\n{body}\n\n"
+            "Cómo se arregla cada cosa está en «Métricas» de ese cliente.\n\n"
+            "¿Bajarlo igual como BORRADOR INTERNO? Sale marcado en cada página y con esta lista adelante: "
+            "no es para el cliente.")
+
+
+def vehicles_text(b: dict, shop: bool = True) -> str | None:
+    """Los vehículos de un cubo (total, día o cámara): los que llegaron y pararon en un surtidor (`core/paradas.py`).
+    None si no hay conteo (cubos de antes del 19 dic, o sin surtidores marcados)."""
+    stats = pump_stats(_sum_pumps(b))
+    n = int(b.get("pump_vehicles") or 0)
+    if not n and not stats["obs_s"]:
+        return None
+    text = f"Vehículos en los surtidores: {n}"
+    if n:
+        text += f" · tiempo en el surtidor {fmt_clock((b.get('vehicles_dwell_s') or 0.0) / n)}"
+    if stats["wait_n"]:
+        text += f" · hasta la atención (estimado) {fmt_clock(stats['wait_avg_s'])}"
+    if stats["unattended"]:
+        text += f" · sin que se acercara nadie {stats['unattended']}"
+    if shop and b.get("shop_visits"):
+        text += f" · pasaron a la tienda {b['shop_visits']}"
+    return text
+
+
+def _sum_pumps(b: dict) -> dict:
+    out: dict = {}
+    for x in (b.get("pumps") or {}).values():
+        for k, v in (x or {}).items():
+            if isinstance(v, (int, float)) and k != "max_s":
+                out[k] = out.get(k, 0) + v
+    return out
+
+
+NO_VEHICLES_TEXT = ("Vehículos: todavía sin conteo. Se cuentan los que llegan y paran en una zona «Surtidor» (desde el "
+                    "19 dic; lo de antes sumaba el mismo vehículo muchas veces y ya no se muestra).")
+
+
+def zone_share_lines(b: dict) -> list[str]:
+    """Dónde está la gente: qué parte del tiempo de gente se llevó cada zona (no «visitas»: la misma persona contaba
+    de nuevo cada vez que el seguimiento la perdía)."""
+    zones = [(n, z) for n, z in (b.get("zones") or {}).items() if z.get("dwell_s")]
+    total = sum(z["dwell_s"] for _n, z in zones)
+    if not total:
+        return []
+    zones.sort(key=lambda kv: -kv[1]["dwell_s"])
+    return [f"    {n}: {100 * z['dwell_s'] / total:.0f} %" for n, z in zones]
+
+
 def metrics_text(c: dict, today: dict, week: dict) -> str:
     """El texto de «Métricas» de un cliente con lo de hoy y lo de los últimos 7 días (`/api/metrics` con days=1 y 7):
-    la gente que entró, vehículos, a dónde van y qué suma cada cámara; y, según sus planes, el tiempo de espera
+    primero lo que falta para poder mandarle el reporte (solo lo ve el equipo); después la gente que entró, los
+    vehículos en los surtidores, dónde está la gente y qué suma cada cámara; y, según sus planes, el tiempo de espera
     («Métricas de comercio», si alguna zona lo mide) y los empleados («Seguimiento de empleados»)."""
     t, w = today["total"], week["total"]
     plans = client_plans(c)
     est = "estacion" in (c.get("plans") or [])
-    zones = sorted((t.get("zones") or {}).items(), key=lambda kv: -kv[1]["visits"])
-    # Sin «personas vistas»: es la suma de todas las cámaras y la misma persona cuenta en cada una (y de nuevo
-    # si se pierde y vuelve). La cantidad de gente sale de la puerta: entraron / salieron.
-    lines = ["HOY", "  " + door_text(t, staff=True)]
+    shop = ((week.get("check") or {}).get("has") or {}).get("shop", True)
+    # Sin «personas vistas» ni sumas de vehículos de todas las cámaras: lo mismo se ve desde varias (y de nuevo si se
+    # pierde y vuelve). La gente sale de la puerta (entraron / salieron) y los vehículos, de los surtidores.
+    lines = check_lines(week.get("check")) if "check" in week else []
+    doors = "comercio" in plans or any(b.get("door") or b.get("entries") for b in (t, w))  # (una estación sola no la mide)
+    lines += ["HOY"] + (["  " + door_text(t, staff=True)] if doors else [])
     if t.get("people"):
-        lines += [f"  Tiempo promedio en cámara: {fmt_dur(t['people_dwell_s'] / t['people'])}",
-                  f"  Máximo al mismo tiempo: {t['people_max']}"]
+        lines += [f"  Máximo de personas al mismo tiempo (en una cámara): {t['people_max']}"]
     if est:
-        lines += [f"  Vehículos: {t['vehicles']} · espera hasta el pistero: "
-                  f"{fmt_dur(t['pump_wait_s'] / t['pump_wait_n']) if t['pump_wait_n'] else '—'} · "
-                  f"sin atención: {t['pump_unattended']} · bajaron a la tienda: {t['shop_visits']}"]
-    if zones:
-        lines += ["", "  A dónde van (visitas a cada zona):"] + [
-            f"    {n}: {z['visits']} visitas, promedio {fmt_dur(z['dwell_s'] / max(1, z['visits']))}"
-            for n, z in zones]
+        lines += ["  " + (vehicles_text(t, shop) or NO_VEHICLES_TEXT)]
+        for name, x in sorted((t.get("pumps") or {}).items()):
+            st = pump_stats(x)
+            if st["n"] or st["parked"] or st["static"]:
+                lines.append(f"    {name}: {st['n']} vehículos, {fmt_clock(st['avg_s'])} en promedio"
+                             + (f" · ocupado {st['occupied_pct']:.0f} %" if st["occupied_pct"] is not None else "")
+                             + (f" · estacionados o quietos (no cuentan): {st['parked'] + st['static']}"
+                                if st["parked"] + st["static"] else ""))
+    share = zone_share_lines(t)
+    if share:
+        lines += ["", "  Dónde está la gente (parte del tiempo en cada zona):"] + share
     cams = today.get("by_camera") or []
     if len(cams) > 1 or any(cam.get("measures") for cam in cams):
         # cada cámara suma solo lo que mide (pedido del dueño, 2 nov): se ve qué aporta cada una
@@ -683,13 +814,13 @@ def metrics_text(c: dict, today: dict, week: dict) -> str:
                 if cam.get("door") or cam.get("entries"):
                     parts.append(door_text(cam).lower())
                 elif cam.get("people"):
-                    parts.append(f"gente en cámara {fmt_dur(cam['people_dwell_s'] / cam['people'])} en promedio")
+                    parts.append(f"hasta {cam.get('people_max', 0)} personas a la vez")
                 for zn, wz in sorted((cam.get("waits") or {}).items()):
                     st = wait_stats(wz)
                     if st["n"]:
                         parts.append(f"espera en {zn} {fmt_clock(st['avg_s'])} en promedio")
-            if "estacion" in meas and est:
-                parts.append(f"{cam.get('vehicles', 0)} vehículos")
+            if "estacion" in meas and est and cam.get("pumps"):
+                parts.append(f"{cam.get('pump_vehicles', 0)} vehículos en sus surtidores")
             if "empleados" in meas and "empleados" in own:
                 for pn, p in sorted((cam.get("posts") or {}).items()):
                     st = post_stats(p)
@@ -706,11 +837,12 @@ def metrics_text(c: dict, today: dict, week: dict) -> str:
     if w.get("door") or w.get("entries"):
         lines.append("  " + door_text(w))
     if est:
-        lines.append(f"  Vehículos: {w['vehicles']}")
+        lines.append("  " + (vehicles_text(w, shop) or NO_VEHICLES_TEXT))
     for d in week.get("by_day") or []:
-        day = door_text(d) if d.get("door") or d.get("entries") else "sin conteo de la puerta"
-        lines.append(f"    {d['date']}: {day[0].lower()}{day[1:]}"
-                     + (f", {d['vehicles']} vehículos" if est and d.get("vehicles") else ""))
+        day = door_text(d) if d.get("door") or d.get("entries") else "sin conteo de la puerta" if doors else ""
+        cars = f"{d['pump_vehicles']} vehículos en los surtidores" if est and d.get("pump_vehicles") else ""
+        if day or cars:
+            lines.append(f"    {d['date']}: " + ", ".join(x for x in (day[:1].lower() + day[1:], cars) if x))
     extra = False
     if "comercio" in plans and (has_waits(t) or has_waits(w)):
         extra = True
@@ -738,6 +870,11 @@ def metrics_text(c: dict, today: dict, week: dict) -> str:
         lines += ["", TABLES_LIMITS_TEXT if table_lines(w) else NO_TABLES_TEXT]
     if extra:
         lines += ["", LIMITS_TEXT]
+    if est and (t.get("pump_vehicles") or w.get("pump_vehicles")):
+        lines += ["", f"Vehículos: cuenta cada vehículo que llega y se queda parado {STOP_MIN_SECONDS:g} s o más en una "
+                      "zona «Surtidor». No cuenta los que pasan, los estacionados ni el mismo dos veces. Cada surtidor "
+                      "se marca en una sola cámara, sobre el lugar donde para el vehículo. Todavía sin comparar con un "
+                      "conteo a mano: conviene contar 30 minutos en la playa y compararlo."]
     if not t.get("frames") and not w.get("frames"):
         lines += ["", "Todavía no hay datos: las métricas salen de las cámaras que se analizan (llegan cada 5 "
                       "minutos)."]
@@ -2090,7 +2227,9 @@ class Oficina:
         ttk.Button(ch, text="Editar cliente", command=lambda: self.client_dialog(self._sel_client())).pack(side="right",
                                                                                                          padx=6)
         self.cl_sub = ttk.Label(right, text="", style="Suave.TLabel")
-        self.cl_sub.pack(anchor="w", pady=(0, 10))
+        self.cl_sub.pack(anchor="w")
+        self.cl_report = ttk.Label(right, text="", style="Suave.TLabel")  # si el reporte ya se puede mandar
+        self.cl_report.pack(anchor="w", pady=(0, 10))
 
         # sus cámaras
         kh = ttk.Frame(right)
@@ -2319,6 +2458,7 @@ class Oficina:
         if not c:
             self.cl_title.configure(text="Elegí un cliente")
             self.cl_sub.configure(text="")
+            self.cl_report.configure(text="")
             return
         cams = [x for x in self.cameras if x["client_id"] == c["id"]]
         cnt = ((getattr(self, "alert_counts", None) or {}).get("clients") or {}).get(str(c["id"])) or {}
@@ -2328,6 +2468,12 @@ class Oficina:
         self.cl_title.configure(text=c["name"])
         self.cl_sub.configure(text=f"{plans}  ·  {hours}  ·  {web}  ·  alertas: {cnt.get('today', 0)} hoy, "
                                    f"{cnt.get('week', 0)} en 7 días, {cnt.get('unreviewed', 0)} por revisar")
+        # si el reporte de métricas ya se le puede mandar al cliente (19 dic): con lo que la app ya sabe de sus cámaras
+        try:
+            ready_text, ready = check_summary(local_report_check(c, cams)) if REPORT_PLANS & set(client_plans(c)) else ("", True)
+        except Exception:  # noqa: BLE001 - un aviso nunca rompe la lista de cámaras
+            ready_text, ready = "", True
+        self.cl_report.configure(text=ready_text, style="Suave.TLabel" if ready else "Aviso.TLabel")
         analyzed = sum(1 for x in cams if x.get("analyzed"))
         self.cam_title.configure(text=f"Cámaras ({len(cams)})" + (
             f" · {analyzed} se {'analiza' if analyzed == 1 else 'analizan'}" if analyzed else
@@ -2663,10 +2809,10 @@ class Oficina:
             if not path:
                 return
 
+            if pdf:  # (si falta configurar, avisa y ofrece el borrador interno)
+                return self.fetch_report(cl, a, b, path, parent=top, after=top.destroy)
+
             def work():
-                if pdf:
-                    return self.api.get("/api/metrics/report.pdf", client_id=cl["id"], desde=a.isoformat(),
-                                        hasta=b.isoformat())
                 return self.api.get("/api/metrics/export", client_id=cl["id"] if cl else None, desde=a.isoformat(),
                                     hasta=b.isoformat(), agrupar="hora" if grp.get() == "Por hora" else "dia")
 
@@ -3387,13 +3533,39 @@ class Oficina:
         if not path:
             return
 
-        def done(data) -> None:
-            Path(path).write_bytes(data if isinstance(data, bytes) else str(data).encode("utf-8"))
-            if self.mb.askyesno(NOMBRE, f"Listo: {path}\n\n¿Abrirlo ahora?"):
-                open_file(path)
-        self.bg.run(lambda: self.api.get("/api/metrics/report.pdf", client_id=cl["id"], desde=a.isoformat(),
-                                         hasta=b.isoformat()), done,
-                    lambda e: self.mb.showerror(NOMBRE, f"No se pudo bajar el PDF: {e}"))
+        self.fetch_report(cl, a, b, path)
+
+    def fetch_report(self, cl: dict, a, b, path: str, parent=None, after: Callable[[], None] | None = None) -> None:
+        """Baja el PDF de métricas de un cliente a `path`. Si al cliente le falta configurar algo (el servidor responde
+        409 con la lista), lo dice y ofrece bajarlo como borrador interno (marcado, con la lista en la primera página;
+        el archivo queda como «BORRADOR_…»): así no sale por descuido un reporte con huecos para el cliente."""
+        parent = parent or self.v.root
+
+        def save(data, target: str) -> None:
+            Path(target).write_bytes(data if isinstance(data, bytes) else str(data).encode("utf-8"))
+            if after:
+                after()
+            if self.mb.askyesno(NOMBRE, f"Listo: {target}\n\n¿Abrirlo ahora?"):
+                open_file(target)
+
+        def get(draft: bool):
+            return self.api.get("/api/metrics/report.pdf", client_id=cl["id"], desde=a.isoformat(), hasta=b.isoformat(),
+                                borrador=1 if draft else None)
+
+        def failed(e) -> None:
+            if getattr(e, "status", 0) != 409:
+                return self.mb.showerror(NOMBRE, f"No se pudo bajar el PDF: {e}", parent=parent)
+
+            def ask(check) -> None:
+                if not self.mb.askyesno(NOMBRE, check_message(cl["name"], check) if check else
+                                        f"{e}\n\n¿Bajarlo igual como BORRADOR INTERNO (marcado, no es para el cliente)?",
+                                        parent=parent):
+                    return
+                target = str(Path(path).with_name("BORRADOR_" + Path(path).name))
+                self.bg.run(lambda: get(True), lambda data: save(data, target),
+                            lambda e2: self.mb.showerror(NOMBRE, f"No se pudo bajar el PDF: {e2}", parent=parent))
+            self.bg.run(lambda: self.api.get(f"/api/clients/{cl['id']}/report-check"), ask, lambda _e: ask(None))
+        self.bg.run(lambda: get(False), lambda data: save(data, path), failed)
 
     def alerts_dialog(self) -> None:
         """«Qué alertas da…» de las cámaras elegidas (pedido del dueño, 9 nov: «hay muchas alertas de gente fuera de
@@ -5460,7 +5632,7 @@ class ZonesEditor:
             self.draft = [a]
             self.info.configure(text="La línea quedó muy corta: hacé clic en la otra punta de la puerta.")
             return self.draw()
-        name = self.zname.get().strip() or f"entrada_{len(self.zones) + 1}"
+        name = self.zname.get().strip() or default_zone_name("entrance", self.zones)
         if any(z["name"] == name for z in self.zones):
             self.draft = [a]
             self.draw()
@@ -5511,7 +5683,7 @@ class ZonesEditor:
                 self.app.mb.showinfo(NOMBRE, "Una zona necesita al menos 3 puntos.", parent=self.top)
             return
         ztype = self._type()
-        name = self.zname.get().strip() or f"{ZONE_NAMES[ztype].split()[0].lower()}_{len(self.zones) + 1}"
+        name = self.zname.get().strip() or default_zone_name(ztype, self.zones)
         if any(z["name"] == name for z in self.zones):
             return self.app.mb.showinfo(NOMBRE, "Ya hay una zona con ese nombre.", parent=self.top)
         zone = {"name": name, "type": ztype, "polygon": [[snap_edge(x), snap_edge(y)] for x, y in pts]}
@@ -5684,6 +5856,16 @@ class ZonesEditor:
                 NOMBRE, f"Las zonas «{overlap[0]}» y «{overlap[1]}» miden la espera y se pisan: un cliente que espera "
                         "en la parte común cuenta en las dos (y el total de esperas sale de más). Conviene que una sola "
                         "mida la espera. ¿Guardar igual?", parent=self.top):
+            return
+        # los nombres salen en el reporte del cliente (19 dic: «una góndola que se llama «gonzalo»», «góndola_1»
+        # marcada como caja): se avisa al guardar; con esos nombres el reporte no se puede mandar
+        odd = zone_name_notes(zones)
+        if odd and not self.app.mb.askyesno(
+                NOMBRE, "Estos nombres de zona salen en el reporte del cliente y así no se le puede mandar:\n\n"
+                        + "\n".join(f"• {line}" for line in odd[:8]) + ("\n• …" if len(odd) > 8 else "")
+                        + "\n\nPara cambiarlos: elegí la zona, escribí el nombre (por ejemplo «Góndola lácteos», "
+                          "«Caja 1», «Surtidor 2») y tocá «Aplicar…».\n\n¿Guardar igual, así?", default="no",
+                parent=self.top):
             return
         body = {"zones": zones, "rules": rules}
         if self.cam.get("save_gestures") is not None:  # aparte de las reglas (nunca dentro de `rules`)

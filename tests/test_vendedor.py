@@ -55,7 +55,7 @@ def test_el_vendedor_ve_metricas_pdf_y_en_vivo_de_todos(app):
     assert v.get(f"/api/cameras/{cam['id']}/preview", follow_redirects=False).status_code in (302, 307, 404)
     # métricas y reportes de cualquier cliente
     assert v.get(f"/api/metrics?client_id={otro['id']}&days=7").status_code == 200
-    pdf = v.get(f"/api/metrics/report.pdf?client_id={cl['id']}&days=7")
+    pdf = v.get(f"/api/metrics/report.pdf?client_id={cl['id']}&borrador=1&days=7")
     assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
     assert v.get("/api/metrics/report.pdf?days=7").status_code == 422  # tiene que elegir el cliente
     assert v.get(f"/api/metrics/export?client_id={cl['id']}").status_code == 200

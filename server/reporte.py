@@ -13,6 +13,7 @@ from pathlib import Path
 from fpdf import FPDF
 
 from core.metrics import WAIT_MIN_SECONDS, new_table, post_stats, table_stats, wait_stats, _merge_stats
+from core.paradas import STOP_MIN_SECONDS, pump_stats
 
 MARCA = (1, 27, 93)  # azul del logo (#011b5d)
 SUAVE = (102, 112, 133)
@@ -28,6 +29,7 @@ ZONE_NAMES = {"shelf": "Góndola", "aisle": "Pasillo", "checkout": "Caja", "exit
               "entrance": "Entrada", "pump": "Surtidor", "shop": "Tienda", "staff": "Personal", "table": "Mesa"}
 LABELS = {"hurto": "Confirmadas como hurto", "sospechoso": "Sospechosas", "normal": "Normales",
           "falso_positivo": "Falsas alarmas", "sin_etiqueta": "Sin revisar"}
+ROJO = (176, 42, 42)
 DAYS_ES = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
 
 
@@ -35,7 +37,7 @@ def latin(text) -> str:
     """Las letras base del PDF son latin-1: lo que no entra se cambia por algo parecido."""
     t = str(text)
     for a, b in (("—", "-"), ("–", "-"), ("…", "..."), ("→", "->"), ("≈", "~"), ("“", '"'), ("”", '"'), ("’", "'"),
-                 ("✔", "v"), ("✘", "x"), ("★", "*")):
+                 ("✔", "v"), ("✘", "x"), ("★", "*"), ("✎ ", ""), ("▶ ", ""), ("⬇ ", ""), ("•", "-")):
         t = t.replace(a, b)
     return t.encode("latin-1", "replace").decode("latin-1")
 
@@ -128,9 +130,10 @@ def fmt_day(iso: str) -> str:
 
 
 class Reporte(FPDF):
-    def __init__(self, title: str):
+    def __init__(self, title: str, draft: bool = False):
         super().__init__(orientation="P", unit="mm", format="A4")
         self.title_text = title
+        self.draft = draft  # borrador interno: lleva la marca en todas las páginas (no es para mandar al cliente)
         self.set_auto_page_break(auto=True, margin=16)
         self.set_margins(14, 14, 14)
         self.set_title(latin(title))
@@ -155,6 +158,16 @@ class Reporte(FPDF):
         self.cell(86, 8, latin(self.title_text), align="R")
         self.set_text_color(*TEXTO)
         self.set_y(24)
+        if self.draft:
+            self.set_fill_color(*ROJO)
+            self.rect(0, 18, 210, 6.5, style="F")
+            self.set_xy(14, 18.6)
+            self.set_font("Helvetica", "B", 9)
+            self.set_text_color(255, 255, 255)
+            self.cell(182, 5.5, latin("BORRADOR INTERNO · NO ENVIAR AL CLIENTE · falta configurar (ver la primera página)"),
+                      align="C")
+            self.set_text_color(*TEXTO)
+            self.set_y(29)
 
     def footer(self) -> None:
         self.set_y(-12)
@@ -171,6 +184,20 @@ class Reporte(FPDF):
         self.set_font("Helvetica", "B", 12)
         self.set_text_color(*MARCA)
         self.cell(0, 8, latin(text), new_x="LMARGIN", new_y="NEXT")
+        self.set_text_color(*TEXTO)
+
+    def bullets(self, items: list[tuple[str, str]], size: float = 9) -> None:
+        """Lista de pendientes: lo que pasa en negrita y, debajo, cómo se arregla."""
+        for text, fix in items:
+            self.set_font("Helvetica", "B", size)
+            self.set_text_color(*TEXTO)
+            self.multi_cell(0, 4.6, latin("- " + text), new_x="LMARGIN", new_y="NEXT", align="L")
+            if fix:
+                self.set_font("Helvetica", "", size - 0.5)
+                self.set_text_color(*SUAVE)
+                self.set_x(18)
+                self.multi_cell(0, 4.2, latin(fix), new_x="LMARGIN", new_y="NEXT", align="L")
+            self.ln(1)
         self.set_text_color(*TEXTO)
 
     def note(self, text: str, size: float = 8.5) -> None:
@@ -269,13 +296,39 @@ class Reporte(FPDF):
         self.ln(2)
 
 
+def pct(part: float, whole: float) -> str:
+    return "-" if not whole else f"{round(100.0 * part / whole)} %"
+
+
+def zone_rows(zones: dict) -> list[tuple[str, dict, float]]:
+    """Las zonas con gente, la de más tiempo primero: (nombre, zona, parte del tiempo de todas las zonas). El tiempo
+    de gente en cada zona no depende de cuántas veces el seguimiento le cambie el número a la misma persona; la
+    cantidad de «visitas» sí (por eso el reporte no la muestra)."""
+    rows = [(name, z) for name, z in (zones or {}).items() if (z.get("dwell_s") or 0) > 0]
+    total = sum(z.get("dwell_s", 0) for _, z in rows)
+    return sorted(((name, z, z.get("dwell_s", 0) / total) for name, z in rows), key=lambda r: -r[2])
+
+
+def pump_rows(bucket: dict) -> list[tuple[str, dict]]:
+    """Los surtidores con algo medido (`core.paradas.pump_stats` de cada uno), por nombre."""
+    out = [(name, pump_stats(p)) for name, p in (bucket.get("pumps") or {}).items()]
+    return sorted([(n, p) for n, p in out if p["n"] or p["obs_s"]], key=lambda kv: kv[0])
+
+
 def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict, alerts: dict | None,
-                security: dict | None = None) -> bytes:
-    """`m`: lo de `/api/metrics` (total, by_day, by_hour, by_camera); `alerts`: conteo por etiqueta de las alertas de
-    hurto (o None); `security`: plan «Violencia y acoso», {tipo («agresion», «caida»): {etiqueta: cantidad}} (o None)."""
+                security: dict | None = None, draft: bool = False) -> bytes:
+    """`m`: lo de `/api/metrics` (total, by_day, by_hour, by_camera, check, station); `alerts`: conteo por etiqueta de
+    las alertas de hurto (o None); `security`: plan «Violencia y acoso», {tipo («agresion», «caida»): {etiqueta:
+    cantidad}} (o None). `draft`: borrador interno (con la lista de lo que falta configurar; no es para el cliente).
+
+    Regla del reporte (19 dic): **solo números que no cuentan dos veces y solo de lo que está configurado**. Lo que
+    falta marcar (la entrada, la tienda, el personal) no sale con un «-» ni con instrucciones: esa parte no va, y lo
+    que falta se le dice al equipo (`check`, primera página del borrador). Las instrucciones nunca van al cliente."""
     t = m["total"]
+    check = m.get("check") or {}
+    has = check.get("has") or {}
     one_day = since == until
-    pdf = Reporte("Reporte de métricas")
+    pdf = Reporte("Reporte de métricas", draft=draft)
     pdf.alias_nb_pages()
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 20)
@@ -283,88 +336,124 @@ def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict
     pdf.cell(0, 10, latin(client), new_x="LMARGIN", new_y="NEXT")
     pdf.set_text_color(*TEXTO)
     period = f"Día {since:%d/%m/%Y}" if one_day else f"Del {since:%d/%m/%Y} al {until:%d/%m/%Y}"
-    pdf.note(f"{period} · hora del local · planes: "
-             + (", ".join(PLAN_NAMES.get(p, p) for p in plans) or "ninguno"), size=9.5)
+    pdf.note(f"{period} · hora del local · "
+             + (", ".join(PLAN_NAMES.get(p, p) for p in plans) or "sin planes"), size=9.5)
+    if draft:
+        pdf.h2("Revisión interna: lo que falta antes de mandar este reporte")
+        pdf.note("Esta página es para el equipo. El reporte del cliente sale sin esta página y sin las partes que "
+                 "todavía no se pueden medir bien.", size=9)
+        pdf.ln(1)
+        pdf.bullets([(b["text"], b.get("fix") or "") for b in check.get("blockers") or []])
+        pending = [w for w in check.get("warnings") or [] if not w.get("skipped")]
+        if pending:
+            pdf.set_font("Helvetica", "B", 10)
+            pdf.cell(0, 7, latin("Para mirar (no frena el reporte)"), new_x="LMARGIN", new_y="NEXT")
+            pdf.bullets([(w["text"] + (" " + ", ".join(w["cameras"][:8]) if w.get("cameras") else ""),
+                          w.get("fix") or "") for w in pending], size=8.5)
+        names = check.get("names") or {}
+        if names.get("cameras") or names.get("zones"):
+            pdf.set_font("Helvetica", "B", 10)
+            pdf.cell(0, 7, latin("Los nombres que va a leer el cliente"), new_x="LMARGIN", new_y="NEXT")
+            pdf.note("Cámaras: " + " · ".join(names.get("cameras") or []) + ".", size=8.5)
+            pdf.note("Zonas: " + " · ".join(names.get("zones") or []) + ".", size=8.5)
+        pdf.add_page()
     if not t.get("frames"):
         pdf.ln(4)
-        pdf.note("Todavía no hay métricas en este período: salen de las cámaras que se analizan (llegan cada 5 "
-                 "minutos).", size=10)
+        pdf.note("Todavía no hay mediciones en este período.", size=10)
 
-    zones = sorted((t.get("zones") or {}).items(), key=lambda kv: -kv[1].get("visits", 0))
+    notes: list[str] = []  # «Cómo se mide»: solo de lo que este reporte muestra
+    zones = zone_rows(t.get("zones")) if "comercio" in plans else []
     limits = m.get("zone_limits") or {}  # «demora estándar» por sector: se marca «(demora)» donde el promedio la supera
-    show_people = "comercio" in plans or ("estacion" not in plans and t.get("people"))
-    if show_people:
+    door = bool(t.get("door")) and has.get("entrance", True)
+    if "comercio" in plans and t.get("frames") and (door or zones or t.get("people_max")):
         pdf.h2("Gente")
-        if t.get("door"):
-            first = (str(t["entries"]), "Entraron",
-                     f"{t['exits']} salieron" + (f" · {t['staff']} de personal descontados" if t.get("staff") else ""))
-        elif t.get("entries"):
-            first = (str(t["entries"]), "Pasaron por la entrada", "entrando o saliendo (falta la línea de entrada)")
-        else:
-            first = ("-", "Entraron", "falta marcar la entrada en la cámara de la puerta")
-        tiles = [first,
-                 (dur(avg(t["people_dwell_s"], t["people"])), "Tiempo promedio", "en cámara, por persona"),
-                 (str(t["people_max"]), "Máximo a la vez", "personas al mismo tiempo")]
+        tiles = []
+        if door:
+            tiles.append((str(t["entries"]), "Entraron",
+                          f"{t['exits']} salieron" + (f" · {t['staff']} de personal aparte" if t.get("staff") else "")))
+            notes.append("«Entraron» cuenta a quien cruza la línea de la puerta hacia adentro, en la cámara de la "
+                         "entrada: cada persona una vez, sin sumar las demás cámaras.")
+        tiles.append((str(t["people_max"]), "Máximo a la vez", "personas juntas en una misma cámara"))
         if zones:
-            tiles.append((str(zones[0][1].get("visits", 0)), "Zona más visitada", zones[0][0]))
-        pdf.tiles(tiles)
-        # Sin «apariciones» (suma de personas de todas las cámaras): la misma persona cuenta en cada una y de nuevo si
-        # se pierde y vuelve. Cuánta gente vino lo dice la puerta.
-        if t.get("door") or t.get("entries"):
-            title = "Entraron" if t.get("door") else "Pasaron por la entrada"
-            what = "ingresos" if t.get("door") else "pasadas"
+            tiles.append((pct(zones[0][2], 1), "Sector con más gente", zones[0][0]))
+        delayed = [name for name, z, _ in zones
+                   if limits.get(name) and z.get("visits") and avg(z.get("dwell_s", 0), z["visits"]) >= limits[name]]
+        if delayed:
+            tiles.append((str(len(delayed)), "Sectores con demora" if len(delayed) != 1 else "Sector con demora",
+                          ", ".join(delayed)))
+        pdf.tiles(tiles[:4])
+        if door:
             if one_day:
                 hours = {h["hour"]: h for h in m.get("by_hour") or []}
                 lo = min(hours, default=8)
                 hi = max(hours, default=20)
-                pdf.bars(f"{title} por hora",
-                         [(f"{h:02d}", float(hours.get(h, {}).get("entries", 0))) for h in range(lo, hi + 1)], what)
+                pdf.bars("Entraron por hora",
+                         [(f"{h:02d}", float(hours.get(h, {}).get("entries", 0))) for h in range(lo, hi + 1)], "ingresos")
             else:
-                pdf.bars(f"{title} por día",
-                         [(fmt_day(d["date"]), float(d.get("entries", 0))) for d in m.get("by_day") or []], what)
-        if not one_day and m.get("by_day"):
-            pdf.table(["Día", "Entraron", "Salieron", "Tiempo promedio", "Máximo a la vez"],
-                      [[fmt_day(d["date"]), str(d.get("entries", 0)) if d.get("door") or d.get("entries") else "-",
-                        str(d.get("exits", 0)) if d.get("door") else "-",
-                        dur(avg(d.get("people_dwell_s", 0), d.get("people", 0))),
-                        str(d.get("people_max", 0))] for d in m["by_day"]],
-                      [36, 32, 32, 44, 38])
+                pdf.bars("Entraron por día",
+                         [(fmt_day(d["date"]), float(d.get("entries", 0))) for d in m.get("by_day") or []], "ingresos")
+                pdf.table(["Día", "Entraron", "Salieron", "Máximo a la vez"],
+                          [[fmt_day(d["date"]), str(d.get("entries", 0)) if d.get("door") else "-",
+                            str(d.get("exits", 0)) if d.get("door") else "-", str(d.get("people_max", 0))]
+                           for d in m["by_day"]], [46, 44, 44, 48])
         if zones:
-            pdf.h2("A dónde van")
+            pdf.h2("Dónde está la gente")
+            show_avg = bool(limits)  # el tiempo por visita solo donde se cargó una «demora estándar» para comparar
 
-            def _zrow(name, z):
-                prom = avg(z.get("dwell_s", 0), z.get("visits", 0))
-                lim = limits.get(name)
-                txt = dur(prom) + (" (demora)" if lim and z.get("visits") and prom >= lim else "")
-                return [name, ZONE_NAMES.get(z.get("type"), z.get("type") or ""), str(z.get("visits", 0)), txt]
-            pdf.table(["Zona", "Tipo", "Visitas", "Tiempo promedio"],
-                      [_zrow(name, z) for name, z in zones], [70, 40, 30, 42])
-    if "estacion" in plans:
+            def _zrow(name, z, part):
+                row = [name, ZONE_NAMES.get(z.get("type"), z.get("type") or ""), pct(part, 1)]
+                if show_avg:
+                    prom = avg(z.get("dwell_s", 0), z.get("visits", 0))
+                    lim = limits.get(name)
+                    row.append(dur(prom) + (" (demora)" if lim and z.get("visits") and prom >= lim else ""))
+                return row
+            pdf.table(["Sector", "Tipo", "Parte del tiempo"] + (["Tiempo por visita"] if show_avg else []),
+                      [_zrow(*r) for r in zones], [84, 36, 32] + ([30] if show_avg else []))
+            notes.append("«Dónde está la gente» reparte el tiempo que las personas pasaron en los sectores marcados: "
+                         "100 % es todo ese tiempo. No es una cantidad de personas."
+                         + ("" if has.get("staff", True) else " Incluye al personal del local."))
+    pumps = pump_rows(t) if "estacion" in plans else []
+    station = m.get("station") or {}
+    # los vehículos, solo si hay conteo (el de los surtidores: los cubos de antes del 19 dic no lo traen y no se muestra
+    # un «0» que no es cierto); la tienda, si está marcada
+    counted = bool(t.get("pump_vehicles") or pumps)
+    if "estacion" in plans and (counted or (has.get("shop") and t.get("shop_visits"))):
         pdf.h2("Estación de servicio")
-        pdf.tiles([(str(t["vehicles"]), "Vehículos", f"{t['pump_vehicles']} pasaron por un surtidor"),
-                   (dur(avg(t["pump_wait_s"], t["pump_wait_n"])), "Espera hasta el pistero",
-                    f"{t['pump_wait_n']} atendidos" if t["pump_wait_n"] else "necesita zona Surtidor"),
-                   (str(t["pump_unattended"]), "Sin atención", "vehículos sin que llegara nadie"),
-                   (str(t["shop_visits"]), "Bajaron a la tienda", "personas en la zona Tienda")])
-        if not one_day:
-            pdf.bars("Vehículos por día", [(fmt_day(d["date"]), float(d.get("vehicles", 0)))
+        tot = pump_stats({k: sum(p_raw.get(k, 0) for p_raw in (t.get("pumps") or {}).values())
+                          for k in ("n", "sum_s", "wait_n", "wait_s", "obs_s", "occ_s")})
+        tiles = []
+        if counted:
+            tiles += [(str(t["pump_vehicles"]), "Vehículos en los surtidores", "llegaron y pararon a cargar"),
+                      (clock(avg(t["vehicles_dwell_s"], t["pump_vehicles"])), "Tiempo en el surtidor",
+                       "promedio por vehículo")]
+        if counted and tot["wait_n"]:
+            tiles.append((clock(tot["wait_avg_s"]), "Hasta la atención (estimado)",
+                          "desde que para hasta que alguien se acerca"))
+        if has.get("shop"):
+            tiles.append((str(t["shop_visits"]), "Pasaron a la tienda", "personas por la zona de la tienda"))
+        pdf.tiles(tiles)
+        if counted and station.get("from") and date.fromisoformat(station["from"]) > since:
+            pdf.note(f"Los vehículos se cuentan desde el {date.fromisoformat(station['from']):%d/%m/%Y}.", size=9)
+        if not counted:
+            pass
+        elif one_day:
+            hours = {h["hour"]: h for h in m.get("by_hour") or []}
+            if hours:
+                pdf.bars("Vehículos por hora", [(f"{h:02d}", float(hours.get(h, {}).get("pump_vehicles", 0)))
+                                                for h in range(min(hours), max(hours) + 1)], "vehículos")
+        else:
+            pdf.bars("Vehículos por día", [(fmt_day(d["date"]), float(d.get("pump_vehicles", 0)))
                                            for d in m.get("by_day") or []], "vehículos")
-    if len(m.get("by_camera") or []) > 1:
-        pdf.h2("Por cámara")
-        est = "estacion" in plans
-
-        def people(c: dict) -> bool:  # la cámara suma gente (si el cliente mide comercio, solo las que lo miden)
-            meas = c.get("measures")
-            return meas is None or "comercio" not in plans or "comercio" in meas
-
-        def cars(c: dict) -> bool:
-            meas = c.get("measures")
-            return meas is None or "estacion" in meas
-        pdf.table(["Cámara", "Tiempo promedio", "Máximo a la vez"] + (["Vehículos"] if est else []),
-                  [[c["name"], dur(avg(c["people_dwell_s"], c["people"])) if people(c) else "-",
-                    str(c["people_max"]) if people(c) else "-"]
-                   + ([str(c["vehicles"]) if cars(c) else "-"] if est else []) for c in m["by_camera"]],
-                  [90, 44, 38] + ([22] if est else []))
+        if len(pumps) > 1 or (pumps and pumps[0][1]["occupied_pct"] is not None):
+            pdf.table(["Surtidor", "Vehículos", "Tiempo promedio", "Ocupado"],
+                      [[name, str(p["n"]), clock(p["avg_s"]),
+                        f"{dec(p['occupied_pct'], 0)} %" if p["occupied_pct"] is not None else "-"] for name, p in pumps],
+                      [80, 30, 40, 32])
+        if counted:
+            notes.append(f"Vehículos: cuenta cada vehículo que llega y se queda parado {STOP_MIN_SECONDS:g} segundos o "
+                         "más en un surtidor. No cuenta los que pasan, los estacionados ni el mismo vehículo dos veces, "
+                         "y no suma las cámaras entre sí. «Hasta la atención» es el tiempo hasta que una persona se "
+                         "acerca al vehículo: puede ser quien atiende o quien baja del auto, por eso es un estimado.")
     waits = wait_zones(t) if "comercio" in plans else []
     if waits:
         pdf.h2("Tiempo de espera")
@@ -380,11 +469,8 @@ def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict
                   [40, 17, 20, 20, 22, 24, 19, 20])
         for name, w in waits:
             if w["staffed"]:
-                pdf.note(f"{name}: con clientes esperando y nadie en su puesto (la zona de personal más cercana): "
+                pdf.note(f"{name}: con clientes esperando y nadie en su puesto: "
                          f"{minutes(w['unattended_s'])} · se fueron sin que hubiera nadie: {w['left_alone']}", size=9)
-        if not any(w["staffed"] for _, w in waits):
-            pdf.note("Para saber si había alguien para atender, marcá la zona «Personal (empleados)» (detrás del "
-                     "mostrador) en la misma cámara.")
         if not one_day:
             days = [(d["date"], wait_total(wait_zones(d))) for d in m.get("by_day") or []]
             days = [(d, w) for d, w in days if w["n"]]
@@ -395,91 +481,105 @@ def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict
                           [[fmt_day(d), str(w["n"]), clock(w["avg_s"]), clock(w["max_s"]), str(w["over5"]),
                             str(w["queue_max"])] for d, w in days],
                           [36, 24, 28, 28, 32, 34])
-    if "empleados" in plans:
+        notes.append(f"Tiempo de espera: cuánto estuvo cada cliente ({WAIT_MIN_SECONDS:g} segundos o más) en la zona de "
+                     "espera; si la zona incluye el lugar donde se atiende, incluye la atención. En una fila apretada, "
+                     "quien queda tapado por otro no se ve.")
+    posts = [(name, post_stats(p)) for name, p in (t.get("posts") or {}).items()] if "empleados" in plans else []
+    posts = sorted([(n, p) for n, p in posts if p["obs_s"]], key=lambda kv: kv[0])
+    if posts:
         pdf.h2("Empleados")
-        posts = [(name, post_stats(p)) for name, p in (t.get("posts") or {}).items()]
-        posts = sorted([(n, p) for n, p in posts if p["obs_s"]], key=lambda kv: kv[0])
-        watched = t.get("staff_obs_s") or 0.0  # segundos mirados, sumando cámaras (sin esto, máquina sin actualizar)
-        seen = (f"Empleados a la vista (por cámara): promedio {dec(t.get('staff_s', 0.0) / watched)}, máximo "
-                f"{t.get('staff_max', 0)} a la vez") if watched else ""
-        if posts:
-            pdf.table(["Puesto", "Cubierto", "Sin nadie", "Gente en el puesto (promedio)", "Máximo"],
-                      [[name, f"{dec(p['covered_pct'], 0)} %", clock(p["uncovered_s"]), dec(p["avg_people"]),
-                        str(p["max"])] for name, p in posts],
-                      [56, 24, 30, 52, 20])
-        elif m.get("by_camera") and all(isinstance(c.get("measures"), list) for c in m["by_camera"]) and not any(
-                "empleados" in c["measures"] for c in m["by_camera"]):
-            pdf.note("Ninguna cámara mide «Seguimiento de empleados» en este período.", size=9)
-        else:
-            pdf.note("Sin datos de los puestos en este período. Hace falta la zona «Personal (empleados)» en la cámara "
-                     "(detrás del mostrador, la caja por dentro) y que la máquina que la analiza esté actualizada (se "
-                     "actualiza al reiniciarla). Sin esa zona solo se reconoce como empleado a quien aparece con el "
-                     "local cerrado.", size=9)
-        if seen:
-            pdf.set_font("Helvetica", "", 9.5)
-            pdf.multi_cell(0, 5, latin(seen), new_x="LMARGIN", new_y="NEXT")
+        pdf.table(["Puesto", "Cubierto", "Sin nadie", "Gente en el puesto (promedio)", "Máximo"],
+                  [[name, f"{dec(p['covered_pct'], 0)} %", clock(p["uncovered_s"]), dec(p["avg_people"]),
+                    str(p["max"])] for name, p in posts],
+                  [56, 24, 30, 52, 20])
+        pdf.set_font("Helvetica", "", 9.5)
+        watched = t.get("staff_obs_s") or 0.0  # segundos mirados, sumando cámaras
+        if watched:
+            pdf.multi_cell(0, 5, latin(f"Empleados a la vista (por cámara): promedio {dec(t.get('staff_s', 0.0) / watched)}, "
+                                       f"máximo {t.get('staff_max', 0)} a la vez"), new_x="LMARGIN", new_y="NEXT")
         dwell = sorted(((n, v) for n, v in (t.get("staff_dwell") or {}).items() if v), key=lambda kv: -kv[1])[:6]
         if dwell:
             pdf.multi_cell(0, 5, latin("Dónde pasan el tiempo: " + " · ".join(f"{n} {clock(v)}" for n, v in dwell)),
                            new_x="LMARGIN", new_y="NEXT")
+        notes.append("Empleados: «Cubierto» es la parte del tiempo, con el local abierto, en que hubo alguien en el "
+                     "puesto. Cuenta a quien está en el puesto: no se sabe quién es quién ni se sigue a nadie de una "
+                     "cámara a otra.")
     tables = table_zones(t) if "gastronomia" in plans else []
-    if "gastronomia" in plans:
+    if tables:
         pdf.h2("Gastronomía: mesas")
-        if tables:
-            tot = table_total(tables)
-            pdf.tiles([(clock(tot["avg_s"]), "Tiempo en la mesa", f"promedio de {tot['n']} ocupaciones"),
-                       (f"{dec(tot['occupied_pct'], 0)} %" if tot["occupied_pct"] is not None else "-", "Ocupación",
-                        f"del tiempo mirado, {len(tables)} mesa{'s' if len(tables) != 1 else ''}"),
-                       (clock(tot["attend_avg_s"]), "Hasta la atención", "desde que se sientan hasta la primera visita"),
-                       (clock(tot["serve_avg_s"]), "Hasta la entrega (estimada)", "hasta la segunda visita a la mesa")])
-            pdf.table(["Mesa", "Veces", "En la mesa", "Ocupada", "Comensales", "Atención", "Entrega (est.)", "Sin atención"],
-                      [[name, str(x["n"]), clock(x["avg_s"]),
-                        f"{dec(x['occupied_pct'], 0)} %" if x["occupied_pct"] is not None else "-", dec(x["party_avg"]),
-                        clock(x["attend_avg_s"]), clock(x["serve_avg_s"]), str(x["no_visit"])] for name, x in tables],
-                      [40, 16, 22, 20, 23, 21, 25, 22])
-        else:
-            pdf.note("Sin datos de las mesas en este período. Hace falta marcar cada mesa con la zona «Mesa» (la mesa "
-                     "con sus sillas) en una cámara que mida «Gastronomía», y que la máquina que la analiza esté "
-                     "actualizada (se actualiza al reiniciarla).", size=9)
+        tot = table_total(tables)
+        pdf.tiles([(clock(tot["avg_s"]), "Tiempo en la mesa", f"promedio de {tot['n']} ocupaciones"),
+                   (f"{dec(tot['occupied_pct'], 0)} %" if tot["occupied_pct"] is not None else "-", "Ocupación",
+                    f"del tiempo mirado, {len(tables)} mesa{'s' if len(tables) != 1 else ''}"),
+                   (clock(tot["attend_avg_s"]), "Hasta la atención", "desde que se sientan hasta la primera visita"),
+                   (clock(tot["serve_avg_s"]), "Hasta la entrega (estimada)", "hasta la segunda visita a la mesa")])
+        pdf.table(["Mesa", "Veces", "En la mesa", "Ocupada", "Comensales", "Atención", "Entrega (est.)", "Sin atención"],
+                  [[name, str(x["n"]), clock(x["avg_s"]),
+                    f"{dec(x['occupied_pct'], 0)} %" if x["occupied_pct"] is not None else "-", dec(x["party_avg"]),
+                    clock(x["attend_avg_s"]), clock(x["serve_avg_s"]), str(x["no_visit"])] for name, x in tables],
+                  [40, 16, 22, 20, 23, 21, 25, 22])
+        notes.append("Mesas: una ocupación cuenta desde que un cliente lleva 10 segundos en la mesa hasta que queda "
+                     "vacía un minuto, si duró un minuto o más. «Atención» es la primera vez que alguien se acerca a "
+                     "la mesa ya ocupada y se va; «entrega» es la segunda: es una estimación.")
     if "hurto" in plans and alerts is not None:
         pdf.h2("Alertas de posible hurto")
         total = sum(alerts.values())
-        pdf.tiles([(str(total), "Alertas en el período", "indicios para revisar, no pruebas"),
-                   (str(alerts.get("hurto", 0)), LABELS["hurto"], "revisadas por una persona"),
-                   (str(alerts.get("sospechoso", 0)), LABELS["sospechoso"], ""),
-                   (str(alerts.get("sin_etiqueta", 0)), LABELS["sin_etiqueta"], "")])
+        pending = alerts.get("sin_etiqueta", 0)
+        discarded = alerts.get("normal", 0) + alerts.get("falso_positivo", 0)
+        pdf.tiles([(str(total), "Avisos del sistema", "situaciones para revisar"),
+                   (str(total - pending), "Revisados", "por una persona de nuestro equipo"),
+                   (str(discarded), "Descartados", "al revisarlos no eran hurtos"),
+                   (str(alerts.get("sospechoso", 0)), "Dudosos", "no se pudo confirmar ni descartar"),
+                   (str(alerts.get("hurto", 0)), "Confirmados", "posibles hurtos confirmados")])
+        if pending:
+            pdf.note(f"Quedan {pending} avisos sin revisar.", size=9)
+        notes.append("Alertas: el sistema avisa de movimientos que pueden ser un hurto y una persona de nuestro equipo "
+                     "revisa cada aviso. «Descartados» son los que al revisarlos resultaron actividad normal: la "
+                     "mayoría de los avisos lo son, por eso ninguno se le informa sin esa revisión.")
     if "violencia" in plans and security is not None:
         pdf.h2("Violencia y acoso")
         aggr, fall = security.get("agresion") or {}, security.get("caida") or {}
         confirmed = aggr.get("hurto", 0) + fall.get("hurto", 0)  # «1» al revisarla = el hecho pasó
+        discarded = sum(d.get("normal", 0) + d.get("falso_positivo", 0) for d in (aggr, fall))
         pdf.tiles([(str(sum(aggr.values())), "Posible violencia o acoso", "agarre, golpes o empujón"),
                    (str(sum(fall.values())), "Personas en el piso", "posible caída"),
-                   (str(confirmed), "Confirmadas", "revisadas por una persona"),
-                   (str(aggr.get("sin_etiqueta", 0) + fall.get("sin_etiqueta", 0)), LABELS["sin_etiqueta"], "")])
-    pdf.ln(3)
-    if pdf.get_y() > 255:
-        pdf.add_page()
-    pdf.note("Cómo se mide: «Entraron» cuenta a quien cruza la puerta hacia adentro en la cámara de la entrada (una sola "
-             "cámara, así nadie se cuenta dos veces). No se suma la gente de todas las cámaras: la misma persona aparece en "
-             "varias y, si sale del cuadro y vuelve, cuenta de nuevo. «A dónde van» cuenta visitas: quien vuelve a una "
-             "zona suma otra visita. Quien pisa la zona de "
-             "personal o aparece con el local cerrado no cuenta como cliente. Cada cámara suma solo lo que se le eligió "
-             "medir («-» en lo que no mide). No se reconocen caras.")
-    if waits:
-        pdf.note(f"Tiempo de espera: cuánto estuvo cada cliente ({WAIT_MIN_SECONDS:g} s o más) en la zona marcada para "
-                 "medir la espera; si la zona incluye el lugar donde se atiende, incluye la atención. En una fila "
-                 "apretada, quien queda tapado por otro no se ve.")
-    if "empleados" in plans:
-        pdf.note("Empleados: se reconocen solo por su zona («Personal», pisada 2 s o más) o por estar con el local "
-                 "cerrado; no se sabe quién es quién ni se los sigue de una cámara a otra, y quien pisa el puesto "
-                 "cuenta como «alguien en el puesto», sea o no empleado.")
-    if "violencia" in plans and security is not None:
-        pdf.note("Violencia y acoso: el sistema mira la postura de las personas (sin reconocer caras ni escuchar) y avisa "
-                 "cuando una agarra a otra y forcejean, le da golpes, la empuja, o cuando alguien queda en el piso. "
-                 "Cada aviso es un indicio que revisa una persona, no una prueba.")
-    if tables:
-        pdf.note("Mesas: una ocupación cuenta desde que un cliente lleva 10 s en la mesa hasta que queda vacía un "
-                 "minuto, si duró un minuto o más. «Atención» es la primera vez que alguien se acerca a la mesa ya "
-                 "ocupada y se va (el mozo); «entrega» es la segunda: no se ve qué lleva en la mano, así que es una "
-                 "estimación. Donde se pide en el mostrador no hay visitas.")
+                   (str(discarded), "Descartados", "al revisarlos no eran"),
+                   (str(confirmed), "Confirmados", "revisados por una persona")])
+        notes.append("Violencia y acoso: el sistema mira la postura de las personas (sin reconocer caras ni escuchar) "
+                     "y avisa cuando una agarra a otra y forcejean, le da golpes, la empuja, o cuando alguien queda en "
+                     "el piso. Cada aviso es un indicio que revisa una persona, no una prueba.")
+    cams = [c for c in m.get("by_camera") or [] if c.get("frames")]
+    if len(cams) > 1:
+        est, com = "estacion" in plans and bool(t.get("pump_vehicles")), "comercio" in plans
+
+        def meas(c: dict, plan: str) -> bool:
+            got = c.get("measures")
+            return got is None or plan in got
+        cols = ["Cámara"] + (["Entraron"] if com and door else []) + (["Máximo de personas a la vez"] if com else []) \
+            + (["Vehículos en surtidores"] if est else [])
+        if len(cols) > 1:
+            pdf.h2("Por cámara")
+            rows = []
+            for c in cams:
+                if not ((com and meas(c, "comercio")) or (est and meas(c, "estacion"))):
+                    continue  # una cámara que solo mide hurtos no tiene nada en esta tabla
+                row = [c["name"]]
+                if com and door:
+                    row.append(str(c.get("entries", 0)) if c.get("door") and meas(c, "comercio") else "-")
+                if com:
+                    row.append(str(c.get("people_max", 0)) if meas(c, "comercio") else "-")
+                if est:
+                    row.append(str(c.get("pump_vehicles", 0)) if meas(c, "estacion") and c.get("pumps") else "-")
+                rows.append(row)
+            pdf.table(cols, rows, [86] + [96 / (len(cols) - 1)] * (len(cols) - 1))
+            notes.append("En «Por cámara», «-» es lo que esa cámara no mide.")
+    if notes:
+        pdf.ln(3)
+        if pdf.get_y() > 250:
+            pdf.add_page()
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(*SUAVE)
+        pdf.cell(0, 6, latin("Cómo se mide"), new_x="LMARGIN", new_y="NEXT")
+        for n in notes + ["No se reconocen caras ni se identifica a las personas."]:
+            pdf.note(n)
     return bytes(pdf.output())

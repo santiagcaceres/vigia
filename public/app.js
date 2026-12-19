@@ -385,6 +385,15 @@ function toFixedEven(x, digits) {
 }
 /** Tiempos de espera y de los puestos: «1:20» (minutos:segundos) o, de una hora para arriba, «1 h 12 min» (como la app
  * y el PDF). Sin dato, «—». */
+const STOP_MIN_SECONDS = 20;  // como core/paradas.py: quieto menos que esto en el surtidor no es cargar
+// resumen de un surtidor (o de varios sumados), como `core.paradas.pump_stats`
+function pumpStats(p) {
+  p = p || {};
+  const n = num0(p.n), wn = num0(p.wait_n), obs = num0(p.obs_s);
+  return { n, avg_s: n ? num0(p.sum_s) / n : null, wait_n: wn, wait_avg_s: wn ? num0(p.wait_s) / wn : null,
+    unattended: num0(p.unattended), parked: num0(p.parked), static: num0(p.static), obs_s: obs,
+    occupied_pct: obs ? 100 * Math.min(num0(p.occ_s), obs) / obs : null };
+}
 const fmtClock = (s) => {
   if (s == null) return "—";
   s = Math.max(0, roundEven(s));
@@ -502,13 +511,35 @@ async function metricsView(v, clientId) {
   const theft = (stats && stats.theft) || stats;
   const tile = (n, label, hint) => `<div class="panel stat"><span class="n">${n}</span><span>${label}</span>${hint ? `<span class="muted">${hint}</span>` : ""}</div>`;
   const period = (d) => `<a class="btn small ${days === d ? "primary" : ""}" href="#/${seesAll() ? "metricas?client_id=" + clientId + "&" : "resumen?"}days=${d}">${d === 1 ? "Hoy" : d + " días"}</a>`;
-  const zones = Object.entries(t.zones || {}).sort((a, b) => b[1].visits - a[1].visits);
+  // Regla (19 dic): solo números que no cuentan dos veces y solo de lo que está configurado. Las zonas van por el
+  // TIEMPO de gente (no por «visitas»: la misma persona contaba de nuevo cada vez que el seguimiento la perdía); los
+  // vehículos, los que llegan y paran en un surtidor (no una suma de todas las cámaras). Lo que falta configurar se le
+  // dice al equipo (`m.check`), nunca al cliente.
+  const zoneTime = Object.values(t.zones || {}).reduce((a, z) => a + num0(z.dwell_s), 0);
+  const zones = Object.entries(t.zones || {}).filter(([, z]) => num0(z.dwell_s) > 0).sort((a, b) => b[1].dwell_s - a[1].dwell_s);
+  const share = (z) => (zoneTime ? Math.round(100 * num0(z.dwell_s) / zoneTime) : 0);
   // «demora estándar» por sector (segundos). Si el tiempo promedio en la zona lo supera, se marca «demora».
   const limits = m.zone_limits || {};
   const zoneDelay = (name, z) => limits[name] > 0 && z.visits && avg(z.dwell_s, z.visits) >= limits[name];
   const delayed = zones.filter(([name, z]) => zoneDelay(name, z));
   const sinDatos = !t.frames;
-  const pdf = `/api/metrics/report.pdf?days=${days}` + (seesAll() ? `&client_id=${clientId}` : "");
+  const check = m.check || {}, has = check.has || {}, station = m.station || {};
+  const blockers = check.blockers || [], warnings = (check.warnings || []).filter((w) => !w.skipped);
+  const skipped = (check.warnings || []).filter((w) => w.skipped);
+  const blocked = seesAll() && blockers.length > 0;
+  const pdf = `/api/metrics/report.pdf?days=${days}` + (seesAll() ? `&client_id=${clientId}` : "") + (blocked ? "&borrador=1" : "");
+  const pumps = Object.entries(t.pumps || {}).map(([name, x]) => [name, pumpStats(x)]).filter(([, x]) => x.n || x.obs_s).sort(byName);
+  const pumpAll = pumpStats(Object.values(t.pumps || {}).reduce((a, x) => { for (const k of ["n", "sum_s", "wait_n", "wait_s", "unattended"]) a[k] = num0(a[k]) + num0(x[k]); return a; }, {}));
+  const door = !!t.door && has.entrance !== false;
+  // la revisión, para el equipo: qué falta antes de mandarle el reporte al cliente
+  const item = (x, cls) => `<li class="${cls}"><b>${esc(x.text)}</b>${x.cameras && x.cameras.length && !x.text.includes("«") ? ` <span class="muted">${x.cameras.slice(0, 8).map(esc).join(" · ")}</span>` : ""}${x.fix ? `<br><span class="muted">${esc(x.fix)}</span>` : ""}${x.skippable && isAdmin() ? `<br><label style="display:inline-flex;gap:6px;align-items:center;margin-top:2px"><input type="checkbox" class="rskip" data-code="${esc(x.code)}" style="width:auto;margin:0"${x.skipped ? " checked" : ""}> No aplica en este cliente: ${esc((x.skip_label || "").toLowerCase())}</label>` : ""}</li>`;
+  const checkHtml = !seesAll() || !(blockers.length || warnings.length || skipped.length) ? "" : `
+    <div class="panel" style="margin:12px 0;border-left:4px solid ${blockers.length ? "var(--danger, #b02a2a)" : "var(--warn)"}">
+      <b>${blockers.length ? `Antes de mandarle este reporte al cliente falta arreglar ${blockers.length} cosa${blockers.length === 1 ? "" : "s"}` : "Para mirar antes de mandar el reporte"}</b>
+      <p class="muted note">${blockers.length ? "Mientras falte, el PDF sale solo como «borrador interno» (marcado, con esta lista en la primera página). El cliente no ve esta lista: en su reporte van solo las partes que ya se miden bien." : "Esto no frena el reporte."}</p>
+      <ul class="plain">${blockers.map((x) => item(x, "")).join("")}${warnings.map((x) => item(x, "muted-item")).join("")}${skipped.map((x) => item(x, "muted-item")).join("")}</ul>
+      ${check.names ? `<details style="margin-top:8px"><summary class="small">Los nombres que va a leer el cliente (${check.names.cameras.length} cámaras, ${check.names.zones.length} zonas)</summary><p class="muted note"><b>Cámaras:</b> ${check.names.cameras.map(esc).join(" · ")}</p><p class="muted note"><b>Zonas:</b> ${check.names.zones.map(esc).join(" · ")}</p></details>` : ""}
+    </div>`;
   // cada cámara mide los planes del cliente que le eligieron (`measures`); lo que una cámara no mide sale «—»
   // (el servidor ya no lo suma). Sin `measures` (servidor viejo), como antes.
   const showMeasures = m.by_camera.some((c) => Array.isArray(c.measures));
@@ -531,16 +562,13 @@ async function metricsView(v, clientId) {
       </div>
       <div class="panel" style="margin-top:12px"><b>Por zona</b><div class="table-wrap"><table class="nums"><thead><tr><th>Zona</th><th>Esperas</th><th>Promedio</th><th>Máximo</th><th>Más de 5 min</th><th>Más de 10 min</th><th>Fila prom.</th><th>Fila máx.</th></tr></thead>
         <tbody>${waits.map(([name, w]) => `<tr><td>${esc(name)}</td><td>${w.n}</td><td>${fmtClock(w.avg_s)}</td><td>${fmtClock(w.max_s)}</td><td>${w.over[300]}</td><td>${w.over[600]}</td><td>${fmtDec(w.queue_avg)}</td><td>${w.queue_max}</td></tr>`).join("")}</tbody></table></div>
-        ${staffed.length ? `<ul class="plain">${staffed.map(([name, w]) => `<li><b>${esc(name)}</b>: con clientes esperando y nadie en su puesto (la zona de personal más cercana): ${fmtMinutes(w.unattended_s)} · se fueron sin que hubiera nadie: ${w.left_alone}</li>`).join("")}</ul>`
-          : isAdmin() ? `<p class="muted note">Para saber si había alguien para atender, marcá en la app la zona «Personal (empleados)» (detrás del mostrador) en la misma cámara.</p>` : ""}</div>
+        ${staffed.length ? `<ul class="plain">${staffed.map(([name, w]) => `<li><b>${esc(name)}</b>: con clientes esperando y nadie en su puesto: ${fmtMinutes(w.unattended_s)} · se fueron sin que hubiera nadie: ${w.left_alone}</li>`).join("")}</ul>` : ""}</div>
       ${series.filter((x) => x.wait_avg).length > 1 ? `<div class="panel" style="margin-top:12px"><b>Espera promedio ${days === 1 ? "por hora" : "por día"}</b>${barChart(series, "wait_avg", "de espera promedio", fmtClock)}</div>` : ""}
       <p class="muted note">La espera es el tiempo de cada cliente (${WAIT_MIN_SECONDS} s o más) en la zona marcada: si la zona incluye donde se atiende, incluye la atención. En una fila apretada, quien queda tapado por otro no se ve.</p>`;
-  } else if (plans.includes("comercio") && isAdmin() && !sinDatos) {
-    waitHtml = `<p class="muted note">Sin datos de espera. Hace falta, en la app de escritorio, tildar «Medir el tiempo de espera acá» en la zona (caja, mostrador, fila) con «✎ Marcar zonas» de la cámara; que esa cámara mida «Métricas de comercio» (en «Editar»); y que la máquina que la analiza esté actualizada (se actualiza al reiniciarla).</p>`;
   }
   // empleados (plan «empleados»): puestos (zonas de personal), cuántos a la vista y dónde pasan el tiempo
   let staffHtml = "";
-  if (plans.includes("empleados")) {
+  if (plans.includes("empleados") && postZones(t).length) {
     const posts = postZones(t), watched = num0(t.staff_obs_s);  // segundos mirados, sumando cámaras (0: máquina sin actualizar)
     const dwell = Object.entries(t.staff_dwell || {}).filter(([, secs]) => num0(secs) > 0).sort((a, b) => b[1] - a[1]).slice(0, 6);
     staffHtml = `
@@ -550,29 +578,27 @@ async function metricsView(v, clientId) {
         ${watched ? tile(fmtDec(num0(t.staff_s) / watched), "Promedio a la vista", "empleados por cámara, en el tiempo mirado") : ""}
         ${posts.length === 1 ? tile(`${fmtDec(posts[0][1].covered_pct, 0)} %`, `${esc(posts[0][0])}: cubierto`, `sin nadie ${fmtClock(posts[0][1].uncovered_s)}`) : ""}
       </div>
-      ${posts.length ? `<div class="panel" style="margin-top:12px"><b>Puestos</b><div class="table-wrap"><table class="nums"><thead><tr><th>Puesto</th><th>Cubierto</th><th>Sin nadie</th><th>Gente en el puesto (promedio)</th><th>Máximo</th><th></th></tr></thead>
-        <tbody>${posts.map(([name, p]) => `<tr><td>${esc(name)}</td><td>${fmtDec(p.covered_pct, 0)} %</td><td>${fmtClock(p.uncovered_s)}</td><td>${fmtDec(p.avg_people)}</td><td>${p.max}</td><td style="width:30%"><div class="bar"><i style="width:${Math.round(p.covered_pct || 0)}%"></i></div></td></tr>`).join("")}</tbody></table></div></div>`
-        : `<p class="warn-text note">${m.by_camera.length && m.by_camera.every((c) => Array.isArray(c.measures)) && !m.by_camera.some((c) => c.measures.includes("empleados")) ? (isAdmin() ? "Ninguna cámara mide «Seguimiento de empleados»: elegilo en la app, en «Qué mide esta cámara» (Editar de la cámara)." : "Todavía no hay datos de los puestos en este período.") : isAdmin() ? NO_POSTS_TEXT : "Todavía no hay datos de los puestos en este período."}</p>`}
+      <div class="panel" style="margin-top:12px"><b>Puestos</b><div class="table-wrap"><table class="nums"><thead><tr><th>Puesto</th><th>Cubierto</th><th>Sin nadie</th><th>Gente en el puesto (promedio)</th><th>Máximo</th><th></th></tr></thead>
+        <tbody>${posts.map(([name, p]) => `<tr><td>${esc(name)}</td><td>${fmtDec(p.covered_pct, 0)} %</td><td>${fmtClock(p.uncovered_s)}</td><td>${fmtDec(p.avg_people)}</td><td>${p.max}</td><td style="width:30%"><div class="bar"><i style="width:${Math.round(p.covered_pct || 0)}%"></i></div></td></tr>`).join("")}</tbody></table></div></div>
       ${dwell.length ? `<div class="panel" style="margin-top:12px"><b>Dónde pasan el tiempo</b><div class="table-wrap"><table class="nums"><thead><tr><th>Zona</th><th>Tiempo de los empleados</th><th></th></tr></thead>
         <tbody>${dwell.map(([name, secs]) => `<tr><td>${esc(name)}</td><td>${fmtClock(secs)}</td><td style="width:40%"><div class="bar"><i style="width:${Math.round(100 * secs / dwell[0][1])}%"></i></div></td></tr>`).join("")}</tbody></table></div></div>` : ""}
-      <p class="muted note">Reconoce a los empleados solo por su zona «Personal» (pisada 2 s o más) o por el horario (con el local cerrado); no sabe quién es quién ni los sigue de una cámara a otra; quien pisa el puesto cuenta como «alguien en el puesto», sea o no empleado.</p>`;
+      <p class="muted note">«Cubierto» es la parte del tiempo, con el local abierto, en que hubo alguien en el puesto. Cuenta a quien está en el puesto: no se sabe quién es quién ni se sigue a nadie de una cámara a otra.</p>`;
   }
   // gastronomía (plan «gastronomia»): las mesas
   let tablesHtml = "";
-  if (plans.includes("gastronomia")) {
+  if (plans.includes("gastronomia") && Object.values(t.tables || {}).some((x) => num0(x.n) || num0(x.obs_s))) {
     const tables = Object.entries(t.tables || {}).map(([name, x]) => [name, tableStats(x)]).filter(([, x]) => x.n || x.obs_s).sort(byName);
     const tot = tableTotal(t);
     tablesHtml = `
       <h2>Gastronomía: mesas</h2>
-      ${tables.length ? `<div ${grid}>
+      <div ${grid}>
         ${tile(fmtClock(tot.avg_s), "Tiempo en la mesa", `promedio de ${tot.n} ocupaciones`)}
         ${tile(tot.occupied_pct == null ? "—" : `${fmtDec(tot.occupied_pct, 0)} %`, "Ocupación", `del tiempo mirado, ${tables.length} mesa${tables.length === 1 ? "" : "s"}`)}
         ${tile(fmtClock(tot.attend_avg_s), "Hasta la atención", "desde que se sientan hasta que se acerca el mozo")}
         ${tile(fmtClock(tot.serve_avg_s), "Hasta la entrega (estimada)", "hasta la segunda visita a la mesa")}
       </div>
       <div class="panel" style="margin-top:12px"><b>Por mesa</b><div class="table-wrap"><table class="nums"><thead><tr><th>Mesa</th><th>Veces</th><th>En la mesa</th><th>Ocupada</th><th>Comensales</th><th>Atención</th><th>Entrega (est.)</th><th>Sin atención</th></tr></thead>
-        <tbody>${tables.map(([name, x]) => `<tr><td>${esc(name)}</td><td>${x.n}</td><td>${fmtClock(x.avg_s)}</td><td>${x.occupied_pct == null ? "—" : fmtDec(x.occupied_pct, 0) + " %"}</td><td>${fmtDec(x.party_avg)}</td><td>${fmtClock(x.attend_avg_s)}</td><td>${fmtClock(x.serve_avg_s)}</td><td>${x.no_visit}</td></tr>`).join("")}</tbody></table></div></div>`
-        : `<p class="warn-text note">Sin datos de las mesas en este período.${isAdmin() ? " Hace falta marcar cada mesa con la zona «Mesa» (en la app, «✎ Marcar zonas») en una cámara que mida «Gastronomía»." : ""}</p>`}
+        <tbody>${tables.map(([name, x]) => `<tr><td>${esc(name)}</td><td>${x.n}</td><td>${fmtClock(x.avg_s)}</td><td>${x.occupied_pct == null ? "—" : fmtDec(x.occupied_pct, 0) + " %"}</td><td>${fmtDec(x.party_avg)}</td><td>${fmtClock(x.attend_avg_s)}</td><td>${fmtClock(x.serve_avg_s)}</td><td>${x.no_visit}</td></tr>`).join("")}</tbody></table></div></div>
       <p class="muted note">Una ocupación va desde que un cliente lleva 10 s en la mesa hasta que queda vacía un minuto. «Atención» es la primera vez que alguien se acerca a la mesa ya ocupada (el mozo); «entrega» es la segunda: no se ve qué lleva en la mano, es una estimación.</p>`;
   }
   // «Por cámara»: la espera y los puestos de cada una, si hay (con «—» donde la cámara no mide ese plan)
@@ -585,47 +611,52 @@ async function metricsView(v, clientId) {
     <div class="row"><h1>${seesAll() ? "Métricas" : `Resumen de ${esc(client.name)}`}</h1>
       ${seesAll() ? `<select id="m-client" class="inline-select">${options(S.clients.map((c) => [c.id, c.name]), clientId)}</select>` : ""}
       <span class="spacer"></span>${period(1)}${period(7)}${period(30)}
-      <a class="btn small" href="${pdf}" download title="El reporte de este período en PDF, para guardarlo o mandarlo">⬇ Descargar PDF</a></div>
+      <a class="btn small" href="${pdf}" download title="${blocked ? "Sale marcado como borrador interno: falta configurar (ver la lista)" : "El reporte de este período en PDF, para guardarlo o mandarlo"}">${blocked ? "⬇ Borrador interno (PDF)" : "⬇ Descargar PDF"}</a></div>
     <p class="muted">${days === 1 ? `Hoy, ${fmtFull(m.until)}` : `Del ${fmtFull(m.since)} al ${fmtFull(m.until)}`} · hora del local · planes: ${plans.map((p) => esc(PLAN_NAMES[p] || p)).join(", ") || "ninguno"}</p>
-    ${sinDatos ? `<div class="empty">Todavía no hay métricas en este período. Se generan mientras la PC central analiza las cámaras en modo "En vivo" (se envían cada 5 minutos).</div>` : ""}
-    ${plans.includes("comercio") || (!plans.includes("estacion") && t.people) ? `
+    ${checkHtml}
+    ${sinDatos ? `<div class="empty">Todavía no hay mediciones en este período.</div>` : ""}
+    ${plans.includes("comercio") && !sinDatos ? `
       <h2>Gente</h2>
       <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
-        ${t.door ? tile(t.entries, "Entraron", `${t.exits} salieron${t.staff ? ` · ${t.staff} de personal descontados` : ""}`)
-          : t.entries ? tile(t.entries, "Pasaron por la entrada", "entrando o saliendo: falta marcar la línea de entrada")
-          : tile("—", "Entraron", seesAll() ? "falta marcar la línea de entrada en la cámara de la puerta" : "todavía no se cuenta la puerta")}
-        ${tile(fmtDur(avg(t.people_dwell_s, t.people)), "Tiempo promedio en cámara", "")}
-        ${tile(t.people_max, "Máximo al mismo tiempo", "")}
-        ${zones.length ? tile(esc(zones[0][0]), "Zona más visitada", `${zones[0][1].visits} visitas`) : ""}
+        ${door ? tile(t.entries, "Entraron", `${t.exits} salieron${t.staff ? ` · ${t.staff} de personal aparte` : ""}`) : ""}
+        ${tile(t.people_max, "Máximo a la vez", "personas juntas en una misma cámara")}
+        ${zones.length ? tile(`${share(zones[0][1])} %`, "Sector con más gente", esc(zones[0][0])) : ""}
         ${delayed.length ? `<div class="panel stat"><span class="n" style="color:var(--warn)">${delayed.length}</span><span>${delayed.length === 1 ? "Sector con demora" : "Sectores con demora"}</span><span class="muted">${delayed.map(([n]) => esc(n)).join(", ")}</span></div>` : ""}
       </div>
-      ${t.door || t.entries ? `<div class="panel" style="margin-top:12px"><b>${t.door ? "Entraron" : "Pasaron por la entrada"} ${days === 1 ? "por hora" : "por día"}</b>${barChart(days === 1 ? m.by_hour : m.by_day, "entries", t.door ? "entraron" : "pasaron")}</div>` : ""}
-      ${zones.length ? `<div class="panel" style="margin-top:12px"><b>A dónde van</b><div class="table-wrap"><table><thead><tr><th>Zona</th><th>Tipo</th><th>Visitas</th><th>Tiempo promedio</th><th>Demora estándar</th><th></th></tr></thead>
-        <tbody>${zones.map(([name, z]) => { const d = zoneDelay(name, z); return `<tr><td>${esc(name)}</td><td>${esc(ZONE_NAMES[z.type] || z.type)}</td><td>${z.visits}</td><td>${fmtDur(avg(z.dwell_s, z.visits))}${d ? ` <span class="warn-text">⚠ demora</span>` : ""}</td><td>${isAdmin() ? `<input class="zlimit" data-zone="${esc(name)}" value="${limits[name] > 0 ? fmtMinSec(limits[name]) : ""}" placeholder="mm:ss" style="width:70px">` : limits[name] > 0 ? fmtClock(limits[name]) : `<span class="muted">—</span>`}</td><td style="width:30%"><div class="bar"><i style="width:${Math.round(100 * z.visits / Math.max(1, zones[0][1].visits))}%"></i></div></td></tr>`; }).join("")}</tbody></table></div>
-        ${isAdmin() ? `<div class="row" style="margin-top:8px"><button id="save-zlimits" class="btn small primary">Guardar demoras</button><span class="muted small" style="margin-left:10px">Poné cuánto es lo normal en cada sector (mm:ss). Si el promedio lo supera, el cliente ve «⚠ demora» acá y en su resumen.</span></div>` : ""}</div>` : ""}` : ""}
+      ${door ? `<div class="panel" style="margin-top:12px"><b>Entraron ${days === 1 ? "por hora" : "por día"}</b>${barChart(days === 1 ? m.by_hour : m.by_day, "entries", "entraron")}</div>` : ""}
+      ${zones.length ? `<div class="panel" style="margin-top:12px"><b>Dónde está la gente</b><div class="table-wrap"><table><thead><tr><th>Sector</th><th>Tipo</th><th>Parte del tiempo</th><th></th>${isAdmin() || Object.keys(limits).length ? "<th>Tiempo por visita</th><th>Demora estándar</th>" : ""}</tr></thead>
+        <tbody>${zones.map(([name, z]) => { const d = zoneDelay(name, z); return `<tr><td>${esc(name)}</td><td>${esc(ZONE_NAMES[z.type] || z.type)}</td><td>${share(z)} %</td><td style="width:30%"><div class="bar"><i style="width:${Math.round(100 * z.dwell_s / Math.max(1, zones[0][1].dwell_s))}%"></i></div></td>${isAdmin() || Object.keys(limits).length ? `<td>${fmtDur(avg(z.dwell_s, z.visits))}${d ? ` <span class="warn-text">⚠ demora</span>` : ""}</td><td>${isAdmin() ? `<input class="zlimit" data-zone="${esc(name)}" value="${limits[name] > 0 ? fmtMinSec(limits[name]) : ""}" placeholder="mm:ss" style="width:70px">` : limits[name] > 0 ? fmtClock(limits[name]) : `<span class="muted">—</span>`}</td>` : ""}</tr>`; }).join("")}</tbody></table></div>
+        <p class="muted note">Reparte el tiempo que las personas pasaron en los sectores marcados (100 % es todo ese tiempo): no es una cantidad de personas.${has.staff === false ? " Incluye al personal del local." : ""}</p>
+        ${isAdmin() ? `<div class="row" style="margin-top:8px"><button id="save-zlimits" class="btn small primary">Guardar demoras</button><span class="muted small" style="margin-left:10px">Poné cuánto es lo normal en cada sector (mm:ss). Si el tiempo por visita lo supera, el cliente ve «⚠ demora» acá y en su resumen. (El tiempo por visita es aproximado: si el seguimiento pierde a la persona, la visita se parte en dos.)</span></div>` : ""}</div>` : ""}` : ""}
     ${waitHtml}
-    ${plans.includes("estacion") ? `
+    ${plans.includes("estacion") && !sinDatos ? `
       <h2>Estación de servicio</h2>
+      ${t.pump_vehicles || pumps.length ? `
       <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
-        ${tile(t.vehicles, "Vehículos que llegaron", `${t.pump_vehicles} pasaron por un surtidor`)}
-        ${tile(fmtDur(avg(t.vehicles_dwell_s, t.vehicles)), "Tiempo promedio en la estación", "")}
-        ${tile(t.pump_wait_n ? fmtDur(avg(t.pump_wait_s, t.pump_wait_n)) : "—", "Espera hasta el pistero", t.pump_wait_n ? `${t.pump_wait_n} atendidos` : "necesita zona Surtidor")}
-        ${tile(t.pump_unattended, "Se fueron sin atención", "vehículos en el surtidor sin que llegara nadie")}
-        ${tile(t.shop_visits, "Bajaron a la tienda", "personas que entraron a la zona Tienda")}
-        ${tile(t.vehicles_max, "Máximo de vehículos a la vez", "")}
+        ${tile(t.pump_vehicles, "Vehículos en los surtidores", "llegaron y pararon a cargar")}
+        ${tile(t.pump_vehicles ? fmtClock(avg(t.vehicles_dwell_s, t.pump_vehicles)) : "—", "Tiempo en el surtidor", "promedio por vehículo")}
+        ${pumpAll.wait_n ? tile(fmtClock(pumpAll.wait_avg_s), "Hasta la atención (estimado)", "desde que para hasta que alguien se acerca") : ""}
+        ${has.shop ? tile(t.shop_visits, "Pasaron a la tienda", "personas por la zona de la tienda") : ""}
+        ${seesAll() ? tile(pumpAll.unattended, "Sin que se acercara nadie", "solo para el equipo: todavía sin comprobar con un conteo a mano") : ""}
       </div>
-      <div class="panel" style="margin-top:12px"><b>${days === 1 ? "Vehículos por hora" : "Vehículos por día"}</b>${barChart(days === 1 ? m.by_hour : m.by_day, "vehicles", "vehículos")}</div>
-      ${!plans.includes("comercio") ? `<div class="panel" style="margin-top:12px"><b>Personas</b> promedio ${fmtDur(avg(t.people_dwell_s, t.people))} en cámara · máximo ${t.people_max} al mismo tiempo</div>` : ""}` : ""}
+      ${station.from && station.from > m.since ? `<p class="muted note">Los vehículos se cuentan desde el ${fmtFull(station.from)}.</p>` : ""}
+      <div class="panel" style="margin-top:12px"><b>${days === 1 ? "Vehículos por hora" : "Vehículos por día"}</b>${barChart(days === 1 ? m.by_hour : m.by_day, "pump_vehicles", "vehículos")}</div>
+      ${pumps.length ? `<div class="panel" style="margin-top:12px"><b>Por surtidor</b><div class="table-wrap"><table class="nums"><thead><tr><th>Surtidor</th><th>Vehículos</th><th>Tiempo promedio</th><th>Ocupado</th>${seesAll() ? "<th>Estacionados (no cuentan)</th>" : ""}</tr></thead>
+        <tbody>${pumps.map(([name, x]) => `<tr><td>${esc(name)}</td><td>${x.n}</td><td>${fmtClock(x.avg_s)}</td><td>${x.occupied_pct == null ? "—" : fmtDec(x.occupied_pct, 0) + " %"}</td>${seesAll() ? `<td>${x.parked + x.static}</td>` : ""}</tr>`).join("")}</tbody></table></div></div>` : ""}
+      <p class="muted note">Cuenta cada vehículo que llega y se queda parado ${STOP_MIN_SECONDS} segundos o más en un surtidor. No cuenta los que pasan, los estacionados ni el mismo vehículo dos veces, y no suma las cámaras entre sí. «Hasta la atención» es hasta que una persona se acerca al vehículo (el pistero o quien baja del auto): es un estimado.</p>`
+      : `<p class="muted note">${seesAll() ? (station.old ? "En este período los vehículos estaban contados con el método anterior (un vehículo cada vez que el seguimiento cambiaba de número, sumando todas las cámaras): esos números no se muestran. " : "") + (has.pump === false ? "Falta marcar los surtidores." : "El conteo nuevo (vehículos que llegan y paran en un surtidor) empieza cuando las máquinas se actualizan.") : "Todavía no hay conteo de vehículos en este período."}</p>`}` : ""}
     ${staffHtml}
     ${tablesHtml}
     ${plans.includes("hurto") && stats ? `
       <h2>Alertas de hurto</h2>
       <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
-        ${tile(theft.total, "Alertas en el período", "")}
-        ${tile(theft.by_label.hurto || 0, "Confirmadas como hurto", "")}
-        ${tile(theft.by_label.sospechoso || 0, "Sospechosas", "")}
-        ${tile(theft.by_label.sin_etiqueta || 0, "Sin revisar todavía", "")}
+        ${tile(theft.total, "Avisos del sistema", "situaciones para revisar")}
+        ${tile(theft.total - (theft.by_label.sin_etiqueta || 0), "Revisados", "por una persona de nuestro equipo")}
+        ${tile((theft.by_label.normal || 0) + (theft.by_label.falso_positivo || 0), "Descartados", "al revisarlos no eran hurtos")}
+        ${tile(theft.by_label.sospechoso || 0, "Dudosos", "no se pudo confirmar ni descartar")}
+        ${tile(theft.by_label.hurto || 0, "Confirmados", "posibles hurtos confirmados")}
       </div>
+      <p class="muted note">El sistema avisa de movimientos que pueden ser un hurto y una persona de nuestro equipo revisa cada aviso. La mayoría resulta actividad normal y se descarta: por eso ninguno se informa sin esa revisión.${theft.by_label.sin_etiqueta ? ` Quedan ${theft.by_label.sin_etiqueta} sin revisar.` : ""}</p>
       ${seesAll() ? "" : `<p><a class="btn" href="#/alertas?client_id=${clientId}">Ver las alertas</a></p>`}` : ""}
     ${plans.includes("violencia") && stats && stats.security ? `
       <h2>Violencia y acoso</h2>
@@ -637,11 +668,15 @@ async function metricsView(v, clientId) {
       </div>
       <p class="muted small">Mira la postura de las personas (no reconoce caras ni escucha). Cada aviso es un indicio que revisa una persona, no una prueba.</p>
       ${seesAll() || plans.includes("hurto") ? "" : `<p><a class="btn" href="#/alertas?client_id=${clientId}">Ver las alertas</a></p>`}` : ""}
-    ${m.by_camera.length > 1 ? `<div class="panel" style="margin-top:12px"><b>Por cámara</b><div class="table-wrap"><table class="nums"><thead><tr><th>Cámara</th>${showMeasures ? "<th>Mide</th>" : ""}<th>Tiempo promedio</th>${plans.includes("estacion") ? "<th>Vehículos</th>" : ""}<th>Máximo a la vez</th>${showWait ? "<th>Espera prom.</th>" : ""}${showPosts ? "<th>Puesto cubierto</th>" : ""}</tr></thead>
-      <tbody>${m.by_camera.map((c) => { const people = measures(c, "comercio"), cars = measures(c, "estacion"); return `<tr><td>${esc(c.name)}</td>${showMeasures ? `<td>${(c.measures || []).map((p) => esc(PLAN_SHORT[p] || p)).join(" · ") || "—"}</td>` : ""}<td>${people ? fmtDur(avg(c.people_dwell_s, c.people)) : "—"}</td>${plans.includes("estacion") ? `<td>${cars ? c.vehicles : "—"}</td>` : ""}<td>${people ? c.people_max : "—"}</td>${showWait ? `<td>${camWait(c)}</td>` : ""}${showPosts ? `<td>${camPosts(c)}</td>` : ""}</tr>`; }).join("")}</tbody></table></div></div>` : ""}
-    <p class="muted small" style="margin-top:18px">Cómo se mide: "Entraron" cuenta a quien cruza la puerta hacia adentro en la cámara de la entrada (una sola cámara, así nadie se cuenta dos veces). No se muestra una suma de personas de todas las cámaras: la misma persona aparece en varias y, si sale del cuadro y vuelve, cuenta de nuevo. "A dónde van" cuenta visitas: quien vuelve a una zona suma otra visita. Personal: quien pisa la zona de empleados (detrás del mostrador, depósito) o aparece con el local cerrado no cuenta como cliente; los demás empleados sí. No reconoce caras. "Espera hasta el pistero" es el tiempo desde que el vehículo entra a la zona Surtidor hasta que una persona pisa esa misma zona. Cada cámara suma solo lo que mide (por ejemplo, la de afuera la estación y la de adentro la gente del comercio).</p>`;
+    ${m.by_camera.length > 1 ? `<div class="panel" style="margin-top:12px"><b>Por cámara</b><div class="table-wrap"><table class="nums"><thead><tr><th>Cámara</th>${showMeasures && seesAll() ? "<th>Mide</th>" : ""}${plans.includes("comercio") && door ? "<th>Entraron</th>" : ""}${plans.includes("comercio") ? "<th>Máximo de personas a la vez</th>" : ""}${plans.includes("estacion") ? "<th>Vehículos en surtidores</th>" : ""}${showWait ? "<th>Espera prom.</th>" : ""}${showPosts ? "<th>Puesto cubierto</th>" : ""}</tr></thead>
+      <tbody>${m.by_camera.filter((c) => c.frames).map((c) => { const people = measures(c, "comercio"), cars = measures(c, "estacion") && Object.keys(c.pumps || {}).length; return `<tr><td>${esc(c.name)}</td>${showMeasures && seesAll() ? `<td>${(c.measures || []).map((p) => esc(PLAN_SHORT[p] || p)).join(" · ") || "—"}</td>` : ""}${plans.includes("comercio") && door ? `<td>${people && c.door ? c.entries : "—"}</td>` : ""}${plans.includes("comercio") ? `<td>${people ? c.people_max : "—"}</td>` : ""}${plans.includes("estacion") ? `<td>${cars ? c.pump_vehicles : "—"}</td>` : ""}${showWait ? `<td>${camWait(c)}</td>` : ""}${showPosts ? `<td>${camPosts(c)}</td>` : ""}</tr>`; }).join("")}</tbody></table></div></div>` : ""}
+    <p class="muted small" style="margin-top:18px">Cómo se mide: ${door && plans.includes("comercio") ? "«Entraron» cuenta a quien cruza la línea de la puerta hacia adentro, en la cámara de la entrada: cada persona una vez, sin sumar las demás cámaras. " : ""}No se muestran sumas de personas ni de vehículos de todas las cámaras: lo mismo se ve desde varias.${m.by_camera.length > 1 ? " En «Por cámara», «—» es lo que esa cámara no mide." : ""} No se reconocen caras ni se identifica a las personas.</p>`;
   const sel = $("#m-client", v);
   if (sel) sel.addEventListener("change", () => { location.hash = `#/metricas?client_id=${sel.value}&days=${days}`; });
+  $$(".rskip", v).forEach((box) => box.addEventListener("change", async () => {  // «no aplica» (solo admin)
+    const codes = $$(".rskip", v).filter((b) => b.checked).map((b) => b.dataset.code);
+    try { await api("PUT", `/api/clients/${clientId}/report-skip`, { codes }); toast("Guardado"); route(); } catch (e) { box.checked = !box.checked; fail(e); }
+  }));
   const saveZ = $("#save-zlimits", v);  // «demora estándar» por sector (solo admin)
   if (saveZ) saveZ.addEventListener("click", async () => {
     const out = {};

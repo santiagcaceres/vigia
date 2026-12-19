@@ -167,7 +167,7 @@ def test_plan_gastronomia_de_punta_a_punta_en_el_servidor(app):
     text = a.get("/api/metrics/export", params={"client_id": cid, "desde": day, "hasta": day}).text.lstrip("﻿")
     row = list(csv.DictReader(io.StringIO(text), delimiter=";"))[0]
     assert [row[h] for h in TABLE_CSV_HEAD] == ["4", "30,0", "75", "2,5", "3,0", "15,0", "1"]
-    pdf = a.get("/api/metrics/report.pdf", params={"client_id": cid, "days": 1})
+    pdf = a.get("/api/metrics/report.pdf", params={"borrador": 1, "client_id": cid, "days": 1})
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
     pypdf = pytest.importorskip("pypdf")
     words = " ".join("".join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf.content)).pages).split())

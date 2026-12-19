@@ -30,28 +30,37 @@ def test_colector_cuenta_personas_destinos_y_espera_del_pistero():
     wall0 = datetime(2026, 10, 22, 10, 0, 0)
     ts = 0.0
     # persona 1: entra por la entrada (0-3 s), va a la góndola (3-13 s) y se va. 2 cuadros por segundo.
-    # vehículo 7: llega al surtidor en el segundo 5; la persona 2 (pistero) llega al surtidor en el 11.
-    for i in range(40):
+    # vehículo 7: llega andando al surtidor (segundos 5 a 8), carga hasta el 40 y se va; la persona 2 (el pistero) se
+    # le acerca en el segundo 11.
+    for i in range(100):
         ts = i / 2
         tracks = []
         if ts < 13:
             y = 100 if ts < 3 else 600
             tracks.append(person(1, 200, y, 0.0, ts))
-        if 5 <= ts < 18:
-            tracks.append(person(7, 750, 600, 5.0, ts, label="vehiculo"))
-        if 11 <= ts < 18:
-            tracks.append(person(2, 700, 700, 11.0, ts))
+        if 5 <= ts < 44:
+            x = 750 if 8 <= ts < 40 else (550 + (ts - 5) * 66 if ts < 8 else 750 + (ts - 40) * 60)
+            y = 600 if ts < 40 else 600 + (ts - 40) * 90
+            tracks.append(Track(7, (x - 100, y - 120, x + 100, y), "vehiculo", 5.0, ts, hits=10,
+                                first_bbox=(450, 480, 650, 600)))
+        if 11 <= ts < 30:
+            tracks.append(person(2, 700, 620, 11.0, ts))
         m.update(tracks, ts, (W, H), wall0 + timedelta(seconds=ts))
     out = m.close()
     assert len(out) == 1 and out[0]["bucket_start"] == "2026-10-22T10:00:00"
     d = out[0]["data"]
-    assert d["people"] == 2 and d["entries"] == 1 and d["vehicles"] == 1
-    assert d["people_max"] == 2 and d["vehicles_max"] == 1
-    assert 12 <= d["people_dwell_s"] <= 20  # 13 s de la persona 1 + ~7 s del pistero
+    assert d["people"] == 2 and d["entries"] == 1
+    assert d["people_max"] == 2
+    assert 29 <= d["people_dwell_s"] <= 34  # 13 s de la persona 1 + 19 s del pistero
     assert d["zones"]["gondola"]["visits"] == 1 and 9 <= d["zones"]["gondola"]["dwell_s"] <= 11
     assert d["zones"]["entrada"]["visits"] == 1
-    assert d["pump_vehicles"] == 1 and d["pump_wait_n"] == 1 and 5.5 <= d["pump_wait_s"] <= 6.5
+    # el vehículo: una parada en el surtidor (llegó, estuvo quieto ~32 s y alguien se le acercó a los ~6 s de llegar)
+    assert d["veh_v"] == 2 and d["vehicles"] == 1 and d["pump_vehicles"] == 1 and d["vehicles_max"] == 1
+    assert 28 <= d["vehicles_dwell_s"] <= 36
+    assert d["pump_wait_n"] == 1 and 4 <= d["pump_wait_s"] <= 8
     assert d["pump_unattended"] == 0 and d["shop_visits"] == 0
+    pump = d["pumps"]["surtidor 1"]
+    assert pump["n"] == 1 and pump["wait_n"] == 1 and pump["parked"] == 0 and pump["occ_s"] > 20
     # visitas cortas (ruido) no cuentan
     m2 = MetricsCollector(ZONES)
     m2.update([person(1, 200, 600, 0.0, 0.0)], 0.0, (W, H), wall0)
@@ -90,7 +99,7 @@ def test_planes_carga_y_consulta_de_metricas(app):
         # los cubos van en hora del local (Montevideo), no en la de la máquina que corre las pruebas
         today = datetime.now(ZoneInfo("America/Montevideo")).replace(minute=0, second=0, microsecond=0, tzinfo=None)
         b1 = {"camera_id": cam["id"], "bucket_start": today.isoformat(),
-              "data": {"people": 5, "people_dwell_s": 100, "people_max": 2, "vehicles": 3, "pump_vehicles": 2,
+              "data": {"veh_v": 2, "people": 5, "people_dwell_s": 100, "people_max": 2, "vehicles": 3, "pump_vehicles": 2,
                        "pump_wait_s": 30, "pump_wait_n": 2, "shop_visits": 1,
                        "zones": {"tienda": {"type": "shop", "visits": 1, "dwell_s": 40}}}}
         r = c.post("/api/agent/metrics", json={"buckets": [b1]}, headers=h).json()
@@ -98,7 +107,7 @@ def test_planes_carga_y_consulta_de_metricas(app):
         # reenvío del mismo cubo: reemplaza, no duplica
         b1["data"]["people"] = 6
         c.post("/api/agent/metrics", json={"buckets": [b1]}, headers=h)
-        b2 = {**b1, "bucket_start": (today - timedelta(hours=1)).isoformat(), "data": {"people": 4, "vehicles": 1}}
+        b2 = {**b1, "bucket_start": (today - timedelta(hours=1)).isoformat(), "data": {"veh_v": 2, "people": 4, "vehicles": 1}}
         c.post("/api/agent/metrics", json={"buckets": [b2]}, headers=h)
         m = c.get("/api/metrics", params={"client_id": cid, "days": 1}).json()
         assert m["plans"] == ["comercio", "estacion"] and m["total"]["people"] == 10 and m["total"]["vehicles"] == 4
@@ -338,14 +347,14 @@ def test_reporte_de_metricas_en_pdf_para_todos_los_usuarios(app):
              "data": {**empty_bucket(), "people": 10 + d, "people_dwell_s": 600, "people_max": 3, "entries": 7 + d,
                       "exits": 6, "door": 1, "frames": 100,
                       "zones": {"Góndola": {"type": "shelf", "visits": 4, "dwell_s": 120}}}} for d in range(3)]})
-        r = c.get("/api/metrics/report.pdf", params={"client_id": cid, "days": 7})
+        r = c.get("/api/metrics/report.pdf", params={"borrador": 1, "client_id": cid, "days": 7})
         assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
         assert r.content.startswith(b"%PDF") and len(r.content) > 2000
         assert "metricas_Kiosco_Centro_" in r.headers["content-disposition"]
-        one = c.get("/api/metrics/report.pdf", params={"client_id": cid, "desde": now.strftime("%Y-%m-%d"),
+        one = c.get("/api/metrics/report.pdf", params={"borrador": 1, "client_id": cid, "desde": now.strftime("%Y-%m-%d"),
                                                        "hasta": now.strftime("%Y-%m-%d")})
         assert one.status_code == 200 and one.content.startswith(b"%PDF")
-        assert c.get("/api/metrics/report.pdf", params={"client_id": cid, "desde": "28-10-2026"}).status_code == 422
+        assert c.get("/api/metrics/report.pdf", params={"borrador": 1, "client_id": cid, "desde": "28-10-2026"}).status_code == 422
         assert c.get("/api/metrics/report.pdf").status_code == 422  # el personal tiene que elegir el cliente
         # un cliente: el de su local sí, otro no
         c.post("/api/users", json={"username": "kiosco", "password": "clave-kiosco-1", "role": "cliente", "client_id": cid})
@@ -353,7 +362,7 @@ def test_reporte_de_metricas_en_pdf_para_todos_los_usuarios(app):
         u.post("/api/login", json={"username": "kiosco", "password": "clave-kiosco-1"})
         assert u.get("/api/metrics/report.pdf", params={"days": 30}).content.startswith(b"%PDF")
         otro = c.post("/api/clients", json={"name": "Otro"}).json()["id"]
-        assert u.get("/api/metrics/report.pdf", params={"client_id": otro}).status_code == 403
+        assert u.get("/api/metrics/report.pdf", params={"borrador": 1, "client_id": otro}).status_code == 403
 
 
 def test_demora_estandar_por_sector(app):
@@ -399,7 +408,7 @@ def test_demora_estandar_por_sector(app):
         assert c.put(f"/api/clients/{cid}/zone-limits", json={"limits": {"X": "inf"}}).status_code == 422
         assert c.get("/api/metrics", params={"client_id": cid}).json()["zone_limits"] == {"Pasillo": 120.0}  # sigue igual
         # el reporte en PDF sigue saliendo (con la marca «(demora)» en «A dónde van»)
-        assert c.get("/api/metrics/report.pdf", params={"client_id": cid, "days": 1}).content.startswith(b"%PDF")
+        assert c.get("/api/metrics/report.pdf", params={"borrador": 1, "client_id": cid, "days": 1}).content.startswith(b"%PDF")
         # un operador también puede fijarlos; un cliente no
         c.post("/api/users", json={"username": "lucia", "password": "clave-lucia-123", "role": "entrenador"})
         op = TestClient(app)

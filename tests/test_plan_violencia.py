@@ -133,7 +133,7 @@ def test_el_pdf_y_las_estadisticas_separan_hurtos_de_agresiones(app):
         assert st["theft"] == {"total": 2, "by_label": {"hurto": 1, "sin_etiqueta": 1}}
         assert st["security"]["by_type"] == {"agresion": 1, "caida": 1}
         assert st["security"]["by_label"] == {"hurto": 1, "sin_etiqueta": 1}
-        r = a.get(f"/api/metrics/report.pdf?client_id={cid}&days=1")
+        r = a.get(f"/api/metrics/report.pdf?client_id={cid}&borrador=1&days=1")
         assert r.status_code == 200 and r.content.startswith(b"%PDF")
 
 
