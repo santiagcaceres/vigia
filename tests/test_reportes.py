@@ -376,3 +376,70 @@ def test_las_metricas_de_la_app_muestran_los_vehiculos_de_los_surtidores():
     old = merge_bucket(empty_bucket(), {"frames": 5})
     text = of.metrics_text(client, {"total": old, "by_camera": []}, {"total": old, "by_camera": [], "by_day": []})
     assert "Vehículos: todavía sin conteo" in text
+
+
+def test_el_pdf_de_la_app_ofrece_el_borrador_si_falta_configurar(tmp_path, monkeypatch):
+    """«⬇ PDF de métricas» de un cliente sin terminar de configurar: el servidor responde 409; la app muestra qué falta
+    y, si se acepta, baja el borrador interno con otro nombre de archivo."""
+    import types
+
+    of = pytest.importorskip("agent.oficina")
+    asked, calls, opened = [], [], []
+    check = {"ok": False, "blockers": [{"code": "sin_entrada", "text": "Falta marcar la entrada: sin eso no se sabe "
+                                                                       "cuánta gente entró al local.", "fix": "…"}]}
+
+    def get(path, **params):
+        calls.append((path, {k: v for k, v in params.items() if v is not None}))
+        if path.endswith("/report-check"):
+            return check
+        if not params.get("borrador"):
+            raise of.ApiError("No se puede sacar el reporte de Mayorista todavía. Falta: …", 409)
+        return b"%PDF-1.4 borrador"
+
+    def run(fn, done=None, fail=None):  # (como `Bg`, pero en el momento)
+        try:
+            res = fn()
+        except Exception as exc:  # noqa: BLE001
+            return fail(exc) if fail else None
+        if done:
+            done(res)
+
+    def askyesno(_title, text, **_k):
+        asked.append(text)
+        return "BORRADOR INTERNO" in text  # sí al borrador, no a «¿abrirlo ahora?»
+
+    o = of.Oficina.__new__(of.Oficina)
+    o.v = types.SimpleNamespace(root=None)
+    o.mb = types.SimpleNamespace(askyesno=askyesno, showerror=lambda *a, **k: asked.append("ERROR " + str(a[1])))
+    o.bg = types.SimpleNamespace(run=run)
+    o.api = types.SimpleNamespace(get=get)
+    monkeypatch.setattr(of, "open_file", opened.append)
+    from datetime import date
+    path = tmp_path / "metricas_Mayorista_2026-12-13_a_2026-12-19.pdf"
+    o.fetch_report({"id": 14, "name": "Mayorista"}, date(2026, 12, 13), date(2026, 12, 19), str(path))
+    assert not path.exists()  # el reporte «bueno» no se guardó
+    draft = tmp_path / ("BORRADOR_" + path.name)
+    assert draft.read_bytes().startswith(b"%PDF")
+    assert "todavía no se le puede mandar al cliente" in asked[0] and "Falta marcar la entrada" in asked[0]
+    assert "BORRADOR INTERNO" in asked[0] and not any(a.startswith("ERROR") for a in asked)
+    assert [c[1].get("borrador") for c in calls if c[0].endswith("report.pdf")] == [None, 1]
+    assert opened == []
+    # si se dice que no, no baja nada
+    asked.clear(), calls.clear()
+    o.mb.askyesno = lambda *a, **k: False
+    other = tmp_path / "otro.pdf"
+    o.fetch_report({"id": 14, "name": "Mayorista"}, date(2026, 12, 13), date(2026, 12, 19), str(other))
+    assert not other.exists() and not (tmp_path / "BORRADOR_otro.pdf").exists()
+    assert len([c for c in calls if c[0].endswith("report.pdf")]) == 1
+    # un cliente listo: baja el PDF de una, sin preguntas de borrador
+    o.api.get = lambda path, **params: b"%PDF-1.4 listo"
+    o.fetch_report({"id": 2, "name": "Estación"}, date(2026, 12, 13), date(2026, 12, 19), str(other))
+    assert other.read_bytes() == b"%PDF-1.4 listo"
+    # otro error (no 409) se muestra tal cual
+    said = []
+
+    def boom(path, **params):
+        raise of.ApiError("Sin conexión con el servidor", 0)
+    o.api.get, o.mb.showerror = boom, lambda *a, **k: said.append(a[1])
+    o.fetch_report({"id": 2, "name": "Estación"}, date(2026, 12, 13), date(2026, 12, 19), str(tmp_path / "x.pdf"))
+    assert said and "No se pudo bajar el PDF" in said[0]

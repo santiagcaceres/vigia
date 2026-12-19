@@ -281,7 +281,7 @@ def test_en_la_app_la_entrada_se_marca_con_dos_clics_y_la_flecha_se_da_vuelta():
         ed.press(_ev(ed, 0.1, 0.9))
         ed.motion(_ev(ed, 0.3, 0.9))
         ed.release(_ev(ed, 0.4, 0.9))
-        assert [z["name"] for z in ed.zones] == ["puerta vieja", "entrada_2", "Fondo"] and ed.zones[2]["line"]
+        assert [z["name"] for z in ed.zones] == ["puerta vieja", "Entrada 1", "Fondo"] and ed.zones[2]["line"]
         # corregir: una punta se arrastra; la línea entera también; no se le borran puntas
         ed.press(_ev(ed, 0.1, 0.9))
         ed.motion(_ev(ed, 0.12, 0.8))
@@ -310,8 +310,40 @@ def test_en_la_app_la_entrada_se_marca_con_dos_clics_y_la_flecha_se_da_vuelta():
         assert tip[1] < start[1] and z["polygon"][0][1] == pytest.approx(0.7)  # por el medio, hacia arriba como antes
         ed.save()
         assert [(z["name"], z["type"], z.get("line"), len(z["polygon"])) for z in saved["zones"]] == [
-            ("puerta vieja", "entrance", True, 2), ("entrada_2", "entrance", True, 2), ("Fondo", "entrance", True, 2)]
+            ("puerta vieja", "entrance", True, 2), ("Entrada 1", "entrance", True, 2), ("Fondo", "entrance", True, 2)]
         parse_zones(saved["zones"])  # lo que se manda es lo que el servidor acepta
+    finally:
+        root.destroy()
+
+
+def test_al_guardar_avisa_de_los_nombres_que_no_sirven_para_el_reporte():
+    """19 dic: en el reporte de un cliente salían zonas «góndola_1» y una góndola marcada como caja. El editor avisa al
+    guardar (se puede guardar igual) y el nombre que propone ya es «Góndola 1»."""
+    tk, root = _tk()
+    try:
+        bad = [{"name": "góndola_1", "type": "checkout", "polygon": [[0.1, 0.1], [0.4, 0.1], [0.4, 0.4]]},
+               {"name": "6", "type": "pump", "polygon": [[0.5, 0.5], [0.9, 0.5], [0.9, 0.9]]},
+               {"name": "Caja 2", "type": "checkout", "polygon": [[0.5, 0.1], [0.9, 0.1], [0.9, 0.4]]}]
+        of, ed, saved, said = _editor(tk, root, bad)
+        asked = []
+
+        def no(_title, text, **_k):
+            asked.append(text)
+            return False
+        ed.app.mb.askyesno = no
+        ed.save()
+        assert saved == {} and len(asked) == 1  # dijo que no: no se guardó
+        assert "salen en el reporte del cliente" in asked[0]
+        assert "«góndola_1»: es el nombre automático" in asked[0] and "«6»" in asked[0] and "«Caja 2»" not in asked[0]
+        ed.app.mb.askyesno = lambda *a, **k: True  # igual se puede guardar así
+        ed.save()
+        assert [z["name"] for z in saved["zones"]] == ["góndola_1", "6", "Caja 2"]
+        # con nombres que sirven no pregunta nada
+        saved.clear()
+        of2, ed2, saved2, _ = _editor(tk, root, [bad[2]])
+        ed2.app.mb.askyesno = no
+        ed2.save()
+        assert [z["name"] for z in saved2["zones"]] == ["Caja 2"] and len(asked) == 1
     finally:
         root.destroy()
 

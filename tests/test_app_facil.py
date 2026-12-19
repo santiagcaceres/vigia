@@ -339,6 +339,20 @@ def test_la_pestana_clientes_entra_y_muestra_los_pasos(tmp_path):
         root.update()
         assert o.cam_tree.item("3")["values"][3:5] == ["Comercio", "Nada (solo cuenta)"]
         assert "ninguna se analiza todavía" in o.cam_title.cget("text")
+        # (19 dic) la cabecera dice si el reporte de métricas ya se le puede mandar al cliente: a Minas le falta la
+        # línea de entrada en la cámara que se analiza
+        o.cl_tree.selection_set("3")
+        root.update()
+        assert "Reporte: ⚠ todavía no se le puede mandar al cliente" in o.cl_report.cget("text")
+        assert "Falta marcar la entrada" in o.cl_report.cget("text") and str(o.cl_report.cget("style")) == "Aviso.TLabel"
+        cams[1]["zones"] = [{"name": "Puerta", "type": "entrance", "line": True, "polygon": [[0.2, 0.5], [0.8, 0.5]]},
+                            {"name": "Mostrador", "type": "staff", "polygon": [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]]}]
+        o._fill_cameras()
+        assert o.cl_report.cget("text") == "Reporte: ✔ listo para mandarle al cliente"
+        assert str(o.cl_report.cget("style")) == "Suave.TLabel"
+        client["plans"] = ["hurto"]  # un cliente de solo hurtos no tiene reporte de métricas: no dice nada
+        o._fill_cameras()
+        assert o.cl_report.cget("text") == ""
     finally:
         root.destroy()
 
