@@ -66,6 +66,34 @@ def test_los_que_pasan_sin_parar_no_cuentan():
     assert run(scene, 600)["vehicles"] == 0
 
 
+def test_el_transito_que_cruza_la_zona_no_la_ocupa():
+    """Una ruta dentro de la zona del surtidor: un vehículo atrás de otro, sin parar, con el seguimiento de verdad (que
+    a veces le pasa el número de uno al siguiente). Ninguno cuenta y el surtidor no figura «ocupado» ni con vehículos
+    «ahora». Salió al pasar video real de una ruta: daba 17 «parados ahora» y 98 % «ocupado» sin ningún vehículo
+    parado."""
+    road = Zone(name="Surtidor 1", type="pump", polygon=[(0.0, 0.44), (1.0, 0.44), (1.0, 0.78), (0.0, 0.78)])
+    rnd = random.Random(2)
+    starts, t = [], 0.0
+    while t < 300:
+        starts.append((t, rnd.choice((300, 330))))
+        t += rnd.uniform(0.6, 1.8)
+    tracker, mc, frame, now = CentroidTracker(), MetricsCollector([road]), np.zeros((H, W, 3), np.uint8), 0
+    for i in range(300 * 5):
+        ts = i / 5
+        dets = []
+        for t0, y in starts:
+            u = ts - t0
+            if 0 <= u <= 1.6 and rnd.random() > 0.25:  # cruza la imagen en 1,6 s; el detector falla 1 de cada 4
+                x = 960 - u / 1.6 * 1200
+                dets.append(Detection((x, y - 110, x + 240, y), "vehiculo", 0.8))
+        mc.update(tracker.update(dets, ts, frame), ts, (W, H), T0 + timedelta(seconds=ts))
+        now = max(now, mc.live_counts()["zones"]["Surtidor 1"]["pump"]["now"])
+    t = total(mc)
+    stats = pump_stats(t["pumps"]["Surtidor 1"])
+    assert now == 0 and t["vehicles"] == 0 and t["vehicles_max"] == 0
+    assert stats["n"] == 0 and stats["obs_s"] > 250 and stats["occupied_pct"] < 2
+
+
 def serving(stay=90.0, every=120.0, near_after=12.0):
     def scene(ts):
         k, u = int(ts // every), ts % every

@@ -148,6 +148,13 @@ class _Stop:
         cur = self.last_ts - self.anchor_ts
         return self.still_s + (cur if cur >= STILL_SECONDS else 0.0)
 
+    def parked_now(self) -> bool:
+        """Hay un vehículo parado acá ahora (para «ocupado» y «ahora»): lleva `OCCUPIED_AFTER` quieto y se lo vio la
+        mayor parte de ese rato. Un lugar por donde pasan vehículos uno atrás de otro (la calle dentro de la zona) no
+        está ocupado: cada uno está ahí un cuadro."""
+        secs = self.stopped_s()
+        return self.lost_ts is None and secs >= OCCUPIED_AFTER and self.seen_s >= SEEN_PART * secs
+
     @property
     def arrived(self) -> bool:
         return came_from(self.origin, self.bbox)
@@ -289,7 +296,7 @@ class PumpStops:
                 if ts - s.near_since >= NEAR_SECONDS:
                     s.attended_at = s.near_since
         # 6) cuánto estuvo ocupado cada surtidor y cuántos vehículos parados a la vez
-        busy = [s for s in self._stops if s.lost_ts is None and s.stopped_s() >= OCCUPIED_AFTER]
+        busy = [s for s in self._stops if s.parked_now()]
         bucket["vehicles_max"] = max(bucket.get("vehicles_max", 0), len(busy))
         if open_now:
             for zone in self.zones:
@@ -344,7 +351,7 @@ class PumpStops:
             if s.zone not in out:
                 continue
             secs = s.stopped_s()
-            if s.lost_ts is None and secs >= OCCUPIED_AFTER:
+            if s.parked_now():
                 out[s.zone]["now"] += 1
             # (el que ya se fue sigue un rato en la lista, por si el detector lo vuelve a encontrar: ya cuenta)
             if STOP_MIN_SECONDS <= secs <= STOP_MAX_SECONDS and s.arrived and s.seen_s >= SEEN_PART * secs:

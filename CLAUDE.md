@@ -1785,6 +1785,74 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     Usa `metrics_summary()` (main.py), lo mismo que `/api/metrics`. Web: botón «⬇ Descargar PDF» en Métricas y en el
     Resumen del cliente (el período elegido). App: Clientes → Métricas → «Exportar (PDF o Excel)…» (PDF de un cliente,
     o el CSV de antes, de uno o de todos).
+- **Reportes sin números inflados y control antes de mandarlos (19 dic, Gonzalo y Jorge revisaron los PDF de Mayorista
+  Alberto y Ancap San Luis: «276.410 autos en una semana», «3.097 alertas y ninguna confirmada», «faltan cosas por
+  configurar», «Canal 1», una góndola «gonzalo», «instrucciones de configuración en el reporte del cliente»; «no le
+  mandaría reportes a ningún cliente»; app 1.61.0).** Regla desde ahora: **el reporte muestra solo números que no se
+  cuentan dos veces y solo de lo que está configurado; al cliente nunca le llegan instrucciones; lo que falta se le
+  dice al equipo y frena el envío.**
+  - **Por qué daba 276.410 vehículos.** `core/metrics.py` sumaba un vehículo por cada número del seguimiento que durara
+    2 s y `pump_vehicles` cada vez que uno entraba a una zona «Surtidor». Un auto estacionado cambia de número cada ~80 s
+    (Ancap «Canal 1», id 194: ~13 vehículos siempre a la vista → ~600 «vehículos» por hora, 24 h), contaba el tránsito
+    de la calle y se sumaban las 6 cámaras de afuera. «Espera hasta el pistero» ~1 s: cualquiera que pisara la zona
+    «atendía».
+  - **Vehículos, método nuevo (`core/paradas.py`, Python puro; `PumpStops`):** se cuenta **la parada**, no el número
+    del seguimiento: un vehículo que **se vio llegar** (`came_from`: vino de otro lugar o entró a la imagen) y se queda
+    quieto `STOP_MIN_SECONDS` (20) o más en una zona «Surtidor». El mismo lugar con otro número es la misma parada
+    (`same_place`, 30 s de gracia, 3 min si lo tapa otro); más de 30 min es estacionado (`parked`); el que ya estaba
+    quieto cuando se lo empezó a mirar no cuenta (`static`); un lugar por donde pasan varios seguidos no es una parada
+    (`SEEN_PART`). «Hasta la atención»: una persona 1,5 s al lado del vehículo (estimado: puede ser quien baja del
+    auto). Por surtidor: `pumps` {n, sum_s, max_s, wait_n, wait_s, unattended, parked, static, obs_s, occ_s} (`pump_stats`:
+    promedio y «ocupado %»; `parked_now`: ocupado solo con un vehículo parado de verdad, no con tránsito que cruza la
+    zona). El cubo lleva `veh_v` = 2 (`VEHICLE_COUNT_VERSION`); **los cubos de antes (sin `veh_v`) quedan en la base y
+    el servidor les pone los vehículos en cero** (`without_old_vehicles`, en `/api/metrics`, el PDF y el Excel;
+    `station` {from, old} dice desde qué día hay conteo nuevo). Si el contador falla, se apaga en esa cámara y el
+    análisis sigue.
+  - **Medido** con el seguimiento de verdad sobre una playa simulada (1 h, 3 semillas, contados / reales): con 8
+    estacionados y el detector parpadeando 25/26, 32/31, 17/17; 60 clientes por hora 42/42, 58/61, 44/48. Con video
+    real público de una calle y una ruta (2 min 20 s, detector de producción): el código anterior da 59 «vehículos», 110
+    «por un surtidor» y 90 «sin atención»; el nuevo, 0 (nadie paró). **Nunca comparado con un conteo a mano en una
+    estación:** pedirle a un técnico 30 minutos de conteo en la playa. Límites: cada surtidor se marca en **una sola
+    cámara**, sobre el lugar donde para el vehículo (no toda la playa: el control avisa si la zona pasa del 35 % de la
+    imagen); un vehículo que cruza por delante de otro que carga puede contar de más. **Las máquinas cuentan así desde
+    la actualización de la noche del 19 al 20 dic;** las semanas anteriores no muestran vehículos.
+  - **Qué muestra el reporte (PDF `server/reporte.py`, web `metricsView`, app `metrics_text`):** «Entraron» solo con
+    línea de entrada; **sin «visitas» por zona** (la misma persona contaba cada vez que el seguimiento la perdía): «Dónde
+    está la gente» reparte el tiempo de gente por sector (%); sin «tiempo promedio en cámara»; estación: «Vehículos en
+    los surtidores», «Tiempo en el surtidor», «Hasta la atención (estimado)», «Pasaron a la tienda» (solo con zona
+    «Tienda») y la tabla por surtidor; «sin que se acercara nadie» lo ve solo el equipo; empleados y mesas solo si hay
+    puestos o mesas medidos; **alertas: Avisos del sistema · Revisados · Descartados · Dudosos · Confirmados** y cuántos
+    quedan sin revisar; «Por cámara» solo las que miden algo de lo que se muestra; «Cómo se mide» solo de lo mostrado. El
+    Excel deja los minutos por zona, sin visitas.
+  - **Control (`core/calidad.py`, `report_check`; lo usan el servidor y la app):** `blockers` (frenan):
+    `sin_entrada` / `entrada_sin_sentido` (comercio), `sin_personal` (plan empleados; en comercio solo, aviso),
+    `sin_surtidor`, `sin_tienda` (estación), `sin_mesas`, `nombre_camara` («Canal 4», «Camera 01», números),
+    `camaras_repetidas`, `nombre_zona` («góndola_1», «6», el nombre dice un tipo y está marcada como otro),
+    `zonas_repetidas` (en la misma cámara). `warnings`: `sin_camaras`, `varias_entradas`, `surtidor_grande`,
+    `sin_datos`. Los nombres se miran solo en las cámaras que salen en el reporte (las que miden comercio, estación,
+    empleados o mesas). `names` = todos los nombres que va a leer el cliente (un nombre como «gonzalo» no se detecta
+    solo: alguien los lee). `has` = qué hay configurado. `SKIPPABLE` (sin_tienda, sin_personal, varias_entradas,
+    surtidor_grande, sin_datos) → un admin marca «no aplica en este cliente» (`clients.report_skip`, `SCHEMA_VERSION`
+    2026-12-19.1; `PUT /api/clients/{id}/report-skip`). `GET /api/clients/{id}/report-check` (equipo). `/api/metrics`
+    trae `check` (al rol cliente solo `has`).
+  - **El PDF para el equipo** (`/api/metrics/report.pdf`): con algo que frena → **409** con la lista; con `borrador=1`
+    sale marcado «BORRADOR INTERNO · NO ENVIAR AL CLIENTE» en cada página, con la lista y cómo se arregla adelante, y
+    el archivo se llama `BORRADOR_…`. **El cliente recibe siempre su reporte** (y su Resumen de la web), solo con las
+    partes que se miden bien. Web (admin y vendedor): recuadro «Antes de mandarle este reporte al cliente falta
+    arreglar N cosas» y el botón pasa a «⬇ Borrador interno (PDF)». App: renglón «Reporte: ✔ listo…» / «⚠ todavía no se
+    le puede mandar…» en la cabecera del cliente (`local_report_check`, sin pedirle nada al servidor), la lista arriba
+    en «Métricas», el PDF ofrece el borrador (`fetch_report`), al guardar zonas avisa de los nombres que no sirven
+    (`zone_name_notes`) y el nombre que propone es «Góndola 1» (antes «góndola_1»; `default_zone_name`). Una app 1.60
+    o anterior recibe el 409 como mensaje de error con la lista.
+  - **Cómo estaban los dos clientes ese día (lo que tienen que arreglar los técnicos en la app):** Mayorista Alberto
+    (comercio + empleados): sin línea de entrada en ninguna cámara, una sola zona de personal («depo»), dos cámaras
+    «Caja», «camara 15», «Canal 16», zona «gonzalo» en «caja F» y muchas «góndola_1» / «caja_1». Ancap San Luis
+    (estación): sin zona «Tienda», cámaras «Canal 1/3/5/6/9», zonas «6», «góndola_1» marcada como caja, «goondola», dos
+    cámaras «gondola 3»; «Canal 1» tiene una sola zona de surtidor para toda la playa (marcar una por surtidor, en una
+    sola cámara). Cambiarle el nombre a una zona parte su historia en el reporte (nombre viejo y nuevo).
+  - **«Casi todas las alertas son falsas»:** es el trabajo del cronograma (abajo) y de «Sin gestos en la caja»; el
+    reporte ahora dice cuántas se revisaron y descartaron. Pruebas: `tests/test_paradas.py`, `tests/test_reportes.py`.
+    Videos de comparación (no van al repo): una playa simulada (anterior 38, nuevo 11, reales 11) y video real público.
 - **Sin gestos en la caja (17 dic, el dueño con capturas y 4 clips de Ancap San Luis: «me está dando muchas alertas
   falsas… hay que hacer que mejore»).** En 7 días hubo 6508 alertas de gestos y 3140 eran de las dos cámaras de caja de
   Ancap (201 «caja», 202 «caja 2»; tipo «General», solo zonas «Caja»): 0 hurtos, 33 «dudosas», 2969 «normal». Los clips:
