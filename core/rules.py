@@ -307,6 +307,12 @@ STILL_THING_SAMPLES = 3
 
 class RuleEngine:
     NEAR_SHELF_SECONDS = 5.0  # la toma cuenta si la persona pisó una góndola hasta tanto antes
+    # (19 dic) «pisó una góndola» pide haber estado en zonas de góndola este rato en total. Auto servis el paso ·
+    # Puerta 01: un hombre que entraba con un carrito rozó la zona un solo cuadro (0,2 s: el recuadro saltó cuando
+    # el detector lo juntó con el carrito), en los 5 s siguientes estiró el brazo y lo volvió («toma») y 7 s después
+    # metió la mano en el bolsillo: alerta en la puerta, de alguien que nunca estuvo en la góndola. En 7 días, 80 de
+    # 3386 alertas de gestos de cámaras con góndolas eran de gente con menos de 1 s en ellas (ningún hurto, 1 dudosa)
+    SHELF_MIN_SECONDS = 1.0
     # (17 dic) los gestos no avisan en la caja, ni junto a ella (los pies a menos de CHECKOUT_MARGIN del borde de la
     # zona: el cliente que paga se para delante del mostrador y la zona suele quedar dibujada un poco más allá), ni hasta
     # CHECKOUT_GRACE_SECONDS después de salir (guarda la billetera o el vuelto mientras se va). En Ancap San Luis, de
@@ -380,7 +386,8 @@ class RuleEngine:
             for name, zone in now.items():
                 dwell = ts - st.zone_since[name]
                 if zone.type == "shelf":
-                    st.last_shelf = (name, ts)
+                    if st.totals["shelf"] >= self.SHELF_MIN_SECONDS:
+                        st.last_shelf = (name, ts)
                     st.max_shelf_dwell = max(st.max_shelf_dwell, dwell)
                     if dwell >= self.cfg.shelf_dwell_seconds and not st.pending_items:
                         st.pending_items, st.pending_zone, st.pending_dwell = True, name, dwell
@@ -437,8 +444,8 @@ class RuleEngine:
     def _gestures(self, t: Track, st: _TrackState, now: dict, ts: float, has_shelves: bool, bags: list,
                   events: list, visible: int, size: tuple[int, int], wall) -> None:
         """Gestos de ocultamiento de una persona (si se le miró la postura en este cuadro)."""
-        near = (not has_shelves or any(z.type == "shelf" for z in now.values())
-                or (st.last_shelf is not None and ts - st.last_shelf[1] <= self.NEAR_SHELF_SECONDS))
+        # (rozar la zona un instante no cuenta: last_shelf se anota recién con SHELF_MIN_SECONDS en góndolas)
+        near = not has_shelves or (st.last_shelf is not None and ts - st.last_shelf[1] <= self.NEAR_SHELF_SECONDS)
         mine = [b for b in bags if _belongs(b, t.bbox)]
         # otras personas: no los recuadros que caen casi enteros dentro del de esta (el detector a veces da otro
         # recuadro con el torso y el brazo estirado de la misma persona)

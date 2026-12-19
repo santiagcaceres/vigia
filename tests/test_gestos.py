@@ -460,3 +460,43 @@ def test_junto_a_la_caja_y_recien_salido_de_ella_no_avisa():
     # lejos de la caja, mucho después (otra toma en otro lado y el bolsillo): avisa como siempre
     evs, _ = _run(eng, _take_then(POCKET_R, 6), foot_y=900.0, t0=ts + 40.0)
     assert [e.type for e in evs] == [MANO_BOLSILLO]
+
+
+GONDOLA = {"name": "Góndola", "type": "shelf", "polygon": [[0, 0.8], [1, 0.8], [1, 1], [0, 1]]}
+
+
+def _run_feet(eng, steps, t0=0.0, fps=5.0):
+    """Como _run, pero cada paso dice dónde caen los pies: `steps` = [(postura, foot_y, mover)]. Con `mover` falso la
+    persona no se mueve y solo se estira el recuadro hasta foot_y (el detector la juntó con un carrito)."""
+    events, ts = [], t0
+    for kp, foot_y, move in steps:
+        top = (foot_y if move else 500.0) - 350.0
+        k = kp.copy()
+        k[:, 1] += top - 50.0
+        t = Track(1, (40.0, top, 160.0, foot_y), "persona", 0.0, ts, hits=10)
+        t.kpts = k
+        events += eng.update([t], ts, (1000, 1000))
+        ts += 1.0 / fps
+    return events, ts
+
+
+def test_rozar_la_gondola_un_instante_no_es_estar_en_la_gondola():
+    """19 dic, Auto servis el paso · Puerta 01: un hombre que entraba con un carrito tocó la zona de la góndola un
+    cuadro (0,2 s), estiró el brazo, lo volvió y metió la mano en el bolsillo: alerta en la puerta."""
+    take = [pose(**REACH_R)] * 3 + [pose(rw=(95, 150), re=(70, 140))]
+    # dos cuadros afuera, UNO con el recuadro estirado hasta la góndola, y sigue afuera: parado, «toma» y bolsillo
+    steps = ([(pose(), 500.0, True)] * 2 + [(pose(), 820.0, False)] + [(pose(), 500.0, True)] * 10
+             + [(k, 500.0, True) for k in take] + [(pose(**POCKET_R), 500.0, True)] * 6)
+    eng = _caja_engine([GONDOLA])
+    evs, ts = _run_feet(eng, steps)
+    assert evs == []
+    assert eng.progress(ts)[1]["took"] is False  # tampoco queda como «tomó algo» para la salida sin pago
+    # la que sí estuvo en la góndola (1,6 s) y se guarda algo un paso más allá, enseguida: avisa como siempre
+    steps = ([(pose(), 820.0, True)] * 8 + [(pose(), 700.0, True)] * 10
+             + [(k, 700.0, True) for k in take] + [(pose(**POCKET_R), 700.0, True)] * 6)
+    evs, _ = _run_feet(_caja_engine([GONDOLA]), steps)
+    assert [e.type for e in evs] == [MANO_BOLSILLO] and evs[0].zone == "Góndola"
+    # y parada dentro de la góndola todo el rato, también
+    steps = [(k, 900.0, True) for k in _take_then(POCKET_R, 6)]
+    evs, _ = _run_feet(_caja_engine([GONDOLA]), steps)
+    assert [e.type for e in evs] == [MANO_BOLSILLO]

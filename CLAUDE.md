@@ -1853,6 +1853,24 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   - **«Casi todas las alertas son falsas»:** es el trabajo del cronograma (abajo) y de «Sin gestos en la caja»; el
     reporte ahora dice cuántas se revisaron y descartaron. Pruebas: `tests/test_paradas.py`, `tests/test_reportes.py`.
     Videos de comparación (no van al repo): una playa simulada (anterior 38, nuevo 11, reales 11) y video real público.
+- **Rozar la góndola no es estar en la góndola (19 dic, el dueño con una alerta de Auto servis el paso · «Puerta 01»:
+  «marca alertas de personas que no están dentro de las áreas marcadas»).** Un hombre que entraba con un carrito dio
+  «Mano al bolsillo» parado en la puerta. Los datos de la alerta: 0,2 s en la zona «Gondola» en toda su estadía (un
+  solo cuadro: el recuadro saltó), una «toma» (estirar el brazo y volverlo) en los 5 s siguientes y la mano al bolsillo
+  7 s después. Para los gestos, «estuvo en la góndola» valía con pisar la zona un cuadro. Ahora pide
+  `RuleEngine.SHELF_MIN_SECONDS` (1 s en zonas de góndola, sumado) antes de anotar `last_shelf`; lo mismo para «tomó
+  algo» de la salida sin pago. En 7 días, 80 de 3386 alertas de gestos de cámaras con góndolas eran de gente con menos
+  de 1 s en ellas (ningún hurto, 1 dudosa): es poco (2 %), en Auto servis 9 de 77. Rige en las máquinas desde la
+  actualización de la noche. Prueba: `test_rozar_la_gondola_un_instante_no_es_estar_en_la_gondola`.
+  - **Lo que sigue igual, a decidir con el dueño:** el gesto puede avisar con la persona ya fuera de la zona, hasta
+    10 s después de la toma (`take_window`; la toma sí tiene que ser en la góndola o hasta 5 s después de pisarla). En
+    7 días, de 3383 alertas de gestos en cámaras con góndolas, 574 (17 %) fueron con los pies fuera de toda góndola
+    (236 a menos del 4 % de la imagen del borde, 202 entre 4 y 10 %, 136 más lejos): ningún hurto y 1 dudosa (dentro:
+    2809, con 1 hurto y 4 dudosas). Avisar solo dentro de la zona (o a un paso) las sacaría, y se perdería a quien toma
+    en la góndola y se lo guarda mientras se va.
+  - En esa cámara la zona «Gondola» está dibujada sobre los freezers y las latas, no sobre el piso donde se para el
+    cliente: el sistema mira los pies, así que quien toma algo de ahí casi nunca «está» en la zona. Hay que volver a
+    marcarla sobre el piso (`ZONE_HELP` de la app lo dice).
 - **Sin gestos en la caja (17 dic, el dueño con capturas y 4 clips de Ancap San Luis: «me está dando muchas alertas
   falsas… hay que hacer que mejore»).** En 7 días hubo 6508 alertas de gestos y 3140 eran de las dos cámaras de caja de
   Ancap (201 «caja», 202 «caja 2»; tipo «General», solo zonas «Caja»): 0 hurtos, 33 «dudosas», 2969 «normal». Los clips:
