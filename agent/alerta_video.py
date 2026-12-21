@@ -71,7 +71,7 @@ def _num(x) -> float | None:
 
 def clip_key(e: dict | None) -> tuple:
     """El clip de una alerta: la alerta y la versión de su clip (`clip_rev`: 1 con el de la máquina, 2 cuando el del
-    grabador, más fluido, lo reemplaza). Lo bajado y lo que analizó la IA valen para esa versión y no para otra."""
+    grabador, más nítido, lo reemplaza). Lo bajado y lo que analizó la IA valen para esa versión y no para otra."""
     e = e or {}
     rev = e.get("clip_rev")
     return e.get("id"), int(rev) if isinstance(rev, (int, float)) and not isinstance(rev, bool) else 0

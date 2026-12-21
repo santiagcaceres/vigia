@@ -425,12 +425,90 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   Mac de GitHub (arma, la autoprueba pasa, la firma ad-hoc es válida); **nunca en una Mac de verdad**: lo que falta ver
   ahí es la ventana con el mouse y el trackpad, «Ver con la IA», el reproductor y la actualización. Intel: no (habría
   que sumar otro armado). Pruebas: `tests/test_actualizar.py`.
+- **Clips fluidos: el video de cada alerta con todos los cuadros de la cámara (21 dic, el dueño: «para todos los
+  modelos, si tenés que hacer esperar 10 segundos, 15, 20 o algo así para que funcionen mejor los videos, más fluidos, y
+  en caso de acoso que se vean pixeladas las caras, hacelo; el pixeleo de cara solo en acoso o en el modo que ya
+  tenemos»; app 1.63.1).**
+  - **Qué cambia.** El clip que arma la máquina salía de los cuadros que ANALIZÓ (unos 5 por segundo con gente, 1 en
+    los ratos quietos): «a saltos». Ahora lleva todos los que mandó la cámara, hasta 15 por segundo (una de 12 o 15,
+    todos; una de 25, uno de cada dos), en todos los planes. El pixelado de caras sigue solo en «Prevenir acoso» (y en
+    la pestaña «Identidad reservada», que no cambió).
+  - **Cómo, sin gastar más máquina** (`agent/clip_fluido.py`, `agent/video_av.py`):
+    - La máquina guarda en memoria los últimos ~20 segundos del video **tal como llegan, comprimidos**
+      (`AvCapture(ring_s=…)`: un anillo de paquetes por grupos que arrancan en un cuadro clave, con la hora de llegada
+      de cada uno; `clip_fluido.ring_seconds` = largo del clip + 4 s, tope 60; `RING_MAX_BYTES` 40 MB por cámara). Son
+      los mismos paquetes que ya se leían: no se decodifica nada de más.
+    - Cuando se cierra el clip de una alerta (sus 6 s de después), el hilo de la cámara corta los paquetes de ese
+      tramo desde el cuadro clave anterior (`AvCapture.cut`, `CameraWorker._cut_for`; barato) y el hilo de los clips
+      los decodifica con el procesador (`clip_fluido.decode`), se queda con hasta 15 por segundo, los achica al ancho
+      del clip (640) y los pasa a JPEG (calidad 80): la misma lista `(segundo, JPEG)` que usa `write_mp4`, con el
+      segundo de la alerta calculado igual (`video_offset`).
+    - La hora de cada cuadro sale de la hora que trae el video, puesta en hora con la mediana de la diferencia con la
+      llegada (`timeline`: parejo aunque la red lo entregue a los tirones); si esa hora falta o salta (más de 2 s),
+      la de llegada.
+    - La alerta sale igual de rápido (su foto no espera al clip); el clip tarda 1 a 3 s más en armarse.
+  - **Identidad reservada («Prevenir acoso»).** Cada cuadro del clip fluido pasa por el detector de la cámara (con
+    `BLUR_CONF`), la postura y el filtro de caras antes de guardarse (`caras.find_people`, `caras.blur_boxes`), todo en
+    memoria. Como el video ya está grabado, tapa también lo que el detector vio recién después: una cara se cubre
+    desde 2 s antes del primer cuadro en que la vio (`caras.two_sided`; en vivo esos cuadros quedaban a la vista) y
+    hasta 2 s después del último. Si algo falla (el detector, la postura no importa), no hay clip fluido: queda el de
+    siempre, que ya salió tapado. Una alerta que salió tapada lleva su clip tapado aunque después le saquen el plan
+    a la cámara (`_private_clips`). El clip del grabador se sigue sin pedir en esas cámaras.
+  - **Cuándo queda el clip de siempre** (sin error; `clip_fluid` en el estado dice cuántos y por qué): la cámara no
+    se lee con PyAV (las 4 de Hik-Connect, un link HLS, una máquina sin `VIGIA_VIDEO_PLACA=proceso`); «sin tramo» (lo
+    guardado no cubre el clip: recién conectada, un corte en el medio, un cuadro clave cada más de 20 s —«códec
+    inteligente» H.264+/H.265+—, clips de más de un minuto); «ocupado» (ya se arman 2 fluidos en esa parte de la
+    máquina: no se hace cola); «sin más cuadros» (la cámara manda lo mismo que se analiza); el video no decodifica.
+    `VIGIA_CLIP_FLUIDO=no` lo apaga (no guarda nada del video). Solo métricas: no guarda nada.
+  - **El clip del grabador sigue igual** en las cámaras que lo piden: llega minutos después y reemplaza al de la
+    máquina. Los dos son fluidos; el del grabador es más nítido (calidad principal, hasta 1280 de ancho). La app
+    1.63.1 dice «(más nítido)» donde decía «(más fluido)» y en el detalle de la cámara, «Clips fluidos (con todos los
+    cuadros de la cámara): 12 de 14 alertas…» (`oficina.clip_fluid_text`).
+  - **Costo.** Sin más máquina ni más procesador de corrido. Memoria: lo que pesan ~20 s de video por cámara (0,3 a
+    2 MB la segunda calidad; 5 a 10 una principal de 2 a 4 Mbit/s): unos 150 a 250 MB entre las 76 cámaras (la
+    máquina tiene 32 GB). Por alerta: 1 a 2 s de un procesador (decodificar ~250 cuadros y pasarlos a JPEG), como lo
+    que ya cuesta pasar a H.264 un clip del grabador; con ~600 alertas por día, menos de media hora de un procesador
+    por día. El MP4 pesa parecido (en la prueba, 165 KB el fluido contra 188 KB el de antes: con más cuadros el
+    compresor aprovecha mejor lo que no cambia). En una cámara de acoso, además, el detector y la postura miran cada
+    cuadro del clip (~250): acá, en el procesador, 44 s; en la placa de la máquina, estimado 2 a 5 s (sin medir).
+  - **Probado («probalo»):**
+    - `tests/test_clip_todos_los_cuadros.py` (20 pruebas: el anillo y su tope, el corte, que no falte ni se repita
+      ningún cuadro en H.264 y H.265 a 12, 15, 25 y 30, los tirones de la red, cada falla → el clip de siempre, el
+      filtro en cada cuadro, la máquina con una cámara común y con una reservada, y de punta a punta con una cámara
+      RTSP simulada —`MEDIAMTX=<mediamtx>`—: manda 12 cuadros por segundo, se analizan 5 y el clip sale a 12).
+      **Ojo:** `tests/test_clip_fluido.py` es del 15 dic (el clip del grabador): no pisarlo.
+    - **Con los modelos de verdad** (detector y postura, en el procesador), una escena armada con dos personas de una
+      foto pública de Ultralytics sobre un fondo inventado (una se aparta y la otra se le vuelve a poner encima, dos
+      veces), servida por RTSP a 15 cuadros/s y leída por dos cámaras de la máquina: la de «Prevenir acoso» dio
+      «posible intimidación (se apartó 2 veces y se le volvió a poner encima)» y su clip salió con 244 cuadros a 15
+      por segundo en vez de 78 a 5, con las caras tapadas en todos; la común, 244 cuadros a 15 en 1,8 s. Comprobado
+      cuadro por cuadro contra el mismo tramo sin tapar: 494 caras de 494 tapadas en los 247 cuadros (el detalle en
+      la cara baja de 2400 o más a 70 como mucho). La alerta de intimidación salió igual con 7 formas distintas de
+      elegir los cuadros (a los 10,1-10,6 s de la escena).
+    - **Lo que encontró la prueba, arreglado:** el seguimiento le cambiaba el número a una de las dos personas a
+      mitad de camino (le daba su recuadro al número de un recuadro finito de al lado, un pedazo de otra persona, 5
+      veces más angosto, porque el centro quedaba 16 píxeles más cerca) y la cuenta de la pareja arrancaba de cero:
+      la intimidación no avisaba. `core/tracker.py`: entre dos candidatos cerca gana el del mismo tamaño
+      (`size_change`, `SIZE_WEIGHT` 0,25 sumado al costo de la distancia; quien no tiene competencia se asigna igual
+      que antes). Vale para todas las cámaras y planes. Prueba:
+      `test_entre_dos_candidatos_cerca_gana_el_del_mismo_tamano` (tests/test_core.py).
+  - **Límites honestos:**
+    - **nunca corrió en la máquina de AWS** (con la placa): rige desde la actualización de las 04:30 del 22 dic. El 22
+      mirar `clip_fluid` de las cámaras (`select c->>'camera_id', c->>'clip_fluid' from agents a,
+      json_array_elements(a.last_status->'cameras') c where c->>'clip_fluid' is not null`) y un clip en la app;
+    - la escena de acoso es armada (dos recortes que se deslizan, sin pasos ni brazos): sirve para probar el camino
+      entero, no dice cuánto acierta con gente de verdad;
+    - las 4 cámaras de Hik-Connect siguen con el clip de 5 por segundo (ahí el video no se lee con PyAV);
+    - es fluido, no más nítido: el clip de la máquina sigue en 640 de ancho;
+    - si el seguimiento le cambia el número a una persona en el medio (gente que se cruza y se tapa), la cuenta de la
+      intimidación arranca de nuevo: lo de hoy arregla un caso, no todos.
+  - **Videos de comparación** (antes y ahora, lado a lado; no van al repo): se le mandaron al dueño.
 - **Plan «Prevenir acoso»: agarres e intimidación, siempre con las caras tapadas (21 dic, el dueño: «vamos a poner en
   marcha el plan de acoso de género, en las cámaras donde vamos a aplicar los filtros faciales. Hay que identificar si
   una persona agarra a alguien o si la está intimidando. Eso será el plan "prevenir acoso", irá siempre con filtro»; app
   1.63.0).** Plan nuevo `acoso` («Prevenir acoso»), **aparte** de `violencia` («Violencia y acoso», que queda como
-  estaba: agarre, golpes, empujón y caídas, sin filtro; el 21 dic ningún cliente ni cámara lo usaba). Lo de «aparte» lo
-  decidió la sesión, no el dueño: si quiere uno solo, se juntan. No sabe el género ni la intención y **no escucha**.
+  estaba: agarre, golpes, empujón y caídas, sin filtro; el 21 dic ningún cliente ni cámara lo usaba). Quedan aparte: lo confirmó
+  el dueño el 21 dic («Dejalo aparte»). No sabe el género ni la intención y **no escucha**.
   - **Qué avisa** (`core/agresion.py`, sobre los esqueletos de siempre; `AggressionConfig.for_plans(violence,
     harassment)`): con «Prevenir acoso», `HARASSMENT_KINDS` = agarre, golpes, empujón (alerta `agresion`, «Posible
     violencia o acoso») e **intimidación** (tipo nuevo `intimidacion`, «Posible intimidación», severidad media, al final

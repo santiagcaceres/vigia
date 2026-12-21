@@ -18,8 +18,8 @@ import cv2
 
 from core.agresion import KIND_NAMES, AggressionConfig
 from core.analyzer import Analyzer, ClipReady, Finding
-from core import cotejo
-from core.clips import video_duration, video_offset, write_mp4
+from core import caras, cotejo
+from core.clips import clip_fps, video_duration, video_offset, write_mp4
 from core.detectors import DetectionConfig, Detector, tuned
 from core.gestos import GESTURE_NAMES, RETIRED_GESTURES
 from core.imagen import pixel_aspect, square_pixels
@@ -29,7 +29,7 @@ from core.pose import build_pose
 from core.rules import RuleEngine, parse_config
 from core.scorer import Scorer
 
-from . import grabador
+from . import clip_fluido, grabador
 from .cameras import build_camera, download_failure, download_nvr_clip, retry_wait
 from .live import LiveStreamer, hud
 from .outbox import Outbox, ServerClient
@@ -417,6 +417,16 @@ class CameraWorker:
         self.client = client
         self.clip_pool = clip_pool
         self._findings: dict[str, Finding] = {}
+        # el clip fluido (agent/clip_fluido.py): de qué conexión se pueden cortar los paquetes del tramo de una alerta
+        # y cómo pasar de su reloj al del análisis; las alertas que salieron con las caras tapadas (su clip también);
+        # y cuántos clips salieron fluidos, de cuántos, y por qué no los demás
+        self._ring_cap = None
+        self._ring_off = 0.0
+        self._sar: float | None = None
+        self._private_clips: set[str] = set()
+        self._fluid_n = [0, 0]
+        self._fluid_why: dict[str, int] = {}
+        self._fluid_logged = False
         # el clip del grabador de esta cámara: alertas seguidas en las que no entregó nada en ningún pedido, cuántas
         # veces ya descansó por eso y hasta cuándo no se le pide (¿ese canal no se graba?)
         self._nvr_empty = 0
@@ -558,6 +568,8 @@ class CameraWorker:
                 **self.video,
                 # los clips del grabador: si muestran lo que analizó la máquina o si su reloj está corrido
                 **self._nvr_status(),
+                # los clips de la máquina: cuántos salieron con todos los cuadros de la cámara («fluidos 12/14»)
+                **self._fluid_status(),
                 # procesador del hilo de la cámara en el último minuto (% de uno): todo, leer el video y analizar
                 **self.cpu,
                 # («normal», «sensibilidad 8 de 10 · personas lejos»): para saber si la máquina ya la aplica
@@ -641,7 +653,9 @@ class CameraWorker:
         if (not video_av.wanted() or not url.lower().startswith("rtsp://") or bursty(self.hik.brand, url)
                 or time.monotonic() < self._gpu_off_until or not video_av.available()[0]):
             return None
-        cap = video_av.AvCapture(url, self.hik.ffmpeg_input_args(), threads=self._video_threads)
+        # (con clips: guarda los últimos segundos del video tal como llega, para el clip fluido de las alertas)
+        ring = 0.0 if self.metrics_only else clip_fluido.ring_seconds(self.clip_max)
+        cap = video_av.AvCapture(url, self.hik.ffmpeg_input_args(), threads=self._video_threads, ring_s=ring)
         if cap.isOpened():
             if not cap.gpu:
                 log.info("[%s] la placa no puede con este video: lo decodifica el procesador", self.name)
@@ -724,6 +738,11 @@ class CameraWorker:
                      self.video.get("video_w"), self.video.get("video_h"))
             return
         sar = pixel_aspect(cap)
+        self._sar = sar
+        # el clip fluido: los paquetes de esta conexión llevan la hora en que llegaron (`time.monotonic`); el análisis
+        # cuenta `base + (ahora − t0)`. Con el reloj del video (ráfagas) no hay anillo
+        ring = clock is None and getattr(cap, "ring_s", 0) > 0
+        self._ring_cap, self._ring_off = (cap, base - t0) if ring else (None, 0.0)
         # con OpenCV y la placa pedida: se anota qué video manda (para pedir el mismo por la placa) y, con la primera
         # imagen, se vuelve a abrir por la placa
         learn_gpu = not gpu and self.video.get("video_codec") in ("H.264", "H.265") and self._gpu_wanted(
@@ -906,6 +925,8 @@ class CameraWorker:
         # (identidad reservada: la foto y el clip de esta alerta salieron con las caras tapadas; el servidor no acepta
         # de esa cámara una alerta sin esta marca)
         meta = {**f.meta(), "faces": True} if self.analyzer.private else f.meta()
+        if self.analyzer.private:
+            self._private_clips.add(f.uuid)  # (su clip va tapado aunque después le saquen el plan a la cámara)
         self.outbox.add_event(self.id, meta, f.snapshot_jpg)
         self._findings[f.uuid] = f
 
@@ -913,18 +934,82 @@ class CameraWorker:
         for c in ready:
             f = self._findings.pop(c.uuid, None)
             others = [(u, self._findings.pop(u, None)) for u in c.also]
-            self.clip_pool.submit(self._make_clip, c, f, others)
+            uuids = {c.uuid, *c.also}
+            private = self.analyzer.private or bool(uuids & self._private_clips)
+            self._private_clips -= uuids
+            self.clip_pool.submit(self._make_clip, c, f, others, self._cut_for(c), private)
 
-    def _make_clip(self, c: ClipReady, f: Finding | None, others: list | None = None) -> None:
-        """Arma el clip de la alerta `c.uuid` con lo que analizó la máquina y lo comparte con las otras alertas que
-        cayeron adentro (`c.also`): sale enseguida. Si la cámara baja el clip del grabador, se le pide más tarde
-        (`_ask_recorder`: recién grabado casi nunca lo entrega) y, cuando llega, reemplaza a este."""
+    def _cut_for(self, c: ClipReady):
+        """El tramo del clip `c` tal como lo mandó la cámara (los paquetes comprimidos), para armarlo fluido (ver
+        agent/clip_fluido.py). None si de esta cámara no se guarda el video (no se lee con PyAV, o está apagado);
+        False si lo guardado no cubre el clip. Se corta acá, en el hilo de la cámara: es barato (no decodifica)."""
+        cap = self._ring_cap
+        if cap is None or not c.frames:
+            return None
+        off = self._ring_off  # (el de ESTA conexión: si la cámara se reconecta antes de armar el clip, cambia)
+        try:
+            cut = cap.cut(c.frames[0][0] - off, c.frames[-1][0] - off)
+        except Exception:
+            log.exception("[%s] no se pudo cortar el tramo del clip: sale el de siempre", self.name)
+            return None
+        if cut is None:
+            return False  # (hay video guardado pero no cubre este clip: se anota «sin tramo»)
+        cut.offset = off
+        return cut
+
+    def _fluid_frames(self, c: ClipReady, cut, private: bool) -> list:
+        """Los cuadros con los que se arma el clip: todos los que mandó la cámara en ese tramo (fluido) o, si no se
+        puede, los que analizó la máquina (`c.frames`, como siempre). En una cámara de identidad reservada cada
+        cuadro del fluido pasa por el filtro de caras antes de guardarse."""
+        if cut is None:
+            return c.frames  # (de esta cámara no se guarda el video: ni se cuenta)
+        people = None
+        if private:
+            det, pose = self.analyzer.detector, self.analyzer.pose
+            people = lambda img: caras.find_people(img, det, pose)
+        frames, why = clip_fluido.frames_for(cut or None, cut.offset if cut else 0.0, c.frames,
+                                             self.analyzer._small, self._sar, people)
+        with self._nvr_lock:  # (los clips se arman en varios hilos)
+            self._fluid_n[1] += 1
+            if frames is None:
+                self._fluid_why[why] = self._fluid_why.get(why, 0) + 1
+            else:
+                self._fluid_n[0] += 1
+            first, self._fluid_logged = frames is not None and not self._fluid_logged, \
+                self._fluid_logged or frames is not None
+        if frames is None:
+            return c.frames
+        if first:
+            log.info("[%s] clip fluido: %d cuadros (%.0f por segundo) en vez de %d%s", self.name, len(frames),
+                     clip_fps(frames), len(c.frames), ", con las caras tapadas en todos" if private else "")
+        return frames
+
+    def _fluid_status(self) -> dict:
+        """Cuántos clips salieron fluidos desde que arrancó el proceso y por qué no los demás (los 3 motivos que más
+        se repiten): «fluidos 12/14 · sin tramo ×2»."""
+        got, n = self._fluid_n
+        if not n:
+            return {}
+        why = sorted(self._fluid_why.items(), key=lambda kv: -kv[1])[:3]
+        return {"clip_fluid": " · ".join([f"fluidos {got}/{n}"] + [f"{k} ×{v}" for k, v in why])[:120]}
+
+    def _make_clip(self, c: ClipReady, f: Finding | None, others: list | None = None, cut=None,
+                   private: bool | None = None) -> None:
+        """Arma el clip de la alerta `c.uuid` y lo comparte con las otras alertas que cayeron adentro (`c.also`): sale
+        enseguida. Con el tramo tal como lo mandó la cámara (`cut`), fluido: todos sus cuadros; si no, con los que
+        analizó la máquina. Si la cámara baja el clip del grabador, se le pide más tarde (`_ask_recorder`: recién
+        grabado casi nunca lo entrega) y, cuando llega, reemplaza a este."""
         out = self.outbox.clip_path(c.uuid)
         alerts = [(c.uuid, f)] + list(others or [])
         try:
-            if write_mp4(c.frames, out):
+            frames = self._fluid_frames(c, cut, self.analyzer.private if private is None else private)
+            ok = write_mp4(frames, out)
+            if not ok and frames is not c.frames:  # (el fluido no se pudo escribir: el de siempre)
+                frames = c.frames
+                ok = write_mp4(frames, out)
+            if ok:
                 # en qué segundo del clip está cada alerta: la app lo marca en la barra del reproductor
-                self._clips_done(alerts, out, "buffer", lambda x: video_offset(c.frames, x.ts))
+                self._clips_done(alerts, out, "buffer", lambda x: video_offset(frames, x.ts))
             else:
                 for u, _x in alerts:
                     self.outbox.clip_done(u, None)

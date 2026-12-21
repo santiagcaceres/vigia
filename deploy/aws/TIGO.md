@@ -246,6 +246,41 @@ Como antes del 15 dic (un solo pedido a los 15 s; la alerta igual sale primero c
 && sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'`. `VIGIA_NVR_HILOS` (2): cuántos clips se
 le bajan a los grabadores a la vez, por parte de la máquina.
 
+### Clips fluidos: el video de la alerta con todos los cuadros de la cámara (21 dic 2026)
+
+Ver CLAUDE.md («Clips fluidos…»). De fábrica desde el 21 dic en las cámaras que se leen con el video dentro del
+proceso (`VIGIA_VIDEO_PLACA=proceso`: las 8 partes de esta máquina): cada parte guarda en memoria los últimos ~20
+segundos de cada cámara tal como llegan (comprimidos) y arma el clip de la alerta con todos esos cuadros (hasta 15 por
+segundo) en vez de los ~5 que analizó. No cambia nada en el servidor. Las máquinas lo toman en la actualización de la
+noche; para tenerlo ya:
+
+```
+sudo systemctl start vigia-actualizar-diario.service && sudo -u vigia git -C /opt/vigia log --oneline -1
+```
+
+Cómo viene, en el registro (la primera vez por cámara) y en la base (por cámara, desde que arrancó la parte):
+
+```
+sudo journalctl -u 'vigia-maquina@*' --since "2 hours ago" | grep "clip fluido:" | tail -20
+```
+
+```
+select c->>'camera_id' as camara, c->>'clip_fluid' as clips from agents a, json_array_elements(a.last_status->'cameras') c where c->>'clip_fluid' is not null order by 1
+```
+
+«fluidos 12/14 · sin tramo ×2» = 12 de 14 clips salieron fluidos; 2 no tenían guardado ese rato (recién conectada, un
+corte, o una cámara que manda un cuadro clave cada más de 20 s) y salieron como antes. Memoria: mirar que la máquina no
+haya subido más de unos cientos de MB (`free -m`; antes del cambio usaba lo que muestre el día anterior).
+
+Apagarlo (vuelve al clip de antes; no guarda nada del video):
+
+```
+sudo mkdir -p /etc/systemd/system/vigia-maquina@.service.d && printf '[Service]\nEnvironment=VIGIA_CLIP_FLUIDO=no\n' | sudo tee /etc/systemd/system/vigia-maquina@.service.d/clip-fluido.conf && sudo systemctl daemon-reload && sudo systemctl restart 'vigia-maquina@*'
+```
+
+Volver a prenderlo: `sudo rm /etc/systemd/system/vigia-maquina@.service.d/clip-fluido.conf && sudo systemctl
+daemon-reload && sudo systemctl restart 'vigia-maquina@*'`.
+
 ### Más trabajo a la placa: clips, postura y video dentro del proceso (27 nov 2026)
 
 Medido con `tools/placa_prueba.py` (ver CLAUDE.md). Con el código de ese día los clips se comprimen solos con la placa

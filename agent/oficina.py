@@ -374,8 +374,8 @@ def clip_may_change(e: dict | None, cam: dict | None = None, now: datetime | Non
 
 def clip_note(e: dict, cam: dict | None = None, now: datetime | None = None) -> str:
     """De dónde viene el video de la alerta, para el renglón de la descripción: el del grabador (la grabación de
-    verdad: fluido) o el que armó la máquina con lo que analizó (unas 5 imágenes por segundo: «a saltos»), y si
-    todavía puede llegar el del grabador."""
+    verdad: más nítida) o el que armó la máquina (desde el 21 dic con todos los cuadros que mandó la cámara, al ancho
+    de siempre; antes, unas 5 imágenes por segundo), y si todavía puede llegar el del grabador."""
     src = e.get("clip_source")
     if not e.get("clip_url") or src not in ("nvr", "buffer"):
         return ""
@@ -383,7 +383,7 @@ def clip_note(e: dict, cam: dict | None = None, now: datetime | None = None) -> 
         return "  ·  Video del grabador."
     waits = cam is not None and asks_recorder(cam) and clip_may_change(e, cam, now)
     return "  ·  Video armado por la máquina" + (
-        ": si el grabador entrega el suyo (más fluido), se cambia solo en unos minutos." if waits else ".")
+        ": si el grabador entrega el suyo (más nítido), se cambia solo en unos minutos." if waits else ".")
 
 
 def clip_file(e: dict) -> Path:
@@ -1544,7 +1544,7 @@ def _wait_words(name: str) -> str:
 
 
 def nvr_fluid_text(st: dict | None) -> str:
-    """Cuántas alertas de esta cámara terminaron con el video del grabador (fluido) desde que arrancó la máquina, y
+    """Cuántas alertas de esta cámara terminaron con el video del grabador (más nítido) desde que arrancó la máquina, y
     a qué espera lo entrega (`nvr_wait` del estado: «fluidos 34/40 · 1m 30/40 · 2m 3/9»). «» sin datos."""
     parts = [x.strip() for x in str((st or {}).get("nvr_wait") or "").split("·")]
     if not parts[0].startswith("fluidos "):
@@ -1561,8 +1561,35 @@ def nvr_fluid_text(st: dict | None) -> str:
         a, _, b = frac.partition("/")
         if a.isdigit() and b.isdigit() and int(b) > 0:
             steps.append(f"{_wait_words(name)}, {a} de {b}")
-    return (f"Video del grabador (fluido): {got} de {n} alertas desde que arrancó la máquina"
+    return (f"Video del grabador (más nítido): {got} de {n} alertas desde que arrancó la máquina"
             + (f" (el grabador lo entregó al pedírselo {'; '.join(steps[:4])})" if steps else "") + ".")
+
+
+FLUID_WHY = {"sin tramo": "la máquina no tenía guardado ese rato del video",
+             "ocupado": "la máquina estaba armando otros clips",
+             "sin más cuadros": "la cámara manda los mismos cuadros que se analizan",
+             "tramo incompleto": "al video guardado le faltaba una parte"}
+
+
+def clip_fluid_text(st: dict | None) -> str:
+    """Cuántos clips de las alertas de esta cámara armó la máquina con todos los cuadros que mandó la cámara
+    («fluidos») desde que arrancó (`clip_fluid` del estado: «fluidos 12/14 · sin tramo ×2»). «» sin datos."""
+    parts = [x.strip() for x in str((st or {}).get("clip_fluid") or "").split("·")]
+    if not parts[0].startswith("fluidos "):
+        return ""
+    try:
+        got, n = (int(x) for x in parts[0][len("fluidos "):].split("/"))
+    except ValueError:
+        return ""
+    if n <= 0:
+        return ""
+    why = []
+    for part in parts[1:]:
+        name, _, times = part.rpartition(" ×")
+        if name and times.isdigit():
+            why.append(f"{FLUID_WHY.get(name, name)}, {times}")
+    return (f"Clips fluidos (con todos los cuadros de la cámara): {got} de {n} alertas desde que arrancó la máquina"
+            + (f" (los demás salieron como antes: {'; '.join(why[:3])})" if why and got < n else "") + ".")
 
 
 def num_es(x: float) -> str:
@@ -2617,6 +2644,8 @@ class Oficina:
                    else "Pedí que bajen la segunda calidad en el grabador.") if times else ""))
         if nvr_text(st):  # el grabador entrega otro momento (su reloj): se ve acá, para el técnico
             lines.append(nvr_text(st))
+        if clip_fluid_text(st):  # cuántos clips armó la máquina con todos los cuadros de la cámara
+            lines.append(clip_fluid_text(st))
         if nvr_fluid_text(st):  # cuántas alertas llegaron con el video del grabador y a qué espera lo entrega
             lines.append(nvr_fluid_text(st))
         self._set_info("\n".join(lines), title=cam["name"], step=self._next_step(cam, owner))
@@ -4303,7 +4332,7 @@ class Oficina:
 
     def _clip_recheck(self, e: dict, cam: dict | None) -> bool:
         """¿Hay que volver a pedir la alerta antes de bajar su clip? Lo de la lista puede ser de hace un rato: capaz que
-        ya le llegó su clip o que el del grabador (más fluido) reemplazó al de la máquina, aunque haya sido hace horas
+        ya le llegó su clip o que el del grabador (más nítido) reemplazó al de la máquina, aunque haya sido hace horas
         (una máquina que se quedó sin conexión sube lo que tenía al volver). El link de la lista lleva igual al clip
         nuevo, pero con el segundo de la alerta del anterior: se pide antes, así se baja una sola vez el que va."""
         if e.get("clip_url"):
@@ -4446,7 +4475,7 @@ class Oficina:
 
     def _clip_update(self, e: dict) -> None:
         """La alerta que se está mirando, con lo último del servidor: si le llegó su clip, se baja; si el del
-        grabador (más fluido) reemplazó al de la máquina, se cambia (y la IA de esta PC lo analiza de nuevo). Con el
+        grabador (más nítido) reemplazó al de la máquina, se cambia (y la IA de esta PC lo analiza de nuevo). Con el
         video corriendo no se corta: se cambia cuando se pausa o termina."""
         from .alerta_video import clip_key
         if e.get("id") != getattr(self, "_al_shown", None) or not e.get("clip_url"):
@@ -4470,7 +4499,7 @@ class Oficina:
             # no se corta lo que se está viendo (ni el video que se está guardando): se cambia al pausar o terminar
             self._al_newer = e
             if player.playing:
-                self._alert_desc(player.event, cam, "  ·  Llegó el video del grabador (más fluido): se cambia al "
+                self._alert_desc(player.event, cam, "  ·  Llegó el video del grabador (más nítido): se cambia al "
                                                     "pausar o al terminar.")
             self._download_clip(e, lambda _p: None, lambda _exc: None)  # (así el cambio es al instante)
             return
@@ -4528,7 +4557,7 @@ class Oficina:
         self._drop_old_clips(clip_key(e))
         toasts = getattr(self, "toasts", None)
         if toasts is not None:
-            toasts.show("Llegó el video del grabador (más fluido)")
+            toasts.show("Llegó el video del grabador (más nítido)")
 
     def save_alert_video(self, with_ai: bool) -> None:
         """«⬇ Guardar video»: el clip de la alerta elegida en un MP4 de esta PC, con lo que vio la IA (lo mismo que el

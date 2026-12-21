@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -78,6 +79,13 @@ MOTION_KEEP_SECONDS = 2.5
 MOTION_STEP_SECONDS = 0.2  # se guarda a lo sumo una imagen chica cada tanto (acota la memoria a 15 cuadros/s)
 
 
+def size_change(a: BBox, b: BBox) -> float:
+    """Cuánto cambia el tamaño de un recuadro a otro: 0 = la misma área; 0,69 = el doble o la mitad; 1,6 = 5 veces."""
+    wa, ha = bbox_size(a)
+    wb, hb = bbox_size(b)
+    return abs(math.log(max(wa * ha, 1.0) / max(wb * hb, 1.0)))
+
+
 class CentroidTracker:
     """Seguimiento por distancia entre centros (asignación voraz), con dos ayudas para que la misma
     persona no cambie de número cuando el detector la pierde unos segundos (la tapa una góndola, se
@@ -95,6 +103,13 @@ class CentroidTracker:
 
     RECENT_SECONDS = 1.5  # perdida hace menos que esto: seguimiento normal
     MIN_SIMILARITY = 0.35  # ropa parecida para reconocer a alguien perdido hace rato
+    # entre dos candidatos cerca, gana el del mismo tamaño: una persona no cambia de tamaño varias veces de un cuadro
+    # al siguiente (21 dic: en una escena de prueba de intimidación, el recuadro de una persona se le daba al número
+    # de un recuadro finito de al lado —un pedazo de otra persona, 5 veces más angosto— porque su centro quedaba 16
+    # píxeles más cerca; la persona cambiaba de número y la cuenta de la pareja arrancaba de cero). Se suma al costo
+    # de la distancia (0 a 1): un 20 % de diferencia de área pesa 0,05; 5 veces, 0,4. Solo ordena candidatos: quien no
+    # tiene competencia se asigna igual que antes
+    SIZE_WEIGHT = 0.25
 
     def __init__(self, gate: float = 1.0, max_missed: int = 20, min_hits: int = 3, lost_seconds: float = 30.0,
                  border: float = 0.04):
@@ -161,7 +176,7 @@ class CentroidTracker:
                     continue  # una persona no se convierte en auto ni al revés
                 dist = distance(tc, bbox_center(d.bbox))
                 if dist <= limit:
-                    pairs.append((dist / limit, tid, di))
+                    pairs.append((dist / limit + self.SIZE_WEIGHT * size_change(t.bbox, d.bbox), tid, di))
         assign(pairs)
 
         # 2) personas perdidas hace rato: alguien que aparece cerca de donde se la perdió (y no entrando

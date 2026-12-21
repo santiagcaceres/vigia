@@ -462,7 +462,7 @@ def test_la_app_cambia_al_video_del_grabador_y_lo_analiza_con_la_ia(tmp_path):
         assert p.duration == pytest.approx(12.0, abs=0.3) and p.offset == 7.0 and p.pos == pytest.approx(8.5)
         assert not p.playing and p.shown is not None
         assert "Video del grabador." in a.texto() and "armado por la máquina" not in a.texto()
-        assert a.toasts == ["Llegó el video del grabador (más fluido)"]
+        assert a.toasts == ["Llegó el video del grabador (más nítido)"]
         assert a.o.alerts[0]["clip_rev"] == 2 and a.o.alerts[0] is p.event  # (la de la lista quedó al día)
         assert f2.exists() and not f1.exists()  # (el anterior ya no hace falta en esta PC)
         # otro aviso del servidor (el clip de otra alerta): a esta ya no le va a llegar nada, no se pide más
@@ -511,7 +511,7 @@ def test_con_el_video_corriendo_no_se_corta_se_cambia_al_pausar(tmp_path):
         assert a.abierto(2)
         assert not p.playing and p.pos == pytest.approx(7.0 + rel, abs=0.05) and len(a.calls) == 2
         assert len(a.downloads) == 2 and "Video del grabador." in a.texto()
-        assert a.toasts == ["Llegó el video del grabador (más fluido)"]
+        assert a.toasts == ["Llegó el video del grabador (más nítido)"]
     finally:
         if a is not None:
             a.cerrar()
@@ -647,7 +647,7 @@ def test_si_falla_la_bajada_del_video_nuevo_queda_el_que_se_veia(tmp_path):
         a.o.api.download = real
         a.o.remote_changed({"clips"})
         assert a.abierto(2)
-        assert p.pos == pytest.approx(8.0) and a.toasts == ["Llegó el video del grabador (más fluido)"]
+        assert p.pos == pytest.approx(8.0) and a.toasts == ["Llegó el video del grabador (más nítido)"]
     finally:
         if a is not None:
             a.cerrar()
@@ -758,15 +758,23 @@ def test_la_app_avisa_a_las_pestanas_cuando_llega_un_clip():
 def test_el_detalle_de_la_camara_dice_cuantas_alertas_llevan_el_video_del_grabador():
     from agent.oficina import nvr_fluid_text
     assert nvr_fluid_text({"nvr_wait": "fluidos 34/40 · 1m 30/40 · 2m 3/9 · 3m 1/6"}) == (
-        "Video del grabador (fluido): 34 de 40 alertas desde que arrancó la máquina (el grabador lo entregó al "
+        "Video del grabador (más nítido): 34 de 40 alertas desde que arrancó la máquina (el grabador lo entregó al "
         "pedírselo al minuto, 30 de 40; a los 2 min, 3 de 9; a los 3 min, 1 de 6).")
     assert nvr_fluid_text({"nvr_wait": "fluidos 0/3 · 15s 0/3 · sin pedir 2"}) == (
-        "Video del grabador (fluido): 0 de 3 alertas desde que arrancó la máquina (el grabador lo entregó al "
+        "Video del grabador (más nítido): 0 de 3 alertas desde que arrancó la máquina (el grabador lo entregó al "
         "pedírselo a los 15 s, 0 de 3).")
     assert nvr_fluid_text({"nvr_wait": "fluidos 2/2"}).endswith("2 de 2 alertas desde que arrancó la máquina.")
     for nada in (None, {}, {"nvr_wait": ""}, {"nvr_wait": "fluidos 0/0 · sin pedir 1"}, {"nvr_wait": "otra cosa"},
                  {"nvr_wait": "fluidos x/y"}, {"nvr_wait": 7}):
         assert nvr_fluid_text(nada) == ""
+    # (21 dic) y cuántos clips armó la máquina con todos los cuadros de la cámara (tests/test_clip_todos_los_cuadros.py)
+    from agent.oficina import clip_fluid_text
+    assert clip_fluid_text({"clip_fluid": "fluidos 12/14 · sin tramo ×2"}) == (
+        "Clips fluidos (con todos los cuadros de la cámara): 12 de 14 alertas desde que arrancó la máquina (los demás "
+        "salieron como antes: la máquina no tenía guardado ese rato del video, 2).")
+    assert clip_fluid_text({"clip_fluid": "fluidos 3/3"}).endswith("3 de 3 alertas desde que arrancó la máquina.")
+    for nada in (None, {}, {"clip_fluid": ""}, {"clip_fluid": "fluidos 0/0"}, {"clip_fluid": "x"}, {"clip_fluid": 7}):
+        assert clip_fluid_text(nada) == ""
 
 
 def test_de_punta_a_punta_la_cola_de_la_maquina_el_servidor_y_la_app(tmp_path):

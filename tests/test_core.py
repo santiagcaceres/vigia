@@ -214,6 +214,37 @@ def test_misma_persona_perdida_unos_segundos_conserva_el_numero():
     assert tracks[0].id == pid and tracks[0].visible and tracks[0].first_ts == 0.0
 
 
+def test_entre_dos_candidatos_cerca_gana_el_del_mismo_tamano():
+    """21 dic (escena de prueba de intimidación, con el detector de verdad): al lado de una persona el detector daba
+    también un recuadro finito (un pedazo de otra); cuando la persona se movió, su recuadro quedó con el centro más
+    cerca del finito y el seguimiento le dio ese número: la persona «cambiaba» de número a mitad de camino."""
+    from core.detectors import Detection
+    from core.tracker import CentroidTracker, size_change
+
+    person, sliver = (254, 130, 406, 511), (385, 189, 411, 469)
+    tr = CentroidTracker()
+    ts = 0.0
+    for _ in range(5):
+        tracks = tr.update([Detection(person), Detection(sliver)], ts)
+        ts += 0.2
+    ids = {t.bbox: t.id for t in tracks}
+    # la persona da dos pasos; el recuadro finito no se ve en estos cuadros
+    for box in ((294, 131, 445, 513), (326, 135, 479, 519), (363, 133, 515, 516)):
+        tracks = tr.update([Detection(box)], ts)
+        ts += 0.2
+        seen = [t for t in tracks if t.visible]
+        assert [t.id for t in seen] == [ids[person]] and seen[0].bbox == box
+    # y vuelve a verse el finito: sigue siendo el suyo
+    tracks = tr.update([Detection((394, 131, 542, 512)), Detection(sliver)], ts)
+    assert {t.bbox: t.id for t in tracks if t.visible} == {(394, 131, 542, 512): ids[person], sliver: ids[sliver]}
+    assert size_change(person, person) == 0 and 2.0 < size_change(person, sliver) < 2.2
+    # sin competencia, un recuadro que cambia mucho de tamaño (medio tapada) sigue siendo la misma persona
+    alone = CentroidTracker()
+    for k, box in enumerate([person] * 4 + [(270, 130, 400, 300)]):
+        tracks = alone.update([Detection(box)], 0.2 * k)
+    assert len(tracks) == 1 and tracks[0].visible and tracks[0].bbox == (270, 130, 400, 300)
+
+
 def test_quien_entra_por_el_borde_es_nuevo_y_la_ropa_distinta_no_se_confunde():
     import numpy as np
 

@@ -77,7 +77,7 @@ def test_el_worker_lo_usa_si_se_pide_y_si_no_abre_vuelve_a_opencv(tmp_path, monk
     why = {"text": ""}
 
     class Fake:
-        def __init__(self, url, args, threads=1):
+        def __init__(self, url, args, threads=1, ring_s=0.0):
             opened.append((url, threads))
             self.gpu, self.why = True, why["text"]
 

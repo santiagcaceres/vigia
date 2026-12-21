@@ -17,7 +17,14 @@ cambia: entrega los cuadros del tamaño que manda la cámara (los «1080p lite»
 Si la placa no puede con ese video, PyAV decodifica con el procesador (un hilo, como hoy) y `gpu` queda en False.
 Solo RTSP (Hik-Connect llega en ráfagas: sigue con OpenCV y su reloj del video).
 
-Sin PyAV instalado, o sin la placa, `available()` dice por qué y todo sigue con OpenCV."""
+Sin PyAV instalado, o sin la placa, `available()` dice por qué y todo sigue con OpenCV.
+
+**Lo último que mandó la cámara, tal como llegó (21 dic, para el clip fluido de las alertas: agent/clip_fluido.py).**
+Con `ring_s` > 0 se guardan los paquetes comprimidos de los últimos `ring_s` segundos (por grupos que arrancan en un
+cuadro clave, con la hora en que llegó cada uno). No cuesta procesador (son los mismos paquetes que ya se leían: solo
+no se tiran enseguida), solo memoria: lo que pesa ese rato de video (1 a 15 MB por cámara; tope `RING_MAX_BYTES`).
+`cut(desde, hasta)` da los paquetes de un tramo, desde el cuadro clave anterior, para decodificarlos aparte cuando
+hay una alerta. El anillo se toca solo desde el hilo de la cámara (el que llama a `grab`)."""
 
 from __future__ import annotations
 
@@ -25,6 +32,8 @@ import logging
 import os
 import threading
 import time
+from collections import deque
+from dataclasses import dataclass, field
 from fractions import Fraction
 
 import cv2
@@ -40,6 +49,33 @@ OPEN_TIMEOUT_S = 15.0  # conectar con el grabador y leer de qué es el video
 READ_TIMEOUT_S = 10.0  # sin datos este rato = se cortó (como el `timeout` de OpenCV)
 FOURCC = {"h264": "h264", "hevc": "hevc", "mjpeg": "mjpg", "mpeg4": "mp4v"}
 USE_GPU = True  # (las pruebas sin placa lo apagan para probar el resto del camino con el procesador)
+RING_MAX_BYTES = 40 * 1024 * 1024  # lo guardado de una cámara nunca pasa de esto (una principal de 8 Mbit/s: 40 s)
+CUT_LATE_S = 1.0  # el tramo pedido tiene que estar entero: como mucho le puede faltar esto al final
+CUT_LEAD_MAX_S = 20.0  # si el cuadro clave anterior está más lejos que esto, no vale la pena decodificar tanto
+
+
+@dataclass
+class _Gop:
+    """Un grupo de paquetes que se puede decodificar solo: arranca en un cuadro clave."""
+    t: float  # cuándo llegó su cuadro clave (reloj `time.monotonic`)
+    packets: list = field(default_factory=list)  # (cuándo llegó, paquete)
+    size: int = 0
+
+
+@dataclass
+class Cut:
+    """Un tramo del video tal como llegó: los paquetes desde un cuadro clave, con la hora de llegada de cada uno, y lo
+    que hace falta para decodificarlos aparte (qué códec y sus datos de arranque)."""
+    codec: str
+    extradata: bytes | None
+    packets: list  # (cuándo llegó [monotonic], paquete de PyAV)
+    start: float  # el tramo pedido (monotonic)
+    end: float
+    offset: float = 0.0  # lo que hay que sumarle a la hora de llegada para tener el reloj de quien pidió el tramo
+
+    @property
+    def size(self) -> int:
+        return sum(p.size for _t, p in self.packets)
 
 _lock = threading.Lock()
 _available: bool | None = None
@@ -113,8 +149,14 @@ class AvCapture:
     av = True  # (el worker lo distingue de OpenCV)
 
     def __init__(self, url: str, input_args: list[str] | None = None, use_gpu: bool | None = None,
-                 threads: int | None = 1):
+                 threads: int | None = 1, ring_s: float = 0.0):
         self.url = url
+        # cuántos segundos de video (comprimido, como llega) se guardan para el clip fluido de las alertas (0 = nada)
+        self.ring_s = max(0.0, float(ring_s or 0.0))
+        self._gops: deque[_Gop] = deque()
+        self._ring_bytes = 0
+        self._codec = ""  # (para decodificar aparte un tramo guardado, también con la conexión ya cerrada)
+        self._extradata: bytes | None = None
         self.gpu = False
         self.why = ""
         self.source_fps = 0.0
@@ -139,18 +181,69 @@ class AvCapture:
             # (si la placa no puede y decodifica el procesador: los hilos de siempre, uno salvo un video muy grande;
             # 0 = los que elija FFmpeg)
             ctx.thread_count = int(threads or 0)
-            self._frames = self._cont.decode(self._stream)
+            self._frames = self._read()
             self._pending = next(self._frames)
         except Exception as exc:  # noqa: BLE001 - no abrió: el worker lo trata como OpenCV que no abre
             self.why = redact(f"{type(exc).__name__}: {exc}")[:300]
             self.release()
             return
         self.gpu = getattr(self._pending.format, "name", "") == "cuda"
+        try:
+            ctx = self._stream.codec_context
+            self._codec, self._extradata = ctx.name or "", bytes(ctx.extradata) if ctx.extradata else None
+        except Exception:  # noqa: BLE001 - sin esto no hay clip fluido (queda el de siempre), el video anda igual
+            self._codec = ""
         rate = self._stream.average_rate or self._stream.guessed_rate or self._stream.base_rate
         try:
             self.source_fps = float(rate) if rate else 0.0
         except (TypeError, ValueError, ZeroDivisionError):
             self.source_fps = 0.0
+
+    def _read(self):
+        """Los cuadros del video, de a uno (lo mismo que `container.decode`), guardando de paso cada paquete en el
+        anillo si se pidió."""
+        for packet in self._cont.demux(self._stream):
+            if self.ring_s > 0 and packet.size:
+                self._keep(packet)
+            yield from packet.decode()
+
+    # -- lo último que mandó la cámara, tal como llegó (para el clip fluido)
+    def _keep(self, packet) -> None:
+        now = time.monotonic()
+        gops = self._gops
+        if packet.is_keyframe or not gops:
+            if not packet.is_keyframe:
+                return  # (hasta el primer cuadro clave no hay de dónde empezar a decodificar)
+            gops.append(_Gop(now))
+        g = gops[-1]
+        g.packets.append((now, packet))
+        g.size += packet.size
+        self._ring_bytes += packet.size
+        # se tira lo viejo de a grupos enteros, dejando siempre uno que arranque antes del rato pedido
+        while len(gops) >= 2 and (gops[1].t <= now - self.ring_s or self._ring_bytes > RING_MAX_BYTES):
+            self._ring_bytes -= gops.popleft().size
+        if self._ring_bytes > RING_MAX_BYTES:  # un solo grupo que no entra (sin cuadros clave hace rato): se espera
+            gops.clear()                       # al próximo cuadro clave
+            self._ring_bytes = 0
+
+    @property
+    def ring_bytes(self) -> int:
+        return self._ring_bytes
+
+    def cut(self, start: float, end: float) -> Cut | None:
+        """Los paquetes que hacen falta para ver de `start` a `end` (reloj `time.monotonic`): desde el cuadro clave
+        anterior a `start` hasta `end`. None si lo guardado no cubre ese tramo (recién conectada, un cuadro clave cada
+        muchos segundos, o el anillo apagado). Solo desde el hilo de la cámara."""
+        gops = self._gops
+        if not gops or not self._codec or gops[0].t > start:
+            return None
+        first = max(k for k, g in enumerate(gops) if g.t <= start)
+        if start - gops[first].t > CUT_LEAD_MAX_S:
+            return None
+        packets = [tp for k, g in enumerate(gops) if k >= first for tp in g.packets if tp[0] <= end + 0.5]
+        if not packets or packets[-1][0] < end - CUT_LATE_S:
+            return None
+        return Cut(self._codec, self._extradata, packets, start, end)
 
     # -- la cara de cv2.VideoCapture
     def isOpened(self) -> bool:

@@ -169,14 +169,55 @@ class FaceFilter:
     def apply(self, frame: np.ndarray, people: list[tuple[Box, object]], ts: float) -> tuple[np.ndarray, int]:
         """Una copia de `frame` con las caras tapadas y cuántas se taparon."""
         out = frame.copy()
-        size = (frame.shape[1], frame.shape[0])
-        n = 0
-        for box in self.heads(people, ts):
-            c = _clip(box, size)
-            if c is not None:
-                blur(out, c)
-                n += 1
-        return out, n
+        return out, blur_boxes(out, self.heads(people, ts))
+
+
+def blur_boxes(frame: np.ndarray, boxes: list[Box]) -> int:
+    """Tapa esos recuadros de `frame` (en el lugar). Devuelve cuántos tapó (los que caen dentro de la imagen)."""
+    size = (frame.shape[1], frame.shape[0])
+    n = 0
+    for box in boxes:
+        c = _clip(box, size)
+        if c is not None:
+            blur(frame, c)
+            n += 1
+    return n
+
+
+def find_people(frame: np.ndarray, detector, pose=None, group: int = 8) -> list[tuple[Box, object]]:
+    """A quién taparle la cara en un cuadro suelto de un video ya grabado (el clip fluido de una cámara de identidad
+    reservada): todas las personas que da el detector de la cámara con `BLUR_CONF` (o su confianza, si es menor) y la
+    postura de cada una (de a `group`, las tandas que la placa tiene comprobadas). Sin postura (no hay, falló, o no
+    la ve) queda None: se tapa la parte de arriba del recuadro. Si el detector falla, sale el error: ese cuadro no
+    se puede dar por tapado."""
+    conf = min(float(getattr(detector, "conf", 0.35)), BLUR_CONF)
+    dets = detector.detect(frame, conf=conf) if getattr(detector, "tunable", False) else detector.detect(frame)
+    boxes = [tuple(float(v) for v in d.bbox) for d in dets if getattr(d, "label", "persona") == "persona"]
+    kps: list = [None] * len(boxes)
+    if pose is not None:
+        many = getattr(pose, "estimate_many", None)  # (un estimador de prueba puede tener solo `estimate`)
+        for i in range(0, len(boxes), max(1, group)):
+            part = boxes[i:i + group]
+            try:
+                kps[i:i + group] = list(many(frame, part)) if many is not None else [pose.estimate(frame, b)
+                                                                                     for b in part]
+            except Exception:  # noqa: BLE001, S110 - sin postura igual se tapa (la parte de arriba del recuadro)
+                pass
+    return list(zip(boxes, kps))
+
+
+def two_sided(seen: list[tuple[float, list[tuple[Box, object]]]], keep_s: float = MACHINE_KEEP_S) -> list[list[Box]]:
+    """Las cabezas a tapar en cada cuadro de un video ya grabado. `seen`: por cuadro, en orden, (cuándo, personas).
+    Como en vivo: las de ese cuadro y las de quien se dejó de ver hace menos de `keep_s`. Y, como acá se conoce lo que
+    sigue, también las de quien el detector va a ver recién dentro de `keep_s` (alguien que entra a la imagen y el
+    detector tarda unos cuadros en verlo: en vivo esos cuadros quedaban con la cara a la vista)."""
+    fwd = FaceFilter(keep_s)
+    out = [fwd.heads(people, t) for t, people in seen]
+    bwd = FaceFilter(keep_s)
+    for k in range(len(seen) - 1, -1, -1):
+        t, people = seen[k]
+        out[k] = out[k] + bwd.heads(people, -t)[len(people):]  # (lo de este cuadro ya está: solo lo que viene)
+    return out
 
 
 def people_of(dets, tracks) -> list[tuple[Box, object]]:
