@@ -1873,9 +1873,20 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   - **Lo que se pierde:** quien toma en la góndola y se lo guarda ya fuera de la zona (hasta el 20 dic avisaba hasta
     10 s después de la toma, estuviera donde estuviera). En 7 días, de las 574 alertas con la persona fuera de toda
     góndola: ningún hurto y 1 dudosa. La IA de movimientos, salida sin pago, zona restringida y violencia no cambian.
-  - **En Auto servis las góndolas están dibujadas sobre los muebles** (freezers, latas), no sobre el piso donde se
-    para el cliente: con esta regla sus cámaras casi no avisan hasta que se vuelvan a marcar (62 de sus 96 alertas
-    eran con la persona «fuera»).
+  - **Auto servis queda casi mudo hasta volver a marcar sus góndolas:** 62 de sus 96 alertas eran con la persona
+    «fuera». En «Puerta 01» (la única que se miró) la zona está dibujada sobre los freezers y las latas, no sobre el
+    piso donde se para el cliente; las otras no se vieron.
+  - **Plan para bajar las alertas** (el dueño: «mañana comenzaremos el plan para bajar alertas. Elaborame el pdf»):
+    `docs/plan-bajar-alertas.html` + `.pdf` (7 páginas; arranca el lunes 21 dic y sigue el cronograma del 18). La
+    regla en claro, cómo se marca una góndola (dibujo de bien y mal, 8 reglas, probar con «Ver con la IA»: «ahora 1»
+    debajo del nombre de la zona), las cámaras que quedan sin alertas de gestos, cámara por cámara para cada técnico
+    (alertas de 3 días, dentro/fuera, qué parte de la imagen tapan las góndolas, qué hacer), día por día hasta el 8
+    ene, la rutina (revisar todo a las 9:00 y 16:30, zonas hasta las 15:00 de lunes a jueves, planilla de cambios) y
+    cómo se mide. Orden: lunes 21, Auto servis y las 5 peores de la Farmacia (Técnico 2) y Ancap (Técnico 1); martes
+    22, Mayorista, Cristino y el resto de la Farmacia; miércoles 23, meta 1 (menos de 500 por día). La grabación del
+    29 dic actúa la mitad de los hurtos dentro de la góndola y la mitad fuera, para medir lo que pierde la regla.
+    Pendiente del dueño: depósitos de la Farmacia y de Mayorista como «Personal», el local de la grabación y cargar
+    los horarios. Rehacer el PDF: Node con Playwright (`page.pdf` A4, con pie de página).
   - **App 1.62.0:** `oficina.GESTURES_RULE` y `GESTURES_WHERE`: «Avisa de» no lista los gestos de una cámara sin
     góndola y el detalle dice «No avisa: gestos (falta marcar una zona «Góndola»…)»; «Alertas que da…» lo explica
     debajo de las casillas; la ayuda de la zona «Góndola» del editor y los avisos de la ventana de prueba

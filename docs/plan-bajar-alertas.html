@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Plan para bajar las alertas</title>
+<style>
+  @page { size: A4; }
+  :root { --ink:#1b1f24; --muted:#5b6470; --line:#d9dee5; --accent:#011b5d; --ok:#2f8f46; --warn:#b7791f; --bad:#c0392b;
+          --bg:#f4f6f8; --f1:#e3ebfa; --rec:#fde7cc; --train:#dcf1e1; --off:#eceff3; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Inter, Arial, sans-serif; color: var(--ink); font-size: 9.8pt; line-height: 1.38; margin: 0; }
+  h1 { font-size: 21pt; margin: 0 0 2px; letter-spacing: -0.3px; color: #fff; line-height: 1.15; }
+  h2 { font-size: 13.5pt; margin: 13px 0 6px; color: var(--accent); page-break-after: avoid; }
+  h3 { font-size: 11pt; margin: 10px 0 4px; color: var(--accent); page-break-after: avoid; }
+  p { margin: 4px 0; }
+  ul, ol { margin: 4px 0 4px 18px; padding: 0; }
+  li { margin: 2px 0; }
+  .hero { background: var(--accent); color: #fff; border-radius: 10px; padding: 12px 18px; display: flex; gap: 16px;
+          align-items: center; margin-bottom: 12px; }
+  .hero img { width: 58px; height: 58px; }
+  .hero .brand { font-size: 9.5pt; letter-spacing: 2px; text-transform: uppercase; opacity: .85; font-weight: 700; }
+  .hero .sub { font-size: 11.5pt; opacity: .92; margin-top: 3px; }
+  .lead { font-size: 10.6pt; }
+  .box { border: 1px solid var(--line); border-left: 5px solid var(--accent); padding: 7px 12px; margin: 8px 0; border-radius: 7px;
+         page-break-inside: avoid; }
+  .box.ok { border-left-color: var(--ok); }
+  .box.warn { border-left-color: var(--warn); }
+  .box.bad { border-left-color: var(--bad); }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 8px 0; page-break-inside: avoid; }
+  .kpis div { background: var(--bg); border-radius: 8px; padding: 7px 10px; font-size: 9pt; }
+  .kpis > div > b:first-child { display: block; color: var(--accent); font-size: 15pt; line-height: 1.15; }
+  .kpis .good > b:first-child { color: var(--ok); }
+  .kpis .alert > b:first-child { color: var(--bad); }
+  .three { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin: 8px 0; page-break-inside: avoid; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 8px 0; page-break-inside: avoid; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 9.3pt; }
+  .card h3 { margin-top: 0; }
+  .card.m1 { border-top: 4px solid var(--accent); }
+  .card.m2 { border-top: 4px solid var(--warn); }
+  .card.m3 { border-top: 4px solid var(--ok); }
+  .card.good { border-top: 4px solid var(--ok); }
+  .card.wrong { border-top: 4px solid var(--bad); }
+  .card svg { width: 100%; height: auto; display: block; border-radius: 5px; margin-bottom: 5px; }
+  .card .verdict { font-weight: 700; }
+  .card.good .verdict { color: var(--ok); }
+  .card.wrong .verdict { color: var(--bad); }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0; font-size: 9pt; }
+  th, td { border: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: var(--bg); }
+  tr { page-break-inside: avoid; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  tr.total td { font-weight: 700; background: var(--bg); }
+  .days td, .days th { text-align: center; padding: 4px 2px; }
+  .days td.hit { background: var(--train); font-weight: 700; }
+  .cams { font-size: 8.7pt; }
+  .cams td:first-child { width: 21%; font-weight: 700; }
+  .cams td:nth-child(2), .cams td:nth-child(3), .cams td:nth-child(4) { width: 9%; }
+  .week { font-size: 8.6pt; }
+  .week td:first-child { width: 11%; font-weight: 700; white-space: nowrap; }
+  .week td:nth-child(2), .week td:nth-child(3) { width: 31%; }
+  .week tr.off td { background: var(--off); color: var(--muted); }
+  .week tr.rec td { background: #fff7ed; }
+  .week tr.hito td { background: #eef6ef; }
+  .muted { color: var(--muted); }
+  .small { font-size: 8.8pt; }
+  .pb { page-break-before: always; }
+  .wk { break-inside: avoid; page-break-inside: avoid; }
+  .tag { display: inline-block; font-weight: 700; font-size: 8pt; padding: 0 5px; border-radius: 4px; background: var(--bg); color: var(--accent); }
+  .tag.red { background: #f6dcdc; color: var(--bad); }
+  .tag.green { background: var(--train); color: #1f6b33; }
+  .check { list-style: none; margin-left: 0; }
+  .check li { padding-left: 20px; position: relative; }
+  .check li::before { content: ""; position: absolute; left: 2px; top: 3px; width: 10px; height: 10px; border: 1.4px solid var(--accent);
+                      border-radius: 2px; }
+</style>
+</head>
+
+<body>
+
+<div class="hero">
+  <img src="../public/img/logo-blanco.png" alt="">
+  <div>
+    <div class="brand">Analítica Crítica · uso interno</div>
+    <h1>Plan para bajar las alertas</h1>
+    <div class="sub">Arranca el lunes 21 de diciembre de 2026 · dos técnicos · lunes a viernes · sigue el cronograma del 18 de diciembre</div>
+  </div>
+</div>
+
+<p class="lead"><b>La idea en una frase:</b> desde hoy los gestos («mano al bolsillo», «mano en la ropa») avisan
+<b>solo si la persona está parada dentro de una zona «Góndola»</b>. Con eso, las zonas pasan a ser la perilla del
+sistema: una góndola bien marcada da alertas donde importa; una que tapa toda la imagen da ruido; una mal ubicada deja
+la cámara muda. Este plan dice <b>qué zona tocar, en qué cámara, quién y qué día</b>, y cómo medimos si bajó.</p>
+
+<h2>Dónde estamos</h2>
+<div class="kpis">
+  <div class="alert"><b>582</b>alertas por día (del viernes 18 al domingo 20: 1.747 en 3 días). Todas son de gestos.</div>
+  <div class="alert"><b>12 de 5.261</b>alertas de los últimos 7 días sirvieron: 1 hurto y 11 dudosas. Una de cada 440.</div>
+  <div><b>579</b>quedaron sin revisar del fin de semana (174 del sábado y 405 del domingo).</div>
+  <div class="good"><b>≈ 420</b>por día quedarían solo con la regla nueva, sin tocar ninguna zona (estimado).</div>
+</div>
+
+<table class="days">
+  <tr><th>Día</th><th>Vie 11</th><th>Sáb 12</th><th>Dom 13</th><th>Lun 14</th><th>Mar 15</th><th>Mié 16</th><th>Jue 17</th><th>Vie 18</th><th>Sáb 19</th><th>Dom 20</th></tr>
+  <tr><td><b>Alertas</b></td><td>1.229</td><td>937</td><td>870</td><td>857</td><td>833</td><td>948</td><td>875</td><td class="hit">687</td><td class="hit">654</td><td class="hit">406</td></tr>
+</table>
+<p class="small muted">En verde, los días con el arreglo de la caja ya andando (desde el viernes 18 a las 04:30).</p>
+
+<h3>Lo que ya se cambió en el sistema</h3>
+<table>
+  <tr><th style="width:17%">Rige desde</th><th>Qué cambió</th><th style="width:30%">Efecto</th></tr>
+  <tr><td>Vie 18 dic, 04:30</td><td>Los gestos no avisan en la caja, a un paso de ella ni hasta 10 segundos después de pagar. Una sola
+      alerta de gesto por persona cada 30 segundos.</td><td>Las dos cajas de Ancap: de unas 240 por día cada una a 33.
+      El total de un día de semana: de 875 a 687.</td></tr>
+  <tr><td>Dom 20 dic, 04:30</td><td>Rozar la góndola un instante no cuenta: hay que estar al menos 1 segundo.</td><td>Poco:
+      2 de cada 100.</td></tr>
+  <tr><td><b>Lun 21 dic, 04:30</b></td><td><b>Los gestos avisan solo con la persona parada dentro de una góndola marcada.</b>
+      Una cámara sin ninguna zona «Góndola» deja de dar alertas de gestos.</td><td><b>28 de cada 100 menos</b> (estimado con las
+      alertas del 18 al 20).</td></tr>
+</table>
+
+<h2>Metas</h2>
+<div class="three">
+  <div class="card m1"><h3>Miércoles 23 de diciembre</h3>
+    <ul><li>Menos de <b>500 alertas por día</b> en un día de semana.</li>
+        <li>Góndolas vueltas a marcar en Auto servis, Ancap, Farmacia, Mayorista y Cristino.</li>
+        <li>Nada sin revisar al cierre de cada día.</li></ul></div>
+  <div class="card m2"><h3>Viernes 8 de enero</h3>
+    <ul><li>Menos de <b>300 por día</b>.</li>
+        <li>«Falsa alarma» por debajo del 10 % en cada cliente.</li>
+        <li>Primera medida con hurtos actuados: de cada 10, cuántos ve el sistema.</li></ul></div>
+  <div class="card m3"><h3>Viernes 29 de enero</h3>
+    <ul><li>Menos de <b>200 por día</b>.</li>
+        <li>«Falsa alarma» por debajo del 5 %.</li>
+        <li>7 de cada 10 hurtos actuados dan alerta en la prueba ciega.</li></ul></div>
+</div>
+
+<h2>La regla nueva, en claro</h2>
+<div class="two">
+  <div class="box ok" style="margin:0"><b>Avisa cuando se dan las tres cosas:</b>
+    <ol><li>La persona está <b>parada dentro de una zona «Góndola»</b> (cuentan los pies).</li>
+        <li>Estiró el brazo al estante y lo volvió al cuerpo («tomó algo»).</li>
+        <li>Enseguida llevó la mano al bolsillo o adentro de la ropa.</li></ol></div>
+  <div class="box bad" style="margin:0"><b>No avisa:</b>
+    <ul><li>Si la persona ya salió de la góndola, aunque haya tomado algo antes.</li>
+        <li>En una cámara que no tiene ninguna zona «Góndola».</li>
+        <li>En una zona «Personal».</li>
+        <li>En la caja, a un paso de ella, o hasta 10 segundos después.</li></ul></div>
+</div>
+
+<table>
+  <tr><th>Cliente</th><th class="num">Alertas en 3 días</th><th class="num">Dentro de una góndola</th><th class="num">Fuera</th>
+      <th class="num">Cámara sin góndola</th><th class="num">Queda con la regla</th></tr>
+  <tr><td>Farmacia Pitagoras</td><td class="num">728</td><td class="num">678</td><td class="num">43</td><td class="num">7</td><td class="num">678 (−7 %)</td></tr>
+  <tr><td>Ancap San Luis</td><td class="num">542</td><td class="num">291</td><td class="num">53</td><td class="num">198</td><td class="num">291 (−46 %)</td></tr>
+  <tr><td>Mayorista Alberto</td><td class="num">253</td><td class="num">192</td><td class="num">61</td><td class="num">0</td><td class="num">192 (−24 %)</td></tr>
+  <tr><td>Cristino</td><td class="num">128</td><td class="num">68</td><td class="num">12</td><td class="num">48</td><td class="num">68 (−47 %)</td></tr>
+  <tr><td>Auto servis el paso</td><td class="num">96</td><td class="num">29</td><td class="num">62</td><td class="num">5</td><td class="num">29 (−70 %)</td></tr>
+  <tr class="total"><td>Total</td><td class="num">1.747</td><td class="num">1.258</td><td class="num">231</td><td class="num">258</td><td class="num">1.258 (−28 %)</td></tr>
+</table>
+<p class="small muted">Del viernes 18 al domingo 20 de diciembre. «Dentro» y «fuera» según dónde estaban los pies de la persona en el momento de
+la alerta. Minas, Bazar Tacuarembó, Almacén Sol y Luz y Sanfer no dieron alertas esos días.</p>
+
+<div class="box warn"><b>Lo que hay que leer en esa tabla.</b> La Farmacia casi no baja (−7 %) porque sus góndolas tapan
+entre el 60 y el 97 % de la imagen: ahí todo el mundo está «dentro». En Auto servis pasa lo contrario: 62 de sus 96 alertas
+fueron con la persona fuera de la góndola, y en la cámara que miramos («Puerta 01») la zona está dibujada sobre los
+freezers y no sobre el piso: casi nadie está «dentro» y las cámaras quedan casi mudas. Las dos cosas se arreglan igual: <b>volviendo a marcar las góndolas sobre el piso, frente a cada estante</b>.</div>
+
+<div class="box"><b>Lo que se pierde, dicho de frente.</b> Quien toma algo en la góndola y se lo guarda tres pasos más allá
+ya no da alerta de gesto (hasta ayer avisaba hasta 10 segundos después, estuviera donde estuviera). En 7 días hubo 574
+alertas con la persona fuera de toda góndola: ninguna fue hurto y una sola quedó dudosa. Cuánto se pierde de verdad lo
+va a decir la grabación de hurtos actuados del martes 29.</div>
+
+<div class="wk">
+<h3>Cámaras que desde hoy no dan alertas de gestos (no tienen góndola)</h3>
+<table class="small">
+  <tr><th style="width:24%">Cliente</th><th style="width:34%">Cámaras</th><th>Qué hacer</th></tr>
+  <tr><td>Ancap San Luis</td><td>«caja» y «caja 2» (daban 66 por día entre las dos) y las de afuera</td><td>Nada. En la caja el gesto
+      de pagar es igual al de guardarse algo: 97 de cada 100 eran «normal».</td></tr>
+  <tr><td>Cristino</td><td>«Canal 6» (sin ninguna zona, 12 por día) y «Entrada Agraciada»</td><td>Mirarlas: si se ven estantes al
+      alcance del cliente, marcarles la góndola. Ponerle nombre a «Canal 6».</td></tr>
+  <tr><td>Mayorista Alberto</td><td>«Fiambrería» (sin zonas), «depo», «Zona de Pedidos 02»</td><td>«Fiambrería»: marcar góndola si
+      hay mercadería al alcance. Las otras quedan así.</td></tr>
+  <tr><td>Auto servis el paso</td><td>«Caja 03»</td><td>Nada.</td></tr>
+  <tr><td>Farmacia Pitagoras</td><td>«ofi fondo»</td><td>Nada: es una oficina.</td></tr>
+  <tr><td>Otros</td><td>Almacén Sol y Luz «Canal 1» (sin zonas), Minas «Caja mostrador», Sanfer (las dos)</td><td>Almacén Sol y Luz:
+      marcarle zonas. Las demás quedan así.</td></tr>
+</table>
+</div>
+
+<h2 class="pb">Cómo se marca una góndola</h2>
+<p>El sistema no mira el estante ni las manos para saber dónde está alguien: mira <b>los pies</b>, el punto del medio del
+borde de abajo del recuadro de la persona. La zona «Góndola» es entonces <b>el pedazo de piso donde se para el cliente
+cuando agarra algo</b>.</p>
+
+<div class="three">
+  <div class="card good">
+    <svg viewBox="0 0 200 128" role="img" aria-label="Góndola marcada sobre el piso, frente al estante">
+      <rect width="200" height="128" fill="#eef1f5"/>
+      <rect x="8" y="8" width="184" height="36" fill="#c3ccd8"/>
+      <line x1="8" y1="20" x2="192" y2="20" stroke="#8d99a8" stroke-width="1"/>
+      <line x1="8" y1="32" x2="192" y2="32" stroke="#8d99a8" stroke-width="1"/>
+      <polygon points="6,46 194,46 198,96 2,96" fill="#2f8f46" fill-opacity=".22" stroke="#2f8f46" stroke-width="1.6"/>
+      <text x="10" y="92" font-size="8" font-weight="700" fill="#1f6b33">Góndola</text>
+      <rect x="88" y="30" width="26" height="56" fill="none" stroke="#011b5d" stroke-width="1.3" stroke-dasharray="3 2"/>
+      <circle cx="101" cy="38" r="5" fill="#011b5d"/>
+      <line x1="101" y1="43" x2="101" y2="66" stroke="#011b5d" stroke-width="2.4"/>
+      <line x1="101" y1="50" x2="113" y2="40" stroke="#011b5d" stroke-width="2"/>
+      <line x1="101" y1="66" x2="95" y2="84" stroke="#011b5d" stroke-width="2"/>
+      <line x1="101" y1="66" x2="107" y2="84" stroke="#011b5d" stroke-width="2"/>
+      <circle cx="101" cy="86" r="3.2" fill="#c0392b"/>
+      <text x="118" y="89" font-size="7.5" fill="#c0392b" font-weight="700">pies</text>
+      <text x="100" y="116" font-size="7.5" fill="#5b6470" text-anchor="middle">pasillo, puerta, caja: afuera</text>
+    </svg>
+    <div class="verdict">Bien</div>
+    El piso delante del estante, a todo su largo y hasta un paso largo (un metro y medio). Los pies quedan adentro.
+  </div>
+  <div class="card wrong">
+    <svg viewBox="0 0 200 128" role="img" aria-label="Zona dibujada sobre el mueble">
+      <rect width="200" height="128" fill="#eef1f5"/>
+      <rect x="8" y="8" width="184" height="36" fill="#c3ccd8"/>
+      <line x1="8" y1="20" x2="192" y2="20" stroke="#8d99a8" stroke-width="1"/>
+      <line x1="8" y1="32" x2="192" y2="32" stroke="#8d99a8" stroke-width="1"/>
+      <polygon points="6,6 194,6 194,46 6,46" fill="#c0392b" fill-opacity=".2" stroke="#c0392b" stroke-width="1.6"/>
+      <text x="10" y="16" font-size="8" font-weight="700" fill="#c0392b">Góndola</text>
+      <rect x="88" y="30" width="26" height="56" fill="none" stroke="#011b5d" stroke-width="1.3" stroke-dasharray="3 2"/>
+      <circle cx="101" cy="38" r="5" fill="#011b5d"/>
+      <line x1="101" y1="43" x2="101" y2="66" stroke="#011b5d" stroke-width="2.4"/>
+      <line x1="101" y1="50" x2="113" y2="40" stroke="#011b5d" stroke-width="2"/>
+      <line x1="101" y1="66" x2="95" y2="84" stroke="#011b5d" stroke-width="2"/>
+      <line x1="101" y1="66" x2="107" y2="84" stroke="#011b5d" stroke-width="2"/>
+      <circle cx="101" cy="86" r="3.2" fill="#c0392b"/>
+      <text x="118" y="89" font-size="7.5" fill="#c0392b" font-weight="700">pies afuera</text>
+    </svg>
+    <div class="verdict">Mal: sobre el mueble</div>
+    Los pies nunca están arriba del estante: la cámara no avisa nunca. Así está hoy «Puerta 01» de Auto servis.
+  </div>
+  <div class="card wrong">
+    <svg viewBox="0 0 200 128" role="img" aria-label="Zona que tapa toda la imagen">
+      <rect width="200" height="128" fill="#eef1f5"/>
+      <rect x="8" y="8" width="184" height="36" fill="#c3ccd8"/>
+      <line x1="8" y1="20" x2="192" y2="20" stroke="#8d99a8" stroke-width="1"/>
+      <line x1="8" y1="32" x2="192" y2="32" stroke="#8d99a8" stroke-width="1"/>
+      <polygon points="3,3 197,3 197,125 3,125" fill="#c0392b" fill-opacity=".16" stroke="#c0392b" stroke-width="1.6"/>
+      <text x="10" y="120" font-size="8" font-weight="700" fill="#c0392b">Góndola</text>
+      <rect x="62" y="30" width="26" height="56" fill="none" stroke="#011b5d" stroke-width="1.3" stroke-dasharray="3 2"/>
+      <circle cx="75" cy="38" r="5" fill="#011b5d"/>
+      <line x1="75" y1="43" x2="75" y2="66" stroke="#011b5d" stroke-width="2.4"/>
+      <line x1="75" y1="66" x2="69" y2="84" stroke="#011b5d" stroke-width="2"/>
+      <line x1="75" y1="66" x2="81" y2="84" stroke="#011b5d" stroke-width="2"/>
+      <circle cx="75" cy="86" r="3.2" fill="#c0392b"/>
+      <rect x="140" y="56" width="26" height="56" fill="none" stroke="#011b5d" stroke-width="1.3" stroke-dasharray="3 2"/>
+      <circle cx="153" cy="64" r="5" fill="#011b5d"/>
+      <line x1="153" y1="69" x2="153" y2="92" stroke="#011b5d" stroke-width="2.4"/>
+      <line x1="153" y1="92" x2="147" y2="110" stroke="#011b5d" stroke-width="2"/>
+      <line x1="153" y1="92" x2="159" y2="110" stroke="#011b5d" stroke-width="2"/>
+      <circle cx="153" cy="112" r="3.2" fill="#c0392b"/>
+    </svg>
+    <div class="verdict">Mal: toda la imagen</div>
+    Todos están «dentro»: el que pasa, el que hace la fila, el empleado. Así están hoy casi todas las de la Farmacia.
+  </div>
+</div>
+
+<h3>Las 8 reglas para marcar</h3>
+<ol>
+  <li><b>La góndola es piso</b>: desde el pie del estante hasta un paso largo (más o menos un metro y medio), a todo el
+      largo del estante. En un pasillo angosto con estantes a los dos lados, todo el piso del pasillo.</li>
+  <li><b>Quedan afuera</b>: la puerta y el camino de entrada, la fila y el frente de la caja, los pasillos donde no hay
+      mercadería al alcance, y lo que está detrás de los mostradores.</li>
+  <li><b>Detrás del mostrador, depósito y trastienda van como «Personal»</b>. Ahí los gestos no avisan y los empleados no
+      se cuentan como clientes.</li>
+  <li><b>El mostrador donde se atiende o se cobra va como «Caja»</b>, marcada del lado del cliente.</li>
+  <li><b>Una góndola por estante o por pasillo</b>, con un nombre que el cliente entienda: «Góndola lácteos», «Heladeras»,
+      «Pasillo limpieza». No «góndola_1» ni un número. Dos zonas no pueden llamarse igual en la misma cámara.</li>
+  <li><b>Si en esa cámara un cliente no puede agarrar mercadería</b> (una caja, una puerta, la calle), no se le marca
+      góndola: queda sin alertas de gestos, y está bien.</li>
+  <li><b>Probar antes de pasar a la otra</b>: en «En vivo», con «Ver con la IA de esta PC» tildado, esperar a que alguien se
+      pare frente al estante. Debajo del nombre de la zona tiene que decir «ahora 1» (tarda un par de segundos). Si no lo
+      dice, la zona quedó corta: agrandarla hacia donde están los pies.</li>
+  <li><b>Guardar y anotar</b>. El cambio rige en menos de un minuto, sin reiniciar nada. Anotar en la planilla: fecha,
+      cámara y qué se cambió, para saber después a qué cambio se debe cada baja.</li>
+</ol>
+
+<div class="box"><b>En la app 1.62.0</b> (actualizar con «★ Actualizar» antes de empezar): en «Clientes», la columna «Avisa de»
+ya no muestra «Gestos» en una cámara sin góndola, y el detalle dice «No avisa: gestos (falta marcar una zona «Góndola»)».
+El editor de zonas lo recuerda en la ayuda de «Góndola», y «Alertas que da…» lo dice debajo de las casillas.</div>
+
+<h2 class="pb">Cámara por cámara</h2>
+<p class="small muted">Alertas del viernes 18 al domingo 20 (3 días). «Dentro / fuera»: con los pies dentro o fuera de una góndola.
+«Tapa»: qué parte de la imagen cubren hoy las góndolas de esa cámara: más de la mitad casi siempre es demasiado.</p>
+
+<div class="wk">
+<h3>Técnico 1 · Ancap San Luis <span class="tag">lunes 21</span></h3>
+<table class="cams">
+  <tr><th>Cámara</th><th class="num">Alertas</th><th class="num">Dentro / fuera</th><th class="num">Tapa</th><th>Qué hacer</th></tr>
+  <tr><td>gondola 3 (hay dos)</td><td class="num">76 y 74</td><td class="num">64/12 · 65/9</td><td class="num">49 % · 53 %</td>
+      <td>Achicar a la franja de piso frente a cada estante. Cambiarle el nombre a una de las dos (hoy se llaman igual).</td></tr>
+  <tr><td>heladeras</td><td class="num">69</td><td class="num">42/27</td><td class="num">58 %</td><td>La góndola es el piso frente a las
+      heladeras, un paso. Sacar de la zona el camino a la caja.</td></tr>
+  <tr><td>gondola 2</td><td class="num">69</td><td class="num">64/5</td><td class="num">56 %</td><td>Achicar a la franja frente al estante.</td></tr>
+  <tr><td>gondola</td><td class="num">56</td><td class="num">56/0</td><td class="num">59 %</td><td>Lo mismo. Si se ve dónde repone o atiende el
+      personal, marcar «Personal».</td></tr>
+  <tr><td>caja · caja 2</td><td class="num">198</td><td class="num">sin góndola</td><td class="num">—</td><td>No tocar: dejaron de avisar solas.</td></tr>
+</table>
+<p class="small">De paso, para el reporte del cliente: nombres de las cámaras «Canal 1/3/5/6/9», zonas «6» y «goondola», y un surtidor
+por zona en una sola cámara (hoy «Canal 1» tiene una zona para toda la playa).</p>
+</div>
+
+<div class="wk">
+<h3>Técnico 1 · Mayorista Alberto <span class="tag">martes 22</span></h3>
+<table class="cams">
+  <tr><th>Cámara</th><th class="num">Alertas</th><th class="num">Dentro / fuera</th><th class="num">Tapa</th><th>Qué hacer</th></tr>
+  <tr><td>Entrada Heladera</td><td class="num">85</td><td class="num">68/17</td><td class="num">55 %</td><td>Góndola solo frente a las heladeras; la
+      entrada, afuera. Marcar la <b>línea de entrada</b> con la flecha (falta para el reporte).</td></tr>
+  <tr><td>gondola 2</td><td class="num">76</td><td class="num">76/0</td><td class="num">68 %</td><td>Achicar a las franjas frente a los estantes.</td></tr>
+  <tr><td>gondola fia</td><td class="num">55</td><td class="num">37/18</td><td class="num">50 %</td><td>Lo mismo; «Personal» detrás del mostrador de
+      fiambrería.</td></tr>
+  <tr><td>frente caja</td><td class="num">34</td><td class="num">10/24</td><td class="num">27 %</td><td>Con la regla nueva quedan unas 10. Revisar que la
+      góndola no agarre la fila de la caja.</td></tr>
+  <tr><td>Depo 1 · Depo 2</td><td class="num">0</td><td class="num">—</td><td class="num">85 % · 100 %</td><td>Depósitos: pasar la góndola a
+      «Personal» si Santiago lo aprueba.</td></tr>
+</table>
+<p class="small">De paso, para el reporte: zonas de personal (hoy hay una sola, en «depo»), dos cámaras «Caja», «camara 15», «Canal 16», la
+zona «gonzalo» de «caja F» y las «góndola_1» / «caja_1».</p>
+</div>
+
+<div class="wk">
+<h3>Técnico 1 · Cristino <span class="tag">martes 22</span></h3>
+<table class="cams">
+  <tr><th>Cámara</th><th class="num">Alertas</th><th class="num">Dentro / fuera</th><th class="num">Tapa</th><th>Qué hacer</th></tr>
+  <tr><td>agraciada 3</td><td class="num">43</td><td class="num">41/2</td><td class="num">69 %</td><td>Achicar a las franjas frente a los estantes.</td></tr>
+  <tr><td>Canal 6</td><td class="num">36</td><td class="num">sin zonas</td><td class="num">—</td><td>Hoy quedó muda. Ponerle nombre y, si mira
+      estantes, marcarle la góndola.</td></tr>
+  <tr><td>gondolas · Canal 1</td><td class="num">13 y 13</td><td class="num">— · 5/8</td><td class="num">43 % · 58 %</td><td>Achicar. En «Canal 1»,
+      estirar la línea de entrada a todo el ancho de la puerta (quedó corta).</td></tr>
+  <tr><td>Caja agraciada · Canal 3</td><td class="num">4 y 4</td><td class="num">—</td><td class="num">90 % · 82 %</td><td>La góndola tapa casi toda la
+      imagen: achicarla o, si es solo la caja, sacarla.</td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Técnico 2 · Auto servis el paso <span class="tag red">lunes 21, primero</span></h3>
+<table class="cams">
+  <tr><th>Cámara</th><th class="num">Alertas</th><th class="num">Dentro / fuera</th><th class="num">Tapa</th><th>Qué hacer</th></tr>
+  <tr><td>Gondola 14</td><td class="num">43</td><td class="num">17/26</td><td class="num">53 %</td><td rowspan="4">Casi todas sus alertas fueron con la persona
+      fuera de la góndola; en «Puerta 01» la zona está sobre los freezers y las latas. <b>Volver a marcar cada góndola sobre
+      el piso de adelante</b>, donde se para el cliente. Si no se hace, estas cámaras casi no avisan desde hoy. Probar cada
+      una con «Ver con la IA» («ahora 1»).</td></tr>
+  <tr><td>Gondola 15</td><td class="num">21</td><td class="num">3/18</td><td class="num">46 %</td></tr>
+  <tr><td>Puerta 01</td><td class="num">12</td><td class="num">5/7</td><td class="num">12 %</td></tr>
+  <tr><td>Gondola 02 · gondola · 12 · 17</td><td class="num">12</td><td class="num">2/6 en la 02</td><td class="num">14 a 47 %</td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Técnico 2 · Farmacia Pitagoras <span class="tag">lunes 21 y martes 22</span></h3>
+<table class="cams">
+  <tr><th>Cámara</th><th class="num">Alertas</th><th class="num">Dentro / fuera</th><th class="num">Tapa</th><th>Qué hacer</th></tr>
+  <tr><td>Salón</td><td class="num">137</td><td class="num">117/20</td><td class="num">78 %</td><td rowspan="4">Hoy es una sola zona que tapa casi todo.
+      Borrarla y marcar una franja de piso por cada estante. «Caja» frente a los mostradores, del lado del cliente, y
+      «Personal» detrás. Son las cuatro que más pesan: <b>lunes</b>.</td></tr>
+  <tr><td>pasillo</td><td class="num">116</td><td class="num">113/3</td><td class="num">79 %</td></tr>
+  <tr><td>Gondolas 3</td><td class="num">112</td><td class="num">112/0</td><td class="num">97 %</td></tr>
+  <tr><td>Gondolas 1</td><td class="num">112</td><td class="num">112/0</td><td class="num">88 %</td></tr>
+  <tr><td>perfumería</td><td class="num">112</td><td class="num">112/0</td><td class="num">60 %</td><td>A principios de diciembre la mitad salía del
+      mostrador del fondo: ahí va «Caja» del lado del cliente y «Personal» detrás. <b>Lunes</b>.</td></tr>
+  <tr><td>Gondolas 2</td><td class="num">41</td><td class="num">—</td><td class="num">76 %</td><td>Franjas frente a los estantes. Martes.</td></tr>
+  <tr><td>Caja · Caja 2</td><td class="num">27</td><td class="num">7/20</td><td class="num">31 % · 29 %</td><td>Sacar la góndola del frente de la caja.
+      Martes.</td></tr>
+  <tr><td>depo, depo1 a depo 5</td><td class="num">64</td><td class="num">—</td><td class="num">55 a 86 %</td><td>Depósitos donde solo entra personal:
+      pasar la góndola a «Personal» si Santiago lo aprueba (21 alertas por día menos). Martes.</td></tr>
+</table>
+<p class="small">«pasillo» mira casi desde arriba y ahí los empleados reponen en el mismo lugar donde compra el cliente: las zonas no
+los separan. Si después de marcar sigue arriba de 20 por día, va a la lista de decisiones de Santiago.</p>
+</div>
+
+<div class="box warn"><b>Lo que decide Santiago</b> (lo demás lo resuelven los técnicos con este plan)
+  <ol>
+    <li><b>Depósitos</b> de la Farmacia (6 cámaras, 21 alertas por día) y de Mayorista (Depo 1 y Depo 2): ¿pasan de «Góndola» a
+        «Personal»? Ahí solo entra personal, que mueve mercadería todo el día. Con «Personal» dejan de dar alertas de
+        gestos.</li>
+    <li><b>Local y hora</b> de la grabación de hurtos actuados del martes 29.</li>
+    <li><b>Horario</b> de la Farmacia, Cristino y Auto servis en «Editar cliente» (hoy solo lo tiene Mayorista): con el local
+        cerrado no se mira, y son menos alertas y menos máquina.</li>
+    <li>Si alguien revisa alertas el <b>24 de tarde y el 25</b>, o quedan para el lunes 28.</li>
+  </ol></div>
+
+<h2 class="pb">Día por día</h2>
+<p class="small muted">Reglas que no cambian: zonas y «Alertas que da…» de lunes a jueves hasta las 15:00; los viernes y la víspera de un
+feriado no se toca nada; los cambios de código salen de lunes a miércoles y rigen a las 04:30 del día siguiente.</p>
+
+<div class="wk">
+<h3>Semana del 21 al 25 de diciembre · bajar el ruido</h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1</th><th>Técnico 2</th><th>Claude · Santiago</th></tr>
+  <tr><td>Lun 21</td>
+      <td>9:00 revisar las alertas del fin de semana de sus clientes. Después, <b>Ancap</b>: las 5 cámaras de góndolas y
+          heladeras, probando cada una con «Ver con la IA».</td>
+      <td>9:00 revisar las del fin de semana. Después, <b>Auto servis</b> (góndolas al piso) y las 5 cámaras de la
+          <b>Farmacia</b> que más pesan: Salón, pasillo, Gondolas 1, Gondolas 3 y perfumería.</td>
+      <td><b>Claude:</b> la regla nueva rige desde las 04:30; a las 16:30, alertas del día por cámara.<br>
+          <b>Santiago:</b> que todos pasen a la app 1.62.0; decidir lo de los depósitos; confirmar el local de la grabación
+          del 29.</td></tr>
+  <tr><td>Mar 22</td>
+      <td><b>Mayorista</b> (Entrada Heladera, gondola 2, gondola fia, frente caja, línea de entrada, personal) y
+          <b>Cristino</b> (agraciada 3, Canal 6, Canal 1, Caja agraciada, Canal 3). Mandarle a Claude 3 clips «Con la IA»
+          de sus 2 cámaras peores.</td>
+      <td><b>Farmacia</b>, lo que falta: Gondolas 2, Caja, Caja 2 y los depósitos (si se aprobó). Mandarle a Claude 3
+          clips «Con la IA» de cada una de sus 4 cámaras peores.</td>
+      <td><b>Claude:</b> comparar el lunes con el viernes 18, cámara por cámara: cuáles bajaron y cuáles no. Mirar los
+          clips y corregir lo que se repita: último cambio de código antes de Navidad.</td></tr>
+  <tr class="hito"><td>Mié 23<br><span class="tag green">Meta 1</span></td>
+      <td>Hasta las 15:00, retoques en las cámaras que marque Claude (las 5 peores de cada uno). Revisar los nombres de
+          cámaras y zonas de Ancap y Mayorista para el reporte.</td>
+      <td>Lo mismo con las suyas. Repaso rápido de Minas, Bazar Tacuarembó y Almacén Sol y Luz (zonas de «Canal 1»).</td>
+      <td><b>Claude:</b> medir la meta 1 con el martes entero (menos de 500).<br><b>Santiago:</b> decidir si alguien
+          revisa alertas el 24 de tarde y el 25.</td></tr>
+  <tr><td>Jue 24<br><span class="muted">corta</span></td>
+      <td colspan="2">Solo revisar alertas. Sin cambios. Imprimir el guion de la grabación y preparar la ropa para
+          cambiarse.</td><td>Sin cambios.</td></tr>
+  <tr class="off"><td>Vie 25</td><td colspan="3">Navidad. Las máquinas siguen; las alertas se revisan el lunes.</td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Semana del 28 de diciembre al 1 de enero · medir lo que se pierde</h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1</th><th>Técnico 2</th><th>Claude · Santiago</th></tr>
+  <tr><td>Lun 28</td>
+      <td colspan="2">De mañana, revisar las alertas del jueves 24 al domingo 27. De tarde, retocar las 5 cámaras que
+          sigan arriba y ensayar el guion de la grabación.</td>
+      <td><b>Claude:</b> informe de la semana: cada cámara antes y después de sus zonas.<br><b>Santiago:</b> confirmar la
+          grabación con el local.</td></tr>
+  <tr class="rec"><td>Mar 29<br><span class="tag">Grabación 1</span></td>
+      <td colspan="2">40 hurtos actuados y 20 escenas normales frente a una cámara de góndola. <b>Nuevo:</b> la mitad de los
+          hurtos, guardándose la cosa dentro de la góndola; la otra mitad, dos o tres pasos más allá. Así se mide cuánto
+          se pierde con la regla nueva. De tarde, bajar el video y subirlo en «Entrenar IA hurtos».</td>
+      <td><b>Claude:</b> con la planilla, cuántos dieron alerta dentro y cuántos fuera.</td></tr>
+  <tr><td>Mié 30</td>
+      <td>Marcar los hurtos 1 a 20 en «Entrenar IA hurtos».</td><td>Marcar los hurtos 21 a 40.</td>
+      <td><b>Claude:</b> primera medida: de cada 10 hurtos, cuántos ve hoy el sistema y por qué se perdió los otros.
+          Con eso se decide si la góndola se marca un paso más ancha.</td></tr>
+  <tr><td>Jue 31<br><span class="muted">corta</span></td><td colspan="2">Solo revisar alertas.</td><td>Sin cambios.</td></tr>
+  <tr class="off"><td>Vie 1</td><td colspan="3">Año Nuevo.</td></tr>
+</table>
+</div>
+
+<div class="wk">
+<h3>Semana del 4 al 8 de enero · segunda vuelta</h3>
+<table class="week">
+  <tr><th>Día</th><th>Técnico 1</th><th>Técnico 2</th><th>Claude · Santiago</th></tr>
+  <tr><td>Lun 4</td><td colspan="2">Revisar las alertas de fin de año. Segunda vuelta de zonas en las cámaras que sigan arriba de 20
+      por día.</td><td><b>Claude:</b> informe semanal y lista de esas cámaras.</td></tr>
+  <tr class="rec"><td>Mar 5<br><span class="tag">Grabación 2</span></td><td colspan="2">Lo mismo que el 29, con otra ropa y en otra cámara
+      (mejor una que mire desde arriba, como las de la Farmacia).</td><td><b>Claude:</b> contar las alertas de la
+      grabación.</td></tr>
+  <tr><td>Mié 6 · Jue 7</td><td colspan="2">Marcar los hurtos de la grabación 2. El jueves, entrenar la IA de movimientos y los
+      filtros de Ancap y de la Farmacia (sin prenderlos todavía).</td><td><b>Claude:</b> decir si conviene prenderlos el
+      lunes 11.</td></tr>
+  <tr class="hito"><td>Vie 8<br><span class="tag green">Meta 2</span></td><td colspan="2">Sin cambios. Repaso de la semana con
+      Santiago (30 minutos).</td><td><b>Claude:</b> medir la meta 2: menos de 300 por día y «falsa alarma» por debajo
+      del 10 % en cada cliente.</td></tr>
+</table>
+<p class="small muted">Del 11 al 29 de enero sigue el cronograma del 18 de diciembre: prender la IA de movimientos, las dos pruebas ciegas
+(12 y 26 de enero) y la meta 3.</p>
+</div>
+
+<h2>La rutina de todos los días</h2>
+<div class="two">
+  <div>
+    <ul class="check">
+      <li><b>9:00 y 16:30:</b> revisar todas las alertas pendientes de sus clientes (teclas 1 a 4; barra espaciadora para
+          ver el clip). Al cierre del día no queda ninguna sin revisar.</li>
+      <li><b>Hasta las 15:00</b> (lunes a jueves): zonas y «Alertas que da…».</li>
+      <li><b>Cada cambio, a la planilla:</b> fecha, cámara y qué se cambió.</li>
+      <li><b>16:30:</b> pedirle a Claude los números del día.</li>
+    </ul>
+  </div>
+  <div class="box" style="margin:0"><b>Por qué importa revisar todo.</b> Sin la etiqueta no se sabe si una baja es buena
+  (menos ruido) o mala (se dejó de ver algo), y la IA no tiene de qué aprender. El domingo quedaron 405 sin revisar: el
+  lunes de mañana son una hora y media entre los dos.</div>
+</div>
+
+<h2>Cómo medimos</h2>
+<table>
+  <tr><th style="width:26%">Qué se mira</th><th>Contra qué</th><th style="width:34%">Qué quiere decir</th></tr>
+  <tr><td>Alertas por día, por cliente y por cámara</td><td>El viernes 18 (687) para los días de semana; el sábado 19 y el
+      domingo 20 para el fin de semana.</td><td>Si la cámara bajó después de tocarle las zonas, la zona quedó bien.</td></tr>
+  <tr><td>Cámaras que pasan a cero</td><td>Lo que daban antes.</td><td>Ojo: puede haber quedado muda. Volver a probarla con
+      «Ver con la IA» («ahora 1»).</td></tr>
+  <tr><td>«Falsa alarma» y «normal» sobre el total</td><td>La semana anterior.</td><td>Tiene que bajar el total sin que
+      desaparezcan las «dudosas».</td></tr>
+  <tr><td>Hurtos actuados que dieron alerta</td><td>La planilla de la grabación.</td><td>La única medida de cuántos hurtos
+      se ven. Con las alertas de todos los días no se puede saber.</td></tr>
+</table>
+<p class="small">Claude no puede mandar el informe solo: hay que pedírselo («pasame los números de ayer»). Tarda un minuto.</p>
+
+<div class="box bad"><b>Lo que este plan no arregla</b>
+  <ul>
+    <li><b>Bajar alertas no es ver hurtos.</b> En 7 días hubo un hurto confirmado: el gesto es un indicio para revisar, no una
+        prueba. Eso se trabaja en enero, con los hurtos actuados y la IA de movimientos.</li>
+    <li>Quien se guarda la cosa fuera de la góndola ya no da alerta de gesto.</li>
+    <li>Cámaras que miran desde arriba y empleados que reponen donde compra el cliente: las zonas no los separan.</li>
+    <li>Los números de «queda con la regla» son estimados con tres días de alertas.</li>
+  </ul></div>
+
+</body>
+</html>
