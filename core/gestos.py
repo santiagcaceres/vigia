@@ -253,6 +253,9 @@ def body_of(kp, bbox, torso_hint: float | None = None) -> Body | None:
     return b
 
 
+OUTSIDE_WHY = "fuera de las góndolas marcadas"  # (lo usa la app para explicar por qué no avisó)
+
+
 class GestureEngine:
     """Lleva el estado de los gestos de cada persona. Lo llama el RuleEngine en cada cuadro (core/rules.py)."""
 
@@ -286,9 +289,10 @@ class GestureEngine:
 
     def step(self, tid: int, kp, bbox, ts: float, *, near_shelf: bool, at_checkout: bool, staff: bool,
              bags: list | None = None, others: list | None = None, frame_h: float | None = None,
-             motion: float | None = None, person: float | None = None) -> list[GestureHit]:
+             motion: float | None = None, person: float | None = None, outside: bool = False) -> list[GestureHit]:
         """Un cuadro de la persona `tid` (con `kp=None` si no se la vio o no se le miró la postura). `near_shelf`:
-        está (o estuvo hace poco) en una góndola, o la cámara no tiene góndolas marcadas. `at_checkout`: está en la
+        está (o estuvo hace poco) en una góndola: ahí una toma cuenta. `outside`: en este cuadro no pisa ninguna
+        góndola marcada (o la cámara no tiene): el gesto no avisa. `at_checkout`: está en la
         caja (o junto a ella, o salió hace un momento: core/rules.RuleEngine): ahí no avisa. `bags`: recuadros de bolsos,
         carteras o mochilas que ve el detector. `others`: recuadros de las otras personas (estirar el brazo hacia
         otra persona, pasarle algo, no es tomar). `frame_h`: alto del cuadro (el tamaño mínimo es relativo).
@@ -385,7 +389,8 @@ class GestureEngine:
             if dwell + 1e-6 < need or h.frames < 3:
                 continue
             since_take = self._since_take(p, h.since)
-            why = self._suppress(p, h, side, gesture, dwell, since_take, at_checkout, staff, near_shelf, ts)
+            why = self._suppress(p, h, side, gesture, dwell, since_take, at_checkout, staff, near_shelf, ts,
+                                 outside=outside)
             h.why = why
             if why:
                 p.suppressed[why] = p.suppressed.get(why, 0) + 1
@@ -498,10 +503,15 @@ class GestureEngine:
         return None
 
     def _suppress(self, p: _Person, h: _Hand, side: str, gesture: str, dwell: float, since_take: float | None,
-                  at_checkout: bool, staff: bool, near_shelf: bool, ts: float | None = None) -> str | None:
+                  at_checkout: bool, staff: bool, near_shelf: bool, ts: float | None = None,
+                  outside: bool = False) -> str | None:
         cfg = self.cfg
         if staff:
             return "zona de personal"
+        if outside:
+            # (21 dic, el dueño: «que solo avisen si está dentro de la zona») el gesto avisa con la persona parada
+            # dentro de una góndola marcada; antes, hasta 10 s después de la toma, estuviera donde estuviera
+            return OUTSIDE_WHY
         thing = self.not_a_person(p, ts) if ts is not None else None
         if thing:
             return thing

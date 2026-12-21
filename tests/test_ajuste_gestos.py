@@ -76,7 +76,11 @@ def _video(path, n: int) -> str:
     return str(synthetic.write_video([synthetic.alive_frame(H, W, i) for i in range(n)], path / "clip.mp4", fps=5))
 
 
-def _cfg(gestures=ALL, zones=(), **extra) -> dict:
+# una góndola que tapa toda la imagen: los gestos avisan solo con la persona dentro de una góndola marcada
+PISO = {"name": "Góndola", "type": "shelf", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+
+
+def _cfg(gestures=ALL, zones=(PISO,), **extra) -> dict:
     analysis = {"zones": list(zones), "rules": {}, **extra}
     if gestures:
         analysis["gestures"] = {"enabled": list(gestures)}

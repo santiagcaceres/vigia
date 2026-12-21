@@ -36,11 +36,15 @@ class _Pose:
 
 
 def run_analyzer(frames) -> list:
-    an = Analyzer({"zones": [], "gestures": {"enabled": list(ALL)}}, _Det(), pose=_Pose(SCRIPT))
+    an = Analyzer({"zones": [PISO], "gestures": {"enabled": list(ALL)}}, _Det(), pose=_Pose(SCRIPT))
     found = []
     for i in range(len(SCRIPT) + 2):
         found += an.process(frames(i), i * 0.2)
     return found, an
+
+
+# una góndola que tapa toda la imagen: los gestos avisan solo con la persona dentro de una góndola marcada
+PISO = {"name": "Góndola", "type": "shelf", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}
 
 
 def test_el_seguimiento_mide_cuanto_cambia_la_imagen_dentro_de_cada_persona():

@@ -107,7 +107,9 @@ def test_planes_carga_y_consulta_de_metricas(app):
         # reenvío del mismo cubo: reemplaza, no duplica
         b1["data"]["people"] = 6
         c.post("/api/agent/metrics", json={"buckets": [b1]}, headers=h)
-        b2 = {**b1, "bucket_start": (today - timedelta(hours=1)).isoformat(), "data": {"veh_v": 2, "people": 4, "vehicles": 1}}
+        # otra hora del mismo día (en la primera hora del día, la que sigue: «days=1» es solo hoy)
+        other = today - timedelta(hours=1) if today.hour else today + timedelta(hours=1)
+        b2 = {**b1, "bucket_start": other.isoformat(), "data": {"veh_v": 2, "people": 4, "vehicles": 1}}
         c.post("/api/agent/metrics", json={"buckets": [b2]}, headers=h)
         m = c.get("/api/metrics", params={"client_id": cid, "days": 1}).json()
         assert m["plans"] == ["comercio", "estacion"] and m["total"]["people"] == 10 and m["total"]["vehicles"] == 4

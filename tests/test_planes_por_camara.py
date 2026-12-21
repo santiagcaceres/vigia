@@ -270,7 +270,9 @@ def test_las_metricas_del_cliente_suman_lo_que_mide_cada_camara(app):
                    "zones": {"Surtidor 1": {"type": "pump", "visits": 4, "dwell_s": 60}},
                    "vehicles": 6, "vehicles_dwell_s": 300, "pump_vehicles": 5, "pump_wait_s": 100, "pump_wait_n": 4,
                    "pump_unattended": 1, "shop_visits": 2, "frames": 400, "veh_v": 2}
-        prev = {"camera_id": playa["id"], "bucket_start": (hour - timedelta(hours=1)).isoformat(),
+        # otra hora del mismo día (en la primera hora del día, la que sigue: «days=1» es solo hoy)
+        other = hour - timedelta(hours=1) if hour.hour else hour + timedelta(hours=1)
+        prev = {"camera_id": playa["id"], "bucket_start": other.isoformat(),
                 "data": {"people": 1, "vehicles": 2, "veh_v": 2}}
         r = a.post("/api/agent/metrics", headers=h, json={"buckets": [
             {"camera_id": adentro["id"], "bucket_start": hour.isoformat(), "data": d_adentro},

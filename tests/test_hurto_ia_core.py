@@ -596,7 +596,8 @@ def test_los_gestos_siguen_andando_con_la_ia():
 
     script = [pose()] * 10 + [pose(**REACH)] * 3 + [pose(**BACK)] + [pose(**POCKET)] * 8 + [pose()] * 40
     never = handmade({}, -20.0)  # una IA que nunca avisa
-    cfg = {"zones": [], "gestures": {"enabled": ["mano_bolsillo", "mano_ropa", "mano_bolsa"]}, "ia_hurto": never}
+    piso = {"name": "Góndola", "type": "shelf", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}  # (gestos: solo en góndolas)
+    cfg = {"zones": [piso], "gestures": {"enabled": ["mano_bolsillo", "mano_ropa", "mano_bolsa"]}, "ia_hurto": never}
     an = Analyzer(cfg, _Det(), pose=_Pose(script))
     assert an.gestures and an.theft_ai
     assert [f.type for f in _run_analyzer(an)] == [MANO_BOLSILLO]

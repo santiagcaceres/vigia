@@ -445,7 +445,13 @@ class RuleEngine:
                   events: list, visible: int, size: tuple[int, int], wall) -> None:
         """Gestos de ocultamiento de una persona (si se le miró la postura en este cuadro)."""
         # (rozar la zona un instante no cuenta: last_shelf se anota recién con SHELF_MIN_SECONDS en góndolas)
-        near = not has_shelves or (st.last_shelf is not None and ts - st.last_shelf[1] <= self.NEAR_SHELF_SECONDS)
+        near = has_shelves and st.last_shelf is not None and ts - st.last_shelf[1] <= self.NEAR_SHELF_SECONDS
+        # (21 dic, pedido del dueño con una alerta de alguien parado en la puerta: «que solo avisen si está dentro de
+        # la zona») el gesto avisa solo con los pies dentro de una góndola marcada en ese momento. Una cámara sin
+        # ninguna góndola marcada no da alertas de gestos (antes avisaba en toda la imagen). En los 3 días anteriores,
+        # de 1747 alertas de gestos, 231 fueron con la persona fuera de las góndolas y 258 en cámaras sin góndolas
+        # (ninguna marcada hurto ni dudosa); dentro, 1258 (1 dudosa)
+        inside = any(z.type == "shelf" for z in now.values())
         mine = [b for b in bags if _belongs(b, t.bbox)]
         # otras personas: no los recuadros que caen casi enteros dentro del de esta (el detector a veces da otro
         # recuadro con el torso y el brazo estirado de la misma persona)
@@ -455,7 +461,7 @@ class RuleEngine:
         hits = self.gestures.step(t.id, t.kpts, t.bbox, ts, near_shelf=near, at_checkout=at_checkout,
                                   staff=any(z.type == "staff" for z in now.values()), bags=mine,
                                   others=others, frame_h=size[1], motion=getattr(t, "motion", None),
-                                  person=getattr(t, "kpts_score", None))
+                                  person=getattr(t, "kpts_score", None), outside=not inside)
         person = self.gestures.people.get(t.id)
         if person is not None and person.take_ts == ts and st.last_shelf is not None and not st.pending_items:
             # una toma de verdad (brazo al estante y vuelta) frente a una góndola: «tomó algo»

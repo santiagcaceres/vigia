@@ -379,11 +379,21 @@ def test_de_que_avisa_cada_camara_y_por_que_no():
     # el detalle, con los nombres); el servidor ya no manda «mano_bolsa» en los del tipo
     from core.gestos import ACTIVE_GESTURES, MANO_BOLSA
     assert MANO_BOLSA not in ACTIVE_GESTURES and len(ACTIVE_GESTURES) == 2
-    todos = _cam(rules={"enabled_rules": []}, gestures=None, gestures_default=list(ACTIVE_GESTURES))
+    todos = _cam(zones=ZONA, rules={"enabled_rules": []}, gestures=None, gestures_default=list(ACTIVE_GESTURES))
     assert of.warns_text(todos, abierto) == "Gestos"
     assert of.camera_warns(todos, abierto)[0] == ["Gestos (bolsillo, ropa)"]
     # uno solo no es «todos»: va con su nombre también en la lista
-    assert of.warns_text(_cam(rules={"enabled_rules": []}, gestures={"enabled": ["mano_ropa"]}), abierto) == "Gestos (ropa)"
+    assert of.warns_text(_cam(zones=ZONA, rules={"enabled_rules": []}, gestures={"enabled": ["mano_ropa"]}),
+                         abierto) == "Gestos (ropa)"
+    # (21 dic, el dueño: «que solo avisen si está dentro de la zona») sin una zona «Góndola» los gestos no pueden
+    # saltar: no figuran en «Avisa de» y el detalle dice qué falta
+    sin_gondola = {**todos, "zones": [{"name": "Caja", "type": "checkout"}]}
+    assert of.warns_text(sin_gondola, abierto) == "Nada por ahora (ver abajo)"
+    on, off = of.camera_warns(sin_gondola, abierto)
+    assert on == [] and off[0][0] == "Gestos (bolsillo, ropa)" and "falta marcar una zona «Góndola»" in off[0][1]
+    assert of.rule_blocked(of.GESTURES_RULE, todos, abierto) == ""
+    assert "Hoy no puede saltar" in of.blocked_note(of.GESTURES_RULE, [sin_gondola], abierto)
+    assert of.blocked_note(of.GESTURES_RULE, [todos], abierto) == ""
     assert of.warns_text(_cam(rules={"enabled_rules": []}), abierto) == "Nada (solo cuenta)"
     assert of.warns_text(_cam(measures=["comercio"]), abierto) == "Nada (solo cuenta)"
     assert of.warns_text(_cam(measures=[]), abierto) == "—"

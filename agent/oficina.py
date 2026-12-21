@@ -159,6 +159,11 @@ def camera_alerts(cam: dict) -> tuple[list[str], list[str]]:
     return [r for r in rules if r != "merodeo"], [g for g in gestures if g not in RETIRED_GESTURES]
 
 
+GESTURES_RULE = "gestos"  # (para `rule_blocked` y `blocked_note`: los gestos, como si fueran una regla más)
+GESTURES_WHERE = ("Los gestos avisan solo con la persona parada dentro de una zona «Góndola» (el piso frente al "
+                  "estante). Fuera de las góndolas marcadas, o en una cámara sin ninguna, no avisan.")
+
+
 def rule_blocked(rule: str, cam: dict, client: dict | None) -> str:
     """Por qué una regla prendida no puede saltar hoy en la cámara ("" = puede). Lo mismo que hace el servidor
     (`camera_analysis`) y las reglas (core/rules.py): sin estas zonas, o sin horario, no hay cómo."""
@@ -180,6 +185,9 @@ def rule_blocked(rule: str, cam: dict, client: dict | None) -> str:
             return "con el local cerrado la cámara no mira; se cambia en «Editar» → «Con el local cerrado»"
         if off == "alarmas" and cam.get("brand") == "hikconnect":
             return "con el local cerrado solo escucha alarmas del grabador, y por Hik-Connect no llegan"
+    if rule == GESTURES_RULE and "shelf" not in types:
+        # (21 dic) los gestos avisan solo con la persona parada dentro de una góndola marcada (core/rules.py)
+        return "falta marcar una zona «Góndola»: solo avisan con la persona parada dentro de una góndola"
     return ""
 
 
@@ -202,7 +210,12 @@ def camera_warns(cam: dict, client: dict | None, short: bool = False) -> tuple[l
                 on.append(ALERT_SHORT[r])
     if gestures:
         names = ", ".join(GESTURE_SHORT.get(g, g) for g in gestures)
-        on.append("Gestos" if short and len(gestures) == len(ACTIVE_GESTURE_NAMES) else f"Gestos ({names})")
+        name = "Gestos" if short and len(gestures) == len(ACTIVE_GESTURE_NAMES) else f"Gestos ({names})"
+        why = rule_blocked(GESTURES_RULE, cam, client)
+        if why:
+            off.append((name, why))
+        else:
+            on.append(name)
     return on, off
 
 
@@ -3619,6 +3632,14 @@ class Oficina:
         for g, name in ACTIVE_GESTURE_NAMES.items():  # («mano en la bolsa» ya no existe: 30 nov)
             row += 1
             ttk.Checkbutton(frm, text=name, variable=gv[g]).grid(row=row, column=0, columnspan=2, sticky="w", padx=(8, 0))
+        row += 1
+        ttk.Label(frm, text=GESTURES_WHERE, style="Suave.TLabel", wraplength=470, justify="left").grid(
+            row=row, column=0, columnspan=2, sticky="w", padx=(30, 0))
+        note = blocked_note(GESTURES_RULE, cams, owner)
+        if note:
+            row += 1
+            ttk.Label(frm, text=note, style="Aviso.TLabel", wraplength=470, justify="left").grid(
+                row=row, column=0, columnspan=2, sticky="w", padx=(30, 0))
         if len({(tuple(r), tuple(g)) for r, g in now}) > 1:  # hoy avisan distinto
             row += 1
             ttk.Label(frm, text="Hoy avisan distinto: quedó marcado lo que dan todas. Lo que no toques sigue como está "
@@ -5152,7 +5173,9 @@ class Oficina:
 
 
 # dónde va cada tipo de zona (las zonas van sobre el PISO: se mira dónde pisa cada persona)
-ZONE_HELP = {"shelf": "Góndola: el piso frente al estante, donde la gente se para a elegir (no el estante).",
+ZONE_HELP = {"shelf": "Góndola: el piso frente al estante, donde la gente se para a elegir (no el estante). Los gestos "
+                      "(mano al bolsillo o en la ropa) avisan solo con la persona parada acá adentro: marcá el piso de "
+                      "adelante de los estantes, no toda la imagen ni el lugar de los empleados.",
              "aisle": "Pasillo: por donde camina la gente (solo para saber a dónde va; no da alertas).",
              "checkout": "Caja: el piso donde el cliente paga, de su lado del mostrador.",
              "exit": "Salida: el piso junto a la puerta, del lado de adentro.",

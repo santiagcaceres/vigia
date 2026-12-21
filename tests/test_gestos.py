@@ -15,6 +15,8 @@ from core.tracker import Track
 
 BBOX = (40.0, 50.0, 160.0, 400.0)  # 350 px de alto
 ALL = (MANO_BOLSILLO, MANO_ROPA, MANO_BOLSA)  # todos los que hubo (pedirlos todos prende solo los que siguen)
+# una góndola que tapa todo el piso (toda la imagen): los gestos avisan solo con la persona dentro de una góndola
+PISO = {"name": "Góndola", "type": "shelf", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}
 
 
 def pose(lw=None, rw=None, le=None, re=None, conf=0.9, wconf=None):
@@ -284,7 +286,7 @@ def test_motor_de_reglas_emite_el_gesto_y_marca_que_tomo_algo():
 def test_un_recuadro_duplicado_de_la_misma_persona_no_la_tapa():
     # el detector da, además de la persona, otro recuadro con su torso y el brazo (el seguimiento lo toma como otra
     # persona): no tiene que contar como «otra persona» a la que se le pasa algo
-    zones, rc = parse_config({"zones": [], "gestures": {"enabled": list(ALL)}})
+    zones, rc = parse_config({"zones": [PISO], "gestures": {"enabled": list(ALL)}})
     eng = RuleEngine(zones, rc)
     frames = [pose()] * 10 + [pose(**REACH_R)] * 3 + [pose(rw=(95, 150), re=(70, 140))] + [pose(**POCKET_R)] * 6
     events, ts = [], 0.0
@@ -314,7 +316,7 @@ class _Pose:
 
 def test_analyzer_mira_la_postura_y_dibuja_el_esqueleto():
     frames = [pose()] * 10 + [pose(**REACH_R)] * 3 + [pose(rw=(95, 150), re=(70, 140))] + [pose(**POCKET_R)] * 8
-    cfg = {"zones": [], "gestures": {"enabled": list(ALL)}}
+    cfg = {"zones": [PISO], "gestures": {"enabled": list(ALL)}}
     an = Analyzer(cfg, _Det(), pose=_Pose(frames))
     found = []
     for i in range(len(frames) + 2):  # (la imagen cambia: sobre una imagen quieta no hay gesto)
@@ -443,17 +445,17 @@ def _take_then(after, n_after):
 
 
 def test_junto_a_la_caja_y_recien_salido_de_ella_no_avisa():
-    # sin zona de caja, el gesto avisa (la cámara no tiene góndolas: cualquier toma cuenta)
-    eng = _caja_engine([])
+    # sin zona de caja, el gesto avisa (toda la imagen es góndola)
+    eng = _caja_engine([PISO])
     evs, _ = _run(eng, _take_then(POCKET_R, 6), foot_y=640.0)
     assert [e.type for e in evs] == [MANO_BOLSILLO]
     # los pies 4 cm (de 100) por debajo de la caja dibujada: el cliente se para delante del mostrador
     for foot_y in (580.0, 630.0):
-        eng = _caja_engine([CAJA])
+        eng = _caja_engine([CAJA, PISO])
         evs, _ = _run(eng, _take_then(dict(rw=(115, 160), re=(80, 175)), 6), foot_y=foot_y)
         assert evs == [], foot_y
     # pagó en la caja y guarda la billetera al irse, 6 s después de salir: no avisa
-    eng = _caja_engine([CAJA])
+    eng = _caja_engine([CAJA, PISO])
     _, ts = _run(eng, [pose()] * 10 + [pose(**REACH_R)] * 3 + [pose(rw=(95, 150), re=(70, 140))], foot_y=500.0)
     evs, _ = _run(eng, [pose()] * 25 + [pose(**POCKET_R)] * 6, foot_y=800.0, t0=ts)
     assert evs == []
@@ -491,12 +493,34 @@ def test_rozar_la_gondola_un_instante_no_es_estar_en_la_gondola():
     evs, ts = _run_feet(eng, steps)
     assert evs == []
     assert eng.progress(ts)[1]["took"] is False  # tampoco queda como «tomó algo» para la salida sin pago
-    # la que sí estuvo en la góndola (1,6 s) y se guarda algo un paso más allá, enseguida: avisa como siempre
-    steps = ([(pose(), 820.0, True)] * 8 + [(pose(), 700.0, True)] * 10
-             + [(k, 700.0, True) for k in take] + [(pose(**POCKET_R), 700.0, True)] * 6)
-    evs, _ = _run_feet(_caja_engine([GONDOLA]), steps)
-    assert [e.type for e in evs] == [MANO_BOLSILLO] and evs[0].zone == "Góndola"
-    # y parada dentro de la góndola todo el rato, también
+    # parada dentro de la góndola todo el rato: avisa como siempre
     steps = [(k, 900.0, True) for k in _take_then(POCKET_R, 6)]
     evs, _ = _run_feet(_caja_engine([GONDOLA]), steps)
+    assert [e.type for e in evs] == [MANO_BOLSILLO] and evs[0].zone == "Góndola"
+
+
+def test_el_gesto_avisa_solo_dentro_de_una_gondola_marcada():
+    """21 dic, pedido del dueño con la alerta de un hombre parado en la puerta: «que solo avisen si está dentro de la
+    zona». Antes el gesto avisaba hasta 10 s después de la toma, estuviera donde estuviera, y en una cámara sin
+    góndolas marcadas, en toda la imagen."""
+    from core.gestos import OUTSIDE_WHY
+    take = [pose(**REACH_R)] * 3 + [pose(rw=(95, 150), re=(70, 140))]
+    # estuvo en la góndola (1,6 s), dio un paso afuera, «tomó» y se lo guarda ahí afuera: no avisa
+    steps = ([(pose(), 820.0, True)] * 8 + [(pose(), 700.0, True)] * 10
+             + [(k, 700.0, True) for k in take] + [(pose(**POCKET_R), 700.0, True)] * 6)
+    eng = _caja_engine([GONDOLA])
+    evs, _ = _run_feet(eng, steps)
+    assert evs == [] and eng.gestures.summary(1)["suppressed"].get(OUTSIDE_WHY)
+    # tomó parada en la góndola y se lo guarda mientras se va, ya fuera de la zona: tampoco
+    steps = ([(k, 900.0, True) for k in [pose()] * 10 + take] + [(pose(), 700.0, True)] * 2
+             + [(pose(**POCKET_R), 700.0, True)] * 6)
+    eng = _caja_engine([GONDOLA])
+    evs, _ = _run_feet(eng, steps)
+    assert evs == [] and eng.gestures.summary(1)["suppressed"].get(OUTSIDE_WHY)
+    # una cámara sin ninguna góndola marcada no da alertas de gestos (con otras zonas o sin ninguna)
+    for zones in ([], [CAJA]):
+        evs, _ = _run_feet(_caja_engine(zones), [(k, 900.0, True) for k in _take_then(POCKET_R, 6)])
+        assert evs == [], zones
+    # y dentro de la góndola, de punta a punta, sí
+    evs, _ = _run_feet(_caja_engine([GONDOLA]), [(k, 900.0, True) for k in _take_then(POCKET_R, 6)])
     assert [e.type for e in evs] == [MANO_BOLSILLO]

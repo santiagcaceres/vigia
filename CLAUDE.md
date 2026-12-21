@@ -1853,6 +1853,36 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   - **«Casi todas las alertas son falsas»:** es el trabajo del cronograma (abajo) y de «Sin gestos en la caja»; el
     reporte ahora dice cuántas se revisaron y descartaron. Pruebas: `tests/test_paradas.py`, `tests/test_reportes.py`.
     Videos de comparación (no van al repo): una playa simulada (anterior 38, nuevo 11, reales 11) y video real público.
+- **Los gestos avisan solo dentro de una góndola marcada (21 dic, el dueño: «que solo avisen si está dentro de la zona.
+  Hay que reducir falsas alertas»; app 1.62.0).**
+  - **La regla** (`core/rules.RuleEngine._gestures`): «mano al bolsillo» y «mano en la ropa» avisan solo si en ese
+    momento los pies de la persona (el centro de abajo de su recuadro) están dentro de una zona «Góndola». Si no,
+    `GestureEngine.step(outside=True)` y `_suppress` lo descarta con `OUTSIDE_WHY` («fuera de las góndolas marcadas»,
+    sale en «por qué no dio»). **Una cámara sin ninguna zona «Góndola» ya no da alertas de gestos** (antes miraba toda
+    la imagen) y la toma pide haber estado en una góndola (`near = has_shelves and …`).
+  - **Datos** (18 a 20 dic: 1747 alertas, todas de gestos, 582 por día): 1258 con la persona dentro de una góndola
+    (72 %), 231 fuera (13 %) y 258 en cámaras sin góndolas (15 %). Con la regla, ~420 por día (estimado; un día de
+    semana como el viernes 18, de 687 a ~495). Por cliente (3 días, antes → con la regla): Farmacia Pitagoras 728 → 678
+    (sus góndolas tapan del 60 al 97 % de la imagen), Ancap San Luis 542 → 291, Mayorista Alberto 253 → 192, Cristino
+    128 → 68, Auto servis el paso 96 → 29.
+  - **Cámaras con gestos prendidos y sin góndola** (dejan de avisar hasta que se les marque una): Ancap «caja» (201)
+    y «caja 2» (202), que daban 66 por día entre las dos, y las de afuera (195 a 200); Cristino «Canal 6» (257, sin
+    ninguna zona) y «Entrada Agraciada» (168); Auto servis «Caja 03» (239); Farmacia «ofi fondo» (162); Mayorista
+    «depo» (179), «Fiambrería» (180, sin zonas) y «Zona de Pedidos 02» (182); Almacen Sol y Luz «Canal 1» (152); Minas
+    «Caja mostrador» (29); Sanfer (145 y 146).
+  - **Lo que se pierde:** quien toma en la góndola y se lo guarda ya fuera de la zona (hasta el 20 dic avisaba hasta
+    10 s después de la toma, estuviera donde estuviera). En 7 días, de las 574 alertas con la persona fuera de toda
+    góndola: ningún hurto y 1 dudosa. La IA de movimientos, salida sin pago, zona restringida y violencia no cambian.
+  - **En Auto servis las góndolas están dibujadas sobre los muebles** (freezers, latas), no sobre el piso donde se
+    para el cliente: con esta regla sus cámaras casi no avisan hasta que se vuelvan a marcar (62 de sus 96 alertas
+    eran con la persona «fuera»).
+  - **App 1.62.0:** `oficina.GESTURES_RULE` y `GESTURES_WHERE`: «Avisa de» no lista los gestos de una cámara sin
+    góndola y el detalle dice «No avisa: gestos (falta marcar una zona «Góndola»…)»; «Alertas que da…» lo explica
+    debajo de las casillas; la ayuda de la zona «Góndola» del editor y los avisos de la ventana de prueba
+    (`Tuner.hints`) también. Una app 1.61 o anterior sigue diciendo «Gestos» en esas cámaras.
+  - Rige en las máquinas desde la actualización de las 04:30 del lunes 21 dic. Pruebas:
+    `test_el_gesto_avisa_solo_dentro_de_una_gondola_marcada` (tests/test_gestos.py) y
+    `test_de_que_avisa_cada_camara_y_por_que_no`. Las pruebas de gestos de antes ahora marcan una góndola (`PISO`).
 - **Rozar la góndola no es estar en la góndola (19 dic, el dueño con una alerta de Auto servis el paso · «Puerta 01»:
   «marca alertas de personas que no están dentro de las áreas marcadas»).** Un hombre que entraba con un carrito dio
   «Mano al bolsillo» parado en la puerta. Los datos de la alerta: 0,2 s en la zona «Gondola» en toda su estadía (un
@@ -1862,12 +1892,11 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   algo» de la salida sin pago. En 7 días, 80 de 3386 alertas de gestos de cámaras con góndolas eran de gente con menos
   de 1 s en ellas (ningún hurto, 1 dudosa): es poco (2 %), en Auto servis 9 de 77. Rige en las máquinas desde la
   actualización de la noche. Prueba: `test_rozar_la_gondola_un_instante_no_es_estar_en_la_gondola`.
-  - **Lo que sigue igual, a decidir con el dueño:** el gesto puede avisar con la persona ya fuera de la zona, hasta
-    10 s después de la toma (`take_window`; la toma sí tiene que ser en la góndola o hasta 5 s después de pisarla). En
-    7 días, de 3383 alertas de gestos en cámaras con góndolas, 574 (17 %) fueron con los pies fuera de toda góndola
-    (236 a menos del 4 % de la imagen del borde, 202 entre 4 y 10 %, 136 más lejos): ningún hurto y 1 dudosa (dentro:
-    2809, con 1 hurto y 4 dudosas). Avisar solo dentro de la zona (o a un paso) las sacaría, y se perdería a quien toma
-    en la góndola y se lo guarda mientras se va.
+  - **Lo que quedaba igual ese día (cambió el 21 dic: ver arriba, «Los gestos avisan solo dentro de una góndola
+    marcada»):** el gesto podía avisar con la persona ya fuera de la zona, hasta 10 s después de la toma
+    (`take_window`). En 7 días, de 3383 alertas de gestos en cámaras con góndolas, 574 (17 %) fueron con los pies
+    fuera de toda góndola (236 a menos del 4 % de la imagen del borde, 202 entre 4 y 10 %, 136 más lejos): ningún
+    hurto y 1 dudosa (dentro: 2809, con 1 hurto y 4 dudosas).
   - En esa cámara la zona «Gondola» está dibujada sobre los freezers y las latas, no sobre el piso donde se para el
     cliente: el sistema mira los pies, así que quien toma algo de ahí casi nunca «está» en la zona. Hay que volver a
     marcarla sobre el piso (`ZONE_HELP` de la app lo dice).

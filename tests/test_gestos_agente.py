@@ -236,12 +236,16 @@ def test_prender_cambiar_y_apagar_los_gestos_sin_cortar_el_video(tmp_path, monke
     assert est.calls == calls
 
 
+# una góndola que tapa toda la imagen: los gestos avisan solo con la persona dentro de una góndola marcada
+PISO = {"name": "Góndola", "type": "shelf", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+
+
 def test_el_gesto_llega_como_evento_y_se_ve_en_la_imagen(tmp_path, monkeypatch):
     clock = FakeTime()
     monkeypatch.setattr(worker_mod, "time", clock)
     provider(monkeypatch, FakePose(pose(**POCKET_R)))
     # sin pedir una toma antes (como en un depósito): la mano derecha en el bolsillo alcanza
-    w = make_worker(tmp_path, {"zones": [], "gestures": {"enabled": ALL, "require_take": False}})
+    w = make_worker(tmp_path, {"zones": [PISO], "gestures": {"enabled": ALL, "require_take": False}})
     run(w, clock, 4.0)
     assert w.events == 1 and w.outbox.pending() == 1
     meta = json.loads(next(tmp_path.glob("*/meta.json")).read_text(encoding="utf-8"))

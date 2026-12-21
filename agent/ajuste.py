@@ -993,13 +993,16 @@ class Tuner:
             out.append(f"Esta cámara no da alertas: es «solo métricas» ({why}).")
         elif not self.zones:
             out.append("No hay zonas: no se puede disparar ninguna regla. Dibujá góndolas, caja y salida con «✎ Marcar zonas»."
-                       + (" Los gestos sí miran sin zonas (con las góndolas marcadas dan menos falsas alarmas)."
+                       + (" Los gestos tampoco: avisan solo con la persona parada dentro de una zona «Góndola»."
                           if g.enabled else "")
                        + (" La IA de movimientos de hurto también mira sin zonas." if self.ia_on else "")
                        + (" Las agresiones y caídas («Violencia y acoso») miran sin zonas." if self.aggr_on else ""))
         else:
             if SALIDA_SIN_PAGO in rules and "shelf" not in types:
                 out.append("Sin zona «Góndola» no hay «tomó algo» (ni «salida sin pago»).")
+            if g.enabled and "shelf" not in types:
+                out.append("Sin zona «Góndola» los gestos no avisan: solo avisan con la persona parada dentro de una "
+                           "góndola marcada (el piso frente al estante).")
             if SALIDA_SIN_PAGO in rules:
                 if "exit" not in types:
                     out.append("Sin zona «Salida», «salida sin pago» no se puede disparar.")
