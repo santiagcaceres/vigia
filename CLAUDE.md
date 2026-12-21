@@ -1885,8 +1885,10 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     cómo se mide. Orden: lunes 21, Auto servis y las 5 peores de la Farmacia (Técnico 2) y Ancap (Técnico 1); martes
     22, Mayorista, Cristino y el resto de la Farmacia; miércoles 23, meta 1 (menos de 500 por día). La grabación del
     29 dic actúa la mitad de los hurtos dentro de la góndola y la mitad fuera, para medir lo que pierde la regla.
-    Pendiente del dueño: depósitos de la Farmacia y de Mayorista como «Personal», el local de la grabación y cargar
-    los horarios. Rehacer el PDF: Node con Playwright (`page.pdf` A4, con pie de página).
+    **Decidido por el dueño el 21 dic:** los depósitos de la Farmacia (160, 161, 163, 159, 158, 164) y de Mayorista
+    (219, 220) pasan de «Góndola» a «Personal» y **lo hacen los técnicos en la app** el martes 22 (no por SQL).
+    Pendiente del dueño: el local de la grabación y cargar los horarios. Rehacer el PDF: Node con Playwright
+    (`page.pdf` A4, con pie de página).
   - **App 1.62.0:** `oficina.GESTURES_RULE` y `GESTURES_WHERE`: «Avisa de» no lista los gestos de una cámara sin
     góndola y el detalle dice «No avisa: gestos (falta marcar una zona «Góndola»…)»; «Alertas que da…» lo explica
     debajo de las casillas; la ayuda de la zona «Góndola» del editor y los avisos de la ventana de prueba
