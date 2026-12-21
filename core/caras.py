@@ -17,6 +17,13 @@ que no la vio) se sigue tapando `KEEP_S`, en el último lugar donde estaba y un 
 
 Límite honesto: una persona que el detector de personas no ve (muy chica, casi toda tapada, a contraluz) queda con la
 cara a la vista. Es un filtro para mostrar video sin exponer a la gente, no una garantía.
+
+**En las máquinas (21 dic, plan «Prevenir acoso»: «irá siempre con filtro»).** Las cámaras de ese plan llevan
+`analysis["privacy"]`: el análisis (core/analyzer.Analyzer) tapa las caras de cada cuadro apenas lo analizó y de ahí
+en más usa solo la copia tapada: la foto y el clip de la alerta, la imagen de la cámara y el vivo. El cuadro sin tapar
+no se guarda ni sale de la máquina. `people_of` junta a quién tapar (todo lo que dio el detector, también lo que el
+seguimiento todavía no confirmó, con la postura de quien la tenga) y `hide_all` deja toda la imagen irreconocible si
+el filtro fallara (nunca sale un cuadro sin pasar por acá).
 """
 
 from __future__ import annotations
@@ -32,6 +39,12 @@ GROW = 0.6  # …y su recuadro crece hasta un 60 % en ese rato (la persona se pu
 MATCH_IOU = 0.3  # una persona de ahora es la misma de antes si sus recuadros se pisan así
 MIN_SIDE = 10  # ningún recuadro de cabeza más chico que esto (píxeles)
 PIXELS = 6  # la cara se achica a unos 6 píxeles de lado antes de desenfocarla
+
+# para tapar se acepta a una «persona» con menos confianza que para analizarla (sensibilidad 8 = 0,23, como la
+# pestaña «Identidad reservada»): mejor tapar de más
+BLUR_CONF = 0.23
+MACHINE_KEEP_S = 2.0  # en las máquinas (5 cuadros por segundo): una cara que se dejó de ver se sigue tapando 2 s
+SAME_BOX = 0.9  # un recuadro del detector es el de una persona seguida si se pisan así
 
 NOSE, EYES, EARS, SHOULDERS = 0, (1, 2), (3, 4), (5, 6)
 
@@ -164,3 +177,53 @@ class FaceFilter:
                 blur(out, c)
                 n += 1
         return out, n
+
+
+def people_of(dets, tracks) -> list[tuple[Box, object]]:
+    """A quién taparle la cara en un cuadro de una máquina: (recuadro, postura o None). Todas las personas que dio el
+    detector en este cuadro (`dets`: también las que el seguimiento todavía no confirmó, y con menos confianza que
+    para analizar) y las personas seguidas que se ven; la postura es la de la persona seguida, si se la miró."""
+    out: list[tuple[Box, object]] = []
+    for t in tracks or ():
+        if getattr(t, "visible", True) and getattr(t, "label", "persona") == "persona" and t.bbox is not None:
+            out.append((tuple(float(v) for v in t.bbox), getattr(t, "kpts", None)))
+    known = [b for b, _kp in out]
+    for d in dets or ():
+        if getattr(d, "label", "persona") != "persona":
+            continue
+        box = tuple(float(v) for v in d.bbox)
+        if not any(_iou(box, k) >= SAME_BOX for k in known):
+            out.append((box, None))
+    return out
+
+
+def hide_all(frame: np.ndarray) -> np.ndarray:
+    """Una copia de `frame` con TODA la imagen irreconocible (pixelada y desenfocada): lo que se usa si el filtro
+    de caras falla en un cuadro, para que nunca salga una imagen sin tapar."""
+    h, w = frame.shape[:2]
+    k = max(w, h) / 24.0
+    small = cv2.resize(frame, (max(1, round(w / k)), max(1, round(h / k))), interpolation=cv2.INTER_AREA)
+    return cv2.GaussianBlur(cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR), (31, 31), 0)
+
+
+def censor_photo(frame: np.ndarray, detector, pose=None, far: bool = True) -> np.ndarray:
+    """Una foto suelta (no un video) con las caras tapadas: la que saca la app de una cámara de identidad reservada
+    para marcar zonas o dejarla como imagen de la cámara. Busca personas con `BLUR_CONF` (y, si el detector puede,
+    también de lejos: es una sola foto, no importa que tarde), les mira la postura y tapa las cabezas. Si algo falla,
+    devuelve toda la imagen irreconocible: nunca la foto sin tapar."""
+    try:
+        from .deteccion import DetectionConfig
+        from .detectors import tuned
+
+        det = tuned(detector, DetectionConfig(sensitivity=8, far=bool(far)))  # sensibilidad 8 = BLUR_CONF
+        boxes = [d.bbox for d in det.detect(frame) if getattr(d, "label", "persona") == "persona"]
+        kps: list = [None] * len(boxes)
+        if pose is not None and boxes:
+            try:
+                kps = list(pose.estimate_many(frame, boxes))
+            except Exception:  # noqa: BLE001 - sin postura igual se tapa (la parte de arriba del recuadro)
+                kps = [None] * len(boxes)
+        out, _n = FaceFilter().apply(frame, list(zip(boxes, kps)), 0.0)
+        return out
+    except Exception:  # noqa: BLE001
+        return hide_all(frame)

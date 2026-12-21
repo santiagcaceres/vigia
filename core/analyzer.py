@@ -15,13 +15,14 @@ from datetime import datetime
 import cv2
 import numpy as np
 
+from . import caras
 from .detectors import Detector
 from .geometry import line_arrow
 from .gestos import MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA
 from .hurto_ia import OnlineTheftDetector, frame_record
-from .pose import detect_with_bags, look
+from .pose import BAG_CLASSES, detect_with_bags, look
 from .pose import draw as draw_pose
-from .rules import AGRESION, CAIDA, HURTO_IA, SEVERITY, RuleEngine, RuleEvent, Zone, parse_config
+from .rules import AGRESION, CAIDA, HURTO_IA, INTIMIDACION, SEVERITY, RuleEngine, RuleEvent, Zone, parse_config
 from .scorer import Scorer
 from .tracker import CentroidTracker, Track
 
@@ -35,7 +36,8 @@ ASCII_LABELS = {"salida_sin_pago": "SALIDA SIN PAGO", "merodeo": "MERODEO",
                 MANO_BOLSILLO: "POSIBLE OCULTAMIENTO: MANO AL BOLSILLO", MANO_ROPA: "POSIBLE OCULTAMIENTO: MANO EN LA ROPA",
                 MANO_BOLSA: "POSIBLE OCULTAMIENTO: MANO EN LA BOLSA",
                 HURTO_IA: "POSIBLE HURTO (IA DE MOVIMIENTOS)",
-                AGRESION: "POSIBLE VIOLENCIA O ACOSO", CAIDA: "PERSONA EN EL PISO"}
+                AGRESION: "POSIBLE VIOLENCIA O ACOSO", CAIDA: "PERSONA EN EL PISO",
+                INTIMIDACION: "POSIBLE INTIMIDACION"}
 
 
 @dataclass
@@ -228,6 +230,12 @@ class Analyzer:
     Con la IA de movimientos de hurto (`config["ia_hurto"]`, core/hurto_ia.py) y la postura cargada, mira la postura de
     todas las personas (aunque la cámara no tenga gestos) y cada aviso de la IA es un hallazgo `hurto_ia`. Sin modelo,
     con uno roto o de otra versión, o en «solo métricas», todo queda como siempre.
+
+    **Identidad reservada** (`config["privacy"]`, plan «Prevenir acoso», core/caras.py): cada cuadro analizado se copia
+    con las caras tapadas y de ahí en más se usa solo esa copia (`shown`): el buffer del clip, la foto de la alerta y
+    lo que pide `public()` (la imagen de la cámara, el vivo). Un cuadro que no pasó por el detector no se guarda nunca:
+    en los ratos quietos (`idle`) se repite el último ya tapado. Para tapar, el detector se pide con menos confianza
+    que para analizar (`caras.BLUR_CONF`); el seguimiento y las reglas siguen con la de la cámara.
     """
 
     def __init__(self, config: dict, detector: Detector, scorer: Scorer | None = None,
@@ -254,6 +262,12 @@ class Analyzer:
         self._pending: list[_PendingClip] = []
         self._ready: list[ClipReady] = []
         self.last_tracks: list[Track] = []
+        # identidad reservada: el filtro de caras (None = la cámara no lo lleva), la última imagen ya tapada (entera)
+        # y su versión chica en JPEG (la que se repite en los ratos quietos)
+        self.faces: caras.FaceFilter | None = None
+        self.shown: np.ndarray | None = None
+        self._shown_small: bytes | None = None
+        self.set_privacy(bool(config.get("privacy")) if isinstance(config, dict) else False)
         self.theft: OnlineTheftDetector | None = None  # la IA de movimientos de hurto (None = apagada)
         self._theft_spec = None
         self._zones_seen = None
@@ -300,14 +314,68 @@ class Analyzer:
             self.theft.zones = self.zones
             self._zones_seen = self.zones
 
+    # ----- identidad reservada -----
+    @property
+    def private(self) -> bool:
+        """La cámara lleva el filtro de caras: nada de ella se guarda ni sale sin tapar."""
+        return self.faces is not None
+
+    def set_privacy(self, on: bool) -> bool:
+        """Prende o apaga el filtro de caras (en caliente). Al prenderlo se tira lo guardado hasta ahí (el buffer y
+        los clips abiertos tienen cuadros sin tapar). Devuelve si quedó prendido."""
+        if on and self.faces is None:
+            self.faces = caras.FaceFilter(keep_s=caras.MACHINE_KEEP_S)
+            self.shown = self._shown_small = None
+            if getattr(self, "_buffer", None) is not None:
+                self._buffer.clear()
+                self._pending = []
+        elif not on:
+            self.faces = None
+            self.shown = self._shown_small = None
+        return self.faces is not None
+
+    def public(self, frame: np.ndarray | None = None) -> np.ndarray | None:
+        """La imagen que puede salir de la máquina (la de la cámara, el vivo, la ventana): `frame` tal cual, salvo en
+        una cámara de identidad reservada, donde es siempre la última ya tapada (None si todavía no hay ninguna)."""
+        return self.shown if self.faces is not None else frame
+
+    def _detect(self, frame: np.ndarray, posture: bool) -> tuple[list, list, list]:
+        """Lo del detector: (lo que va al seguimiento, bolsos, todas las personas a tapar). Con identidad reservada
+        las personas se piden con menos confianza y al seguimiento van solo las de la confianza de la cámara (es lo
+        mismo que habría dado el detector con esa confianza: las de más puntaje no dependen de las demás)."""
+        det = self.detector
+        if self.faces is None or not getattr(det, "tunable", False):
+            dets, objects = detect_with_bags(det, frame, posture)
+            return dets, objects, dets
+        own = float(getattr(det, "conf", 0.35))
+        low = min(own, caras.BLUR_CONF)
+        if posture and hasattr(det, "detect_also"):
+            found, objects = det.detect_also(frame, BAG_CLASSES, 0.3, person_conf=low)
+        else:
+            found, objects = det.detect(frame, conf=low), []
+        return [d for d in found if d.label != "persona" or d.conf >= own], objects, found
+
+    def _censor(self, frame: np.ndarray, everyone: list, tracks: list[Track], ts: float) -> np.ndarray:
+        """La copia de `frame` con las caras tapadas (queda en `shown`). Si el filtro falla, toda la imagen
+        irreconocible: nunca sigue un cuadro sin tapar."""
+        try:
+            out, _n = self.faces.apply(frame, caras.people_of(everyone, tracks), ts)
+        except Exception:  # noqa: BLE001
+            log.exception("El filtro de caras falló en este cuadro: sale toda la imagen tapada")
+            out = caras.hide_all(frame)
+        self.shown = out
+        return out
+
     def process(self, frame: np.ndarray, ts: float, wall: datetime | None = None) -> list[Finding]:
         h, w = frame.shape[:2]
         theft = self.theft_ai
         posture = self.gestures or theft or self.aggression
-        dets, objects = detect_with_bags(self.detector, frame, posture)
+        dets, objects, everyone = self._detect(frame, posture)
         tracks = self.tracker.update(dets, ts, frame)
         self.last_tracks = tracks
         if not self.clips:  # solo métricas: no hay alertas ni clips
+            if self.faces is not None:
+                self._censor(frame, everyone, tracks, ts)
             self.frames += 1
             return []
         if posture:  # (la IA de hurtos mira a las personas del alto mínimo de los gestos, aunque no haya gestos)
@@ -315,7 +383,11 @@ class Analyzer:
         else:  # sin gestos (o recién apagados) no queda un esqueleto viejo dibujado
             for t in tracks:
                 t.kpts = None
+        if self.faces is not None:  # identidad reservada: desde acá, solo la copia con las caras tapadas
+            frame = self._censor(frame, everyone, tracks, ts)
         jpg_small = self._small_jpg(frame)
+        if self.faces is not None:
+            self._shown_small = jpg_small
         self._remember(ts, jpg_small)
         visible_ids = {t.id for t in tracks if t.visible}
         still = []
@@ -372,6 +444,12 @@ class Analyzer:
         """Cuadro sin movimiento y sin nadie: no se detecta. Solo se guarda 1 por segundo en el buffer
         para que el clip tenga los segundos de antes de que apareciera la persona."""
         if not self.clips or (self._buffer and ts - self._buffer[-1][0] < 1.0):
+            return
+        if self.faces is not None:
+            # identidad reservada: este cuadro no pasó por el detector, así que no se guarda; va de nuevo el último
+            # ya tapado (la escena está quieta y vacía: es la misma imagen)
+            if self._shown_small is not None:
+                self._remember(ts, self._shown_small)
             return
         self._remember(ts, self._small_jpg(frame))
 

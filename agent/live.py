@@ -112,6 +112,14 @@ class LiveStreamer:
         self._last = -1e9
         self._busy = threading.Lock()
         self._url: str | None = None
+        # identidad reservada: los cuadros que llegan ya tienen las caras tapadas y se suben marcados así (el servidor
+        # los guarda aparte y solo muestra esos). La pone el `CameraWorker` (`set_faces`)
+        self.faces = False
+
+    def set_faces(self, on: bool) -> None:
+        if bool(on) != self.faces:
+            self.faces = bool(on)
+            self._url = None  # (otro archivo: hay que pedir el link de nuevo)
 
     @property
     def active(self) -> bool:
@@ -130,19 +138,22 @@ class LiveStreamer:
             return False  # todavía se está subiendo el anterior: este se salta
         self._last = now
         img = hud(frame, self.zones, tracks, ts, self.name, wall, gestures)
-        threading.Thread(target=self._send, args=(img,), name=f"live-{self.id}", daemon=True).start()
+        threading.Thread(target=self._send, args=(img, self.faces), name=f"live-{self.id}", daemon=True).start()
         return True
 
-    def _send(self, img: np.ndarray) -> None:
+    def _send(self, img: np.ndarray, faces: bool = False) -> None:
         try:
             data = encode(img)
             if data is None:
                 return
             for intento in range(2):
-                if self._url is None:
-                    self._url = self.client.live_upload_url(self.id)
+                url = self._url
+                if url is None:
+                    url = self.client.live_upload_url(self.id, **({"faces": True} if faces else {}))
+                    if faces == self.faces:  # (si cambió mientras se pedía, este link no se guarda)
+                        self._url = url
                 try:
-                    self.client.upload_bytes(self._url, data, "image/jpeg")
+                    self.client.upload_bytes(url, data, "image/jpeg")
                     self.frames += 1
                     return
                 except Exception as exc:  # URL vencida o rechazada: pedir otra una sola vez

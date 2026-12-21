@@ -43,7 +43,7 @@ from .live import LiveWorker
 from .marca import NOMBRE
 from .outbox import Outbox, ServerClient, login_pc
 from .ventana import ESTADOS, Ventana, default_pc_name
-from .vista import AIViewWorker, RemoteView, ViewWorker, conn_key
+from .vista import AIViewWorker, PrivateViewWorker, RemoteView, ViewWorker, conn_key
 from .worker import METRICS_EVERY_SECONDS, CameraWorker, MetricsQueue
 
 log = logging.getLogger("vigia.agent")
@@ -511,6 +511,14 @@ class Agent:
                 break
             for cfg in cfgs:
                 v = self.viewers.get(cfg.get("id"))
+                if v is not None and cfg.get("private") and not isinstance(v, (PrivateViewWorker, RemoteView)):
+                    # la cámara pasó a identidad reservada mientras se la miraba: se vuelve a abrir con las caras
+                    # tapadas (lo que se veía se corta ya)
+                    v.stop()
+                    nv = self._viewer(cfg, self._ai_view)
+                    nv.start()
+                    self.viewers[cfg["id"]] = nv
+                    continue
                 if (isinstance(v, ViewWorker) and "connection" in cfg
                         and getattr(v, "conn_key", None) not in (None, conn_key(cfg))):
                     # cambió cómo se conecta (otra clave, puerto o canal): se vuelve a abrir ya. Sobre todo tras una
@@ -537,6 +545,13 @@ class Agent:
     def _viewer(self, cfg: dict, ai: bool):
         """Cómo se mira una cámara: con la IA de esta PC (abre el video del grabador y le aplica YOLO, postura,
         zonas y gestos sin guardar nada), con la imagen que sube la máquina que la analiza, o tal cual."""
+        if cfg.get("private"):
+            # identidad reservada (plan «Prevenir acoso»): siempre con las caras tapadas. Sin «Ver con la IA», la
+            # imagen que sube la máquina (ya tapada); si no, el video del grabador con el filtro de caras de esta PC
+            # (sin los recuadros de la IA: lo que se muestra pasó entero por el filtro)
+            if not ai and cfg.get("analyzed") and self.beat:
+                return RemoteView(cfg, self.beat, self.server)
+            return PrivateViewWorker(cfg, lambda: self._detector("yolo", {}), build_pose)
         if ai:
             return AIViewWorker(cfg, lambda: self._detector("yolo", cfg), build_pose)
         if cfg.get("analyzed") and self.beat:
@@ -579,9 +594,33 @@ class Agent:
     def live_frame(self, cam_id: int):
         """El último cuadro, sin dibujos, de la cámara si se está mirando ahora en «En vivo» (para marcar zonas sin
         pedirle otra transmisión al grabador). None si no se está mirando o todavía no llegó imagen."""
+        if self.is_private(cam_id):
+            return None  # identidad reservada: no hay cuadro sin tapar para dar (`snap` lo saca y lo tapa)
         v = self.viewers.get(cam_id)
         raw = getattr(v, "raw", None) if v is not None and v.state == "en_linea" else None
         return None if raw is None else raw.copy()
+
+    def is_private(self, cam_id: int) -> bool:
+        """La cámara es de identidad reservada (plan «Prevenir acoso»), según la lista de «En vivo»."""
+        return any(c.get("id") == cam_id and c.get("private") for c in getattr(self, "_catalog", None) or ())
+
+    def hide_faces(self, frame):
+        """Una copia de la foto con las caras tapadas (con el detector y la postura de la app); si no se puede,
+        toda la imagen irreconocible. Nunca devuelve la foto tal cual."""
+        from core import caras
+
+        try:
+            return caras.censor_photo(frame, self._detector("yolo", {}), build_pose())
+        except Exception:  # noqa: BLE001 - (sin el modelo de personas no hay cómo tapar)
+            log.exception("No se pudieron tapar las caras de la foto: va toda la imagen tapada")
+            return caras.hide_all(frame)
+
+    def snap(self, cam_id: int):
+        """Una foto de ahora de la cámara, lista para mostrar o guardar (`nombres.snap`): (imagen, si es de identidad
+        reservada, y entonces viene con las caras tapadas). Corre en otro hilo."""
+        from .nombres import snap
+
+        return snap(self, cam_id)
 
     def tune_setup(self, cam_id: int) -> tuple[dict, Detector]:
         """«Ajustar» en la app: lo que hace falta para analizar una cámara en esta PC (configuración y detector).
@@ -763,6 +802,8 @@ class Agent:
             c = self._cams_cfg.get(cid)
             if c is None:
                 continue
+            if c.get("private"):
+                continue  # identidad reservada: sin analizarla en vivo no hay imagen con las caras tapadas que mandar
             try:
                 lw = LiveWorker(c, self._detector(c.get("detector", "yolo"), c), self.client)
             except Exception as exc:

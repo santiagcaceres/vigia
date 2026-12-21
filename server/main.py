@@ -181,7 +181,7 @@ class Settings:
 
 # ---------------------------------------------------------------- esquemas
 # planes que contrata un cliente (y que cada cámara elige medir): los mismos que PLAN_NAMES, en ese orden
-PlanName = Literal["hurto", "comercio", "estacion", "empleados", "gastronomia", "objetos", "violencia"]
+PlanName = Literal["hurto", "comercio", "estacion", "empleados", "gastronomia", "objetos", "violencia", "acoso"]
 
 
 def _host(v: str | None) -> str | None:
@@ -260,7 +260,14 @@ PLAN_NAMES = {"hurto": "Detección de hurtos", "comercio": "Métricas de comerci
               # objetos propios que se le enseñan a la IA (pallets…: «Entrenar objetos» de la app, 18 nov)
               "objetos": "Conteo de objetos",
               # agresiones (agarre, golpes, empujón) y personas en el piso en lugares públicos (core/agresion.py, 5 dic)
-              "violencia": "Violencia y acoso"}
+              "violencia": "Violencia y acoso",
+              # «Prevenir acoso» (21 dic): agarres e intimidación, SIEMPRE con las caras tapadas (identidad reservada:
+              # la máquina las tapa antes de guardar o mandar nada, core/caras.py)
+              "acoso": "Prevenir acoso"}
+# los planes que dan alertas de agresiones (core/agresion.py), además del de hurto
+SECURITY_PLANS = ("violencia", "acoso")
+# el plan que lleva las caras tapadas siempre: una cámara que lo mide es «de identidad reservada»
+PRIVATE_PLAN = "acoso"
 PLAN_ORDER = tuple(PLAN_NAMES)  # hurto, comercio, estacion, empleados: así se devuelven siempre
 OLD_APP_PLANS = ("hurto", "comercio", "estacion")  # los que conocen las apps 1.38 y 1.39
 
@@ -320,6 +327,24 @@ def pick_plans(saved, own: list[str]) -> list[str]:
 def camera_plans(c, client) -> list[str]:
     """Los planes que mide la cámara `c` (Camera.plans dentro de Client.plans)."""
     return pick_plans(c.plans, plans_of(client))
+
+
+def camera_private(c, client) -> bool:
+    """La cámara es de identidad reservada (mide «Prevenir acoso»): todo lo suyo va con las caras tapadas. Las tapa
+    quien la analiza o la mira (la máquina, la app), antes de guardar, mandar o mostrar nada; el servidor no le da la
+    cámara a un programa que no avisa que sabe taparlas (`X-Vigia-Caps: caras`) y no muestra imágenes suyas que no
+    llegaron marcadas como tapadas."""
+    return client is not None and PRIVATE_PLAN in camera_plans(c, client)
+
+
+FACES_CAP = "caras"  # lo que avisa (cabecera X-Vigia-Caps) un programa que tapa las caras
+
+
+def private_path(path: str) -> str:
+    """El archivo de una imagen de identidad reservada: aparte del de siempre («…/7.jpg» → «…/7-r.jpg»), así una
+    imagen de antes de ponerle el plan a la cámara (sin tapar) no se muestra nunca como si estuviera tapada."""
+    stem, dot, ext = path.rpartition(".")
+    return f"{stem}-r.{ext}" if dot else f"{path}-r"
 
 
 def clean_camera_plans(plans: list[str] | None, client, camera: str | None = None) -> list[str] | None:
@@ -1034,7 +1059,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not ag.last_seen or utcnow() - ag.last_seen > timedelta(seconds=20):
             ag.last_seen = utcnow()
             s.commit()
+        # lo que ese programa avisa que sabe hacer («caras»: tapa las caras de las cámaras de identidad reservada)
+        ag.caps = frozenset(x.strip().lower() for x in (request.headers.get("x-vigia-caps") or "")[:200].split(",")
+                            if x.strip())
         return ag
+
+    def blurs_faces(ag: Agent) -> bool:
+        return FACES_CAP in (getattr(ag, "caps", None) or ())
+
+    def hidden_cameras(s, ag: Agent, cams: list[Camera]) -> set[int]:
+        """De `cams`, las de identidad reservada que este programa no puede recibir porque no tapa las caras (una
+        máquina o una app de una versión anterior): para él es como si no existieran."""
+        if blurs_faces(ag) or not cams:
+            return set()
+        clients = {c.id: c for c in s.query(Client).filter(Client.id.in_({c.client_id for c in cams}))}
+        return {c.id for c in cams if camera_private(c, clients.get(c.client_id))}
+
+    def needs_faces(s, ag: Agent, c: Camera, what: str = "abrir") -> bool:
+        """Si la cámara es de identidad reservada. Y si este programa no tapa las caras, no sigue (409)."""
+        if not camera_private(c, s.get(Client, c.client_id)):
+            return False
+        if not blurs_faces(ag):
+            raise HTTPException(409, f"«{c.name}» es de identidad reservada (plan «Prevenir acoso»): para {what} hace "
+                                     "falta la última versión del programa, que tapa las caras")
+        return True
 
     def scope_client(user: User, client_id: int | None) -> int | None:
         if user.role == "cliente":
@@ -1478,6 +1526,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
              "live": bool(status and status.get("live")), "mode": c.mode or "vivo",
              # qué mide de lo que contrató el cliente: lo elegido (None = todo lo del cliente) y lo que rige
              "plans": c.plans, "measures": pick_plans(c.plans, own)}
+        if PRIVATE_PLAN in d["measures"]:
+            # identidad reservada: sus imágenes van siempre con las caras tapadas. `has_preview` solo si la imagen
+            # guardada llegó tapada; `faces_ok`: quien la analiza ya las está tapando (lo dice en su estado)
+            d.update(private=True, has_preview=bool(c.preview_path and c.preview_path == private_path(preview_file(c))),
+                     faces_ok=bool(status and status.get("faces")))
         if user.role == "vendedor" and status:  # (el motivo de un error puede nombrar la dirección del grabador)
             d["status"] = {k: v for k, v in status.items() if k not in ("error", "reason")}
         if user.role in ("admin", "entrenador"):  # el equipo: conexión, ajustes y quién la analiza
@@ -2103,7 +2156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 j.storage_path = None
             j.camera_id = None
         for cam in s.query(Camera).filter_by(client_id=cid):
-            files += ([cam.preview_path] if cam.preview_path else []) + [live_path(cam)]
+            files += camera_files(cam)
         s.query(Camera).filter_by(client_id=cid).delete(synchronize_session=False)
         users = [u.id for u in s.query(User).filter_by(client_id=cid)]
         if users:
@@ -2802,7 +2855,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s.query(TrainingClip).filter(TrainingClip.camera_id.in_(ids)).update({"camera_id": None},
                                                                              synchronize_session=False)
         for c in cams:
-            files += ([c.preview_path] if c.preview_path else []) + [live_path(c)]
+            files += camera_files(c)
             s.delete(c)
         bump_rev(s)
         s.commit()
@@ -3042,16 +3095,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         res["standard_ports"] = res["public"] and (c.rtsp_port == 554 or c.http_port == 80)
         return res
 
+    def preview_file(c: Camera) -> str:
+        return f"c{c.client_id}/previews/{c.id}.jpg"
+
     @app.get("/api/cameras/{cam_id}/preview")
     def camera_preview(cam_id: int, user: User = Depends(current_user), s=Depends(db)):
         c = get_or_404(s, Camera, cam_id, "Cámara")
         scope_client(user, c.client_id)
+        if camera_private(c, s.get(Client, c.client_id)) and c.preview_path != private_path(preview_file(c)):
+            # identidad reservada: la imagen guardada es de antes (sin tapar); no se muestra
+            raise HTTPException(404, "Todavía no hay una imagen de esta cámara con las caras tapadas")
         resp = redirect_to(c.preview_path)
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
-    def live_path(c: Camera) -> str:
-        return f"c{c.client_id}/live/{c.id}.jpg"
+    def live_path(c: Camera, private: bool = False) -> str:
+        """El cuadro en vivo de la cámara; el de identidad reservada (con las caras tapadas), en otro archivo."""
+        path = f"c{c.client_id}/live/{c.id}.jpg"
+        return private_path(path) if private else path
+
+    def camera_files(c: Camera) -> list[str]:
+        """Las imágenes sueltas de una cámara (la última y la del vivo, las de siempre y las tapadas), para borrarlas."""
+        return list({*([c.preview_path] if c.preview_path else []), preview_file(c), private_path(preview_file(c)),
+                     live_path(c), live_path(c, True)})
 
     @app.post("/api/cameras/{cam_id}/live")
     def camera_live(cam_id: int, user: User = Depends(current_user), s=Depends(db)) -> dict:
@@ -3066,12 +3132,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ag = s.get(Agent, c.agent_id) if c.agent_id else None
         agent_online = bool(ag and ag.last_seen and utcnow() - ag.last_seen < timedelta(minutes=3))
         frame_url, frame_age = None, None
+        # (identidad reservada: solo el cuadro que la máquina subió con las caras tapadas, que va en otro archivo)
+        frame_path = live_path(c, camera_private(c, s.get(Client, c.client_id)))
         try:
-            info = storage.stat(live_path(c))
+            info = storage.stat(frame_path)
             # un cuadro de verdad pesa unos 30 KB: uno enorme no se le da al navegador (lo bajaría cada segundo y se
             # iría el tráfico de Supabase)
             if info is not None and (info[1] is None or info[1] <= MAX_LIVE_FRAME):
-                frame_url = storage.signed_download_url(live_path(c), 600)
+                frame_url = storage.signed_download_url(frame_path, 600)
                 frame_age = max(0.0, round(datetime.now(timezone.utc).timestamp() - info[0], 1))
         except StorageError:
             frame_url = None
@@ -3138,7 +3206,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         no_theft = client is not None and "hurto" not in plans
         # plan «Violencia y acoso» (core/agresion.py): agresiones y personas en el piso. Da alertas con clip como el de
         # hurto, aunque la cámara no mida hurtos (entonces sin las reglas ni los gestos de hurto)
-        security = client is not None and "violencia" in plans
+        # «Prevenir acoso»: agarres e intimidación, y la cámara pasa a ser de identidad reservada (caras tapadas)
+        violence = client is not None and "violencia" in plans
+        harassment = client is not None and PRIVATE_PLAN in plans
+        security = violence or harassment
         # gestos de ocultamiento: nunca dentro de `rules` (un agente viejo rechaza nombres que no conoce en
         # enabled_rules o cooldown_seconds y deja de analizar la cámara); viajan aparte y solo si hay alguno
         gestures = GestureConfig() if no_theft else camera_gestures(c)
@@ -3163,7 +3234,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if gestures.enabled:  # compacto: solo los gestos y lo que difiere de lo de siempre (una clave nueva viaja
             out["gestures"] = gestures.to_dict(compact=True)  # solo a las cámaras que la cambiaron)
         if security:  # aparte, como los gestos: una máquina sin actualizar no la conoce y la ignora
-            out["agresion"] = AggressionConfig.all_on().to_dict(compact=True)
+            out["agresion"] = AggressionConfig.for_plans(violence, harassment).to_dict(compact=True)
+        if harassment:
+            # identidad reservada: quien analiza o muestra esta cámara tapa las caras antes de guardar, mandar o
+            # mostrar nada (core/caras.py). Solo llega a programas que avisan que lo hacen (`hidden_cameras`)
+            out["privacy"] = True
         # sensibilidad y «Personas lejos»: aparte (un agente viejo la ignora) y compacta, solo si difiere de la de
         # siempre. También en las cámaras de solo métricas y en las alarmas: contar a la gente del fondo es lo que se
         # busca en un depósito grande
@@ -3237,13 +3312,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Todas las cámaras, para la lista de «En vivo»: el usuario elige cuáles abrir (sin asignar nada)."""
         watcher(s, ag, seller=True)
         locs = locations(s)
-        clients = dict(s.query(Client.id, Client.name).all())
+        owners = {c.id: c for c in s.query(Client)}
+        clients = {cid: c.name for cid, c in owners.items()}
         names = dict(s.query(Agent.id, Agent.name).all())
         cams = s.query(Camera).filter(Camera.enabled.is_(True)).order_by(Camera.client_id, Camera.name, Camera.id)
         return {"cameras": [{
             "id": c.id, "client_id": c.client_id, "client_name": clients.get(c.client_id, ""), "name": c.name,
             "here": c.agent_id == ag.id, "on_servers": locs.get(c.id) == "servidores",
             "elsewhere": names.get(c.agent_id) if c.agent_id not in (None, ag.id) else None,
+            # identidad reservada (plan «Prevenir acoso»): se mira siempre con las caras tapadas
+            **({"private": True} if camera_private(c, owners.get(c.client_id)) else {}),
         } for c in cams]}
 
     @app.post("/api/agent/view")
@@ -3257,6 +3335,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         locs = locations(s)
         names = dict(s.query(Agent.id, Agent.name).all())
         cams = s.query(Camera).filter(Camera.id.in_(set(body.camera_ids)), Camera.enabled.is_(True)).all()
+        # (una app de antes del filtro de caras no recibe las cámaras de identidad reservada: las mostraría sin tapar)
+        hidden = hidden_cameras(s, ag, cams)
+        cams = [c for c in cams if c.id not in hidden]
         log_credentials(s, ag, u, [c.id for c in cams], "view", request)
         clients = {c.id: c for c in s.query(Client).filter(Client.id.in_({c.client_id for c in cams}))} if cams else {}
         theft = theft_specs(s) if cams else {}
@@ -3268,7 +3349,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "analyzed": locs.get(c.id) == "servidores",
                         "analyzer": names.get(c.agent_id) if c.agent_id else None,
                         "connection": cfg["connection"], "analysis": cfg["analysis"],
-                        "process_fps": cfg["process_fps"]})
+                        "process_fps": cfg["process_fps"],
+                        **({"private": True} if cfg.get("private") else {})})
         return {"cameras": out}
 
     @app.post("/api/agent/tune")
@@ -3279,6 +3361,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         u = watcher(s, ag)
         c = get_or_404(s, Camera, body.camera_id, "Cámara")
         client = s.get(Client, c.client_id)
+        if camera_private(c, client):  # (la ventana de prueba muestra el video tal cual, con las caras a la vista)
+            raise HTTPException(409, f"«{c.name}» es de identidad reservada (plan «Prevenir acoso»): no se abre en la "
+                                     "ventana de prueba, que muestra el video sin tapar las caras")
         cfg = agent_camera_cfg(c, client, theft_specs(s))
         if c.enabled:
             log_credentials(s, ag, u, [c.id], "tune", request)
@@ -3312,6 +3397,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/agent/config")
     def agent_config(ag: Agent = Depends(current_agent), s=Depends(db)) -> dict:
         cams = agent_cameras_q(s, ag).order_by(Camera.id).all()
+        # una máquina de antes del filtro de caras no recibe las cámaras de identidad reservada (las subiría sin tapar):
+        # las toma al actualizarse (cada noche); hasta entonces esas cámaras no se analizan
+        hidden = hidden_cameras(s, ag, cams)
+        cams = [c for c in cams if c.id not in hidden]
         clients = {c.id: c for c in s.query(Client).filter(Client.id.in_({c.client_id for c in cams}))} if cams else {}
         models = {cid: model_spec(s, cid) for cid in clients}  # cada cliente puede tener su propio modelo
         theft = theft_specs(s) if cams else {}
@@ -3336,14 +3425,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def agent_camera_cfg(c: Camera, client: Client, theft: dict | None = None) -> dict:
         analysis = camera_analysis(c, client, theft)
+        private = bool(analysis.get("privacy"))
+        connection = camera_connection(c, client)
+        if private:  # identidad reservada: el clip del grabador tiene las caras a la vista; va siempre el de la máquina
+            connection["nvr_clips"] = False
         return {
+            **({"private": True} if private else {}),
             "id": c.id, "name": c.name, "client_id": c.client_id, "client_name": client.name,
             "enabled": c.enabled, "detector": c.detector, "process_fps": camera_fps(c, analysis),
             "metrics_only": analysis["metrics_only"],
             # con el local cerrado la PC central no abre el video (salvo que la cámara diga otra cosa)
             "schedule": {"hours": client.hours, "margin_min": DEFAULT_MARGIN_MIN, "off_hours": c.off_hours or "apagada"},
             "mode": c.mode or "vivo", "alarm_cfg": alarm_cfg_of(c),
-            "connection": camera_connection(c, client),
+            "connection": connection,
             "analysis": analysis,
         }
 
@@ -3431,6 +3525,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 log_credentials(s, ag, u, [c.id], "stream", request)
         if c.brand != "hikconnect":
             raise HTTPException(422, "La cámara no está configurada por Hik-Connect")
+        if needs_faces(s, ag, c, "abrir su video") and (body.kind != "live" or body.prueba):
+            # identidad reservada: el vivo lo abre un programa que tapa las caras; la grabación del grabador (y la
+            # prueba del reproductor) saldría sin tapar
+            raise HTTPException(409, f"«{c.name}» es de identidad reservada: su grabación no se baja")
         try:
             start = datetime.fromisoformat(body.start).replace(tzinfo=None) if body.start else None
             end = datetime.fromisoformat(body.end).replace(tzinfo=None) if body.end else None
@@ -3459,8 +3557,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(403, "La cámara no es de esta PC") from None
         if c.brand != "hikconnect":
             raise HTTPException(422, "La cámara no está configurada por Hik-Connect")
-        log_credentials(s, ag, user, [c.id], "ezopen", request)
         client = s.get(Client, c.client_id)
+        if camera_private(c, client):  # (el reproductor de la prueba la mostraría con las caras a la vista)
+            raise HTTPException(409, f"«{c.name}» es de identidad reservada: no se abre con el reproductor de prueba")
+        log_credentials(s, ag, user, [c.id], "ezopen", request)
         try:
             api = hc_client(client)
         except hikconnect.HikConnectError as exc:
@@ -3526,7 +3626,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         since = utcnow() - timedelta(seconds=st.live_seconds)
         live = [c.id for c in agent_cameras_q(s, ag).filter(Camera.live_requested_at >= since, Camera.enabled.is_(True))]
         # para que la PC pida la configuración apenas cambie algo (sin esperar al minuto)
-        mine = sorted(cid for (cid,) in agent_cameras_q(s, ag).with_entities(Camera.id))
+        # (las mismas que le da /config: sin las de identidad reservada si no tapa las caras; si no, pediría la
+        # configuración en cada latido porque «le faltan» cámaras)
+        mine_cams = agent_cameras_q(s, ag).all()
+        hidden = hidden_cameras(s, ag, mine_cams)
+        mine = sorted(c.id for c in mine_cams if c.id not in hidden)
+        live = [cid for cid in live if cid not in hidden]
         out = {"ok": True, "live": live, "rev": setting(s, "config_rev", "0"), "cameras": mine,
                "draining": bool(a.draining)}
         if a.user_id is not None:  # la app de un usuario: si llegó una alerta o alguien revisó una, se lo dice
@@ -3566,12 +3671,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "saved": saved}
 
     @app.post("/api/agent/cameras/{cam_id}/live-url")
-    def agent_live_url(cam_id: int, ag: Agent = Depends(current_agent), s=Depends(db)) -> dict:
+    def agent_live_url(cam_id: int, faces: bool = False, ag: Agent = Depends(current_agent), s=Depends(db)) -> dict:
         """URL firmada para que la PC central suba el cuadro en vivo directo al almacenamiento
         (sin pasar por el servidor: 1 cuadro por segundo mientras alguien mira)."""
         c = agent_camera(s, ag, cam_id)
+        # identidad reservada: solo cuadros con las caras tapadas (`faces=1`), que van a otro archivo
+        private = needs_faces(s, ag, c, "mandar el vivo")
+        if private and not faces:
+            raise HTTPException(409, "Esta cámara es de identidad reservada: el vivo va con las caras tapadas")
         try:
-            return {"upload_url": storage.signed_upload_url(live_path(c)), "content_type": "image/jpeg"}
+            return {"upload_url": storage.signed_upload_url(live_path(c, private)), "content_type": "image/jpeg"}
         except StorageError as exc:
             raise HTTPException(502, str(exc)) from exc
 
@@ -3593,6 +3702,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise
         except Exception as exc:
             raise HTTPException(422, f"Metadatos inválidos: {exc}") from exc
+        if source != "importado" and needs_faces(s, ag, cam, "mandar alertas") and m.get("faces") is not True:
+            # identidad reservada: una alerta que la máquina armó antes de enterarse (o del grabador, por una alarma)
+            # tiene la foto y el clip sin tapar: no se guarda (la máquina no la reintenta)
+            raise HTTPException(409, "Esta cámara es de identidad reservada: la alerta llegó sin las caras tapadas")
         import_id = None
         if source == "importado":
             imp = s.get(VideoImport, int(m.get("import_id") or 0))
@@ -3655,6 +3768,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def agent_clip_upload(uuid: str, body: ClipUploadIn | None = None, ag: Agent = Depends(current_agent),
                           s=Depends(db)) -> dict:
         ev = agent_event_or_404(s, ag, uuid)
+        if body and body.replace and camera_private(s.get(Camera, ev.camera_id), s.get(Client, ev.client_id)):
+            # identidad reservada: el clip del grabador tiene las caras a la vista; queda el de la máquina
+            raise HTTPException(409, "Esta cámara es de identidad reservada: el clip del grabador no se usa")
         path = clip_file(ev, bool(body and body.replace))
         try:
             return {"upload_url": storage.signed_upload_url(path), "content_type": "video/mp4"}
@@ -3729,17 +3845,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return len(paths - in_use)
 
     @app.post("/api/agent/cameras/{cam_id}/preview")
-    def agent_preview(cam_id: int, image: UploadFile = File(...), ag: Agent = Depends(current_agent),
-                            s=Depends(db)) -> dict:
+    def agent_preview(cam_id: int, image: UploadFile = File(...), faces: bool = False,
+                      ag: Agent = Depends(current_agent), s=Depends(db)) -> dict:
         c = s.get(Camera, cam_id)
         if c is None or not agent_owns(ag, c):
             watcher(s, ag)  # la app de un usuario del equipo, al ajustar una cámara, deja su imagen
             c = get_or_404(s, Camera, cam_id, "Cámara")
+        # identidad reservada: solo una imagen con las caras tapadas (`faces=1`), y va a otro archivo (la de antes,
+        # sin tapar, deja de mostrarse)
+        private = needs_faces(s, ag, c, "guardar su imagen")
+        if private and not faces:
+            raise HTTPException(409, "Esta cámara es de identidad reservada: la imagen va con las caras tapadas")
         data = image.file.read(MAX_IMAGE + 1)
         if len(data) > MAX_IMAGE:
             raise HTTPException(413, "Imagen demasiado grande")
-        path = f"c{c.client_id}/previews/{c.id}.jpg"
+        path = private_path(preview_file(c)) if private else preview_file(c)
         storage.put(path, data, "image/jpeg")
+        if private and c.preview_path != path:
+            # la primera imagen tapada de una cámara que pasó a identidad reservada: las de antes (sin tapar: la
+            # imagen y el cuadro del vivo) ya no se muestran y se borran del almacenamiento
+            try:
+                storage.remove([preview_file(c), live_path(c)])
+            except StorageError as exc:
+                log.warning("No se pudieron borrar las imágenes sin tapar de la cámara %s: %s", c.id, exc)
         c.preview_path, c.preview_at = path, utcnow()
         s.commit()
         return {"ok": True}
@@ -3862,6 +3990,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if cam is not None and not {"hurto", "violencia"} & set(camera_plans(cam, s.get(Client, cam.client_id))):
             # las alarmas solo sirven para buscar hurtos (o agresiones): esta cámara no los mide («Qué mide»)
             return "no_mide_hurto"
+        if cam is not None and camera_private(cam, s.get(Client, cam.client_id)):
+            # identidad reservada: el clip de una alarma se baja del grabador, con las caras a la vista. Esa cámara
+            # solo da alertas analizada en vivo (la máquina tapa las caras)
+            return "identidad_reservada"
         status = "pendiente" if cam else "sin_camara"
         merge = timedelta(seconds=st.alarm_merge_seconds)
         q = s.query(Alarm).filter(Alarm.device_serial == serial, Alarm.channel == channel,
@@ -4169,6 +4301,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise
         except Exception as exc:
             raise HTTPException(422, f"Metadatos inválidos: {exc}") from exc
+        if camera_private(cam, s.get(Client, cam.client_id)):  # (la foto y el clip vendrían con las caras a la vista)
+            raise HTTPException(409, f"«{cam.name}» es de identidad reservada: sus alertas las arma solo la máquina, "
+                                     "con las caras tapadas")
         data = snapshot.file.read(5 * 1024 * 1024 + 1)
         if len(data) > 5 * 1024 * 1024:
             raise HTTPException(413, "Imagen demasiado grande")
@@ -4246,7 +4381,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def default_message(ev: Event, cam_name: str, client: Client) -> str:
         when = local_dt(ev.occurred_at, client.timezone).strftime("%d/%m/%Y %H:%M")
         what = {"agresion": "una posible situación de violencia o acoso",
-                "caida": "una persona en el piso (posible agresión o caída)"}.get(
+                "caida": "una persona en el piso (posible agresión o caída)",
+                "intimidacion": "una posible situación de intimidación"}.get(
             ev.type, "una situación sospechosa (posible hurto)")
         return (f"Detectamos {what} en la cámara «{cam_name}» "
                 f"el {when}. Te compartimos el clip para que lo revises.")
@@ -4467,7 +4603,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, check_text(client.name, m["check"]))
         plans = list(client.plans or ["hurto"])
         alerts = security = None
-        if "hurto" in plans or "violencia" in plans:
+        if "hurto" in plans or set(SECURITY_PLANS) & set(plans):
             tz = ZoneInfo(client.timezone)
             start = d1.replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
             end = (d2 + timedelta(days=1)).replace(tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
@@ -4483,8 +4619,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for kind, label, n in rows:
                     if kind not in AGGRESSION_TYPES:
                         alerts[label or "sin_etiqueta"] = alerts.get(label or "sin_etiqueta", 0) + n
-            if "violencia" in plans:  # por tipo (agresión, caída) y por lo que dijo quien la revisó
-                security = {}
+            if set(SECURITY_PLANS) & set(plans):  # por tipo (agresión, caída, intimidación) y por lo que dijo
+                security = {}  # quien la revisó
                 for kind, label, n in rows:
                     if kind in AGGRESSION_TYPES:
                         d = security.setdefault(kind, {})
@@ -4806,6 +4942,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise
         except Exception as exc:
             raise HTTPException(422, f"Datos inválidos: {exc}") from exc
+        if camera_private(cam, s.get(Client, cam.client_id)):  # (la foto de la ventana de prueba va sin tapar)
+            raise HTTPException(409, f"«{cam.name}» es de identidad reservada: no se mandan ejemplos con su imagen")
         features = clean_features(m.get("features"))
         existing = s.query(Event).filter_by(uuid=uid).first()
         if existing:

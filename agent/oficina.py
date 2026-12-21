@@ -73,10 +73,18 @@ log = logging.getLogger("vigia.oficina")
 PLAN_NAMES = {"hurto": "Detección de hurtos", "comercio": "Métricas de comercio", "estacion": "Estación de servicio",
               "empleados": "Seguimiento de empleados", "gastronomia": "Gastronomía",
               "objetos": "Conteo de objetos",  # (objetos propios: pestaña «Entrenar objetos»)
-              "violencia": "Violencia y acoso"}  # (lugares públicos: core/agresion.py, 5 dic)
+              "violencia": "Violencia y acoso",  # (lugares públicos: core/agresion.py, 5 dic)
+              # 21 dic: agarres e intimidación, siempre con las caras tapadas (identidad reservada, core/caras.py)
+              "acoso": "Prevenir acoso"}
 PLAN_SHORT = {"hurto": "Hurto", "comercio": "Comercio", "estacion": "Estación",
               "empleados": "Empleados", "gastronomia": "Gastronomía", "objetos": "Objetos",
-              "violencia": "Violencia/acoso"}  # (columna «Mide» de las cámaras)
+              "violencia": "Violencia/acoso", "acoso": "Prevenir acoso"}  # (columna «Mide» de las cámaras)
+# los planes que dan alertas además del de hurto (agresiones: miran toda la imagen, sin zonas)
+SECURITY_PLANS = ("violencia", "acoso")
+# el plan que lleva las caras tapadas siempre: sus cámaras son «de identidad reservada»
+PRIVATE_PLAN = "acoso"
+PRIVATE_NOTE = ("Identidad reservada: las caras se tapan antes de guardar o mostrar nada de esta cámara (fotos, clips, "
+                "la imagen y el vivo). No se baja su grabación y el clip es siempre el que arma la máquina.")
 # (operador = «entrenador» por dentro). Vendedor (2 dic): en la app solo «En vivo» y «Reportes» (métricas y PDF) de
 # todos los clientes, sin tocar nada
 ROLE_NAMES = {"admin": "Administrador", "entrenador": "Operador", "vendedor": "Vendedor", "cliente": "Cliente"}
@@ -193,11 +201,13 @@ def rule_blocked(rule: str, cam: dict, client: dict | None) -> str:
 
 def camera_warns(cam: dict, client: dict | None, short: bool = False) -> tuple[list[str], list[tuple[str, str]]]:
     """De qué avisa la cámara de verdad y lo que tiene prendido pero hoy no puede saltar ((nombre, por qué)). Una
-    cámara que no mide hurtos ni «Violencia y acoso» no avisa de nada."""
+    cámara que no mide hurtos, «Violencia y acoso» ni «Prevenir acoso» no avisa de nada."""
     measures = camera_measures(cam, client)
     on, off = [], []
     if "violencia" in measures:  # agresiones y caídas: miran sin zonas, en toda la imagen
         on.append("Violencia/acoso y caídas")
+    if PRIVATE_PLAN in measures:  # «Prevenir acoso»: agarres (golpes, empujón) e intimidación, también sin zonas
+        on.append("Agarres e intimidación" if "violencia" not in measures else "Intimidación")
     if "hurto" not in measures:
         return on, off
     rules, gestures = camera_alerts(cam)
@@ -247,12 +257,32 @@ TYPE_NAMES = {"salida_sin_pago": "Salida sin pago", "merodeo": "Merodeo", "zona_
               "hurto_ia": "Posible hurto (IA de movimientos)",  # core.rules.HURTO_IA (la IA de «Entrenar IA hurtos»)
               # plan «Violencia y acoso» (core/agresion.py)
               "agresion": "Posible violencia o acoso", "caida": "Persona en el piso",
+              "intimidacion": "Posible intimidación",  # plan «Prevenir acoso» (21 dic)
               **GESTURE_NAMES}  # gestos de ocultamiento (postura): «Mano al bolsillo», «Mano dentro de la ropa»…
 LABEL_NAMES = {"hurto": "Hurto", "sospechoso": "Sospechoso", "normal": "Normal", "falso_positivo": "Falsa alarma"}
 LABEL_KEYS = {"1": "hurto", "2": "sospechoso", "3": "normal", "4": "falso_positivo"}
 # en una agresión o una caída (plan «Violencia y acoso») la etiqueta «hurto» quiere decir «pasó de verdad»
-SECURITY_TYPES = ("agresion", "caida")
+SECURITY_TYPES = ("agresion", "caida", "intimidacion")
 SECURITY_LABELS = {"hurto": "Confirmada", "sospechoso": "Dudosa"}
+
+
+def needs_zones(measures) -> bool:
+    """¿A una cámara que mide esto le hacen falta zonas? Los planes de agresiones («Violencia y acoso», «Prevenir
+    acoso») miran toda la imagen: una cámara que mide solo eso anda sin marcarle nada."""
+    return bool(set(measures or ()) - set(SECURITY_PLANS))
+
+
+def private_text(cam: dict) -> str:
+    """El renglón del detalle de una cámara de identidad reservada: qué quiere decir y si quien la analiza ya tapa
+    las caras (lo dice la máquina en su estado; `faces_ok`)."""
+    if cam.get("faces_ok"):
+        how = "✔ La máquina ya las tapa."
+    elif cam.get("analyzed"):
+        how = ("⚠ La máquina todavía no avisó que las tapa: hasta que se actualice (cada noche) esta cámara no se "
+               "analiza ni se le guarda nada.")
+    else:
+        how = ""
+    return f"{PRIVATE_NOTE} {how}".strip()
 
 
 def label_name(label: str | None, event_type: str | None = None, default: str = "Sin revisar") -> str:
@@ -321,8 +351,10 @@ def alert_age_s(e: dict, now: datetime | None = None) -> float | None:
 
 def asks_recorder(cam: dict | None) -> bool:
     """¿La máquina le pide el clip al grabador de esta cámara? (Sin saber la cámara, se supone que sí.) Con un link
-    pegado tal cual, nunca: el clip sale del video que llega."""
-    return cam is None or (bool(cam.get("nvr_clips", True)) and not cam.get("has_source_url"))
+    pegado tal cual, nunca: el clip sale del video que llega. En una cámara de identidad reservada, tampoco: el clip
+    es siempre el que arma la máquina, con las caras tapadas."""
+    return cam is None or (bool(cam.get("nvr_clips", True)) and not cam.get("has_source_url")
+                           and not cam.get("private"))
 
 
 def clip_may_change(e: dict | None, cam: dict | None = None, now: datetime | None = None) -> bool:
@@ -2449,19 +2481,26 @@ class Oficina:
             return "No mide nada de lo que contrató el cliente: elegilo en «Editar» → «Qué mide esta cámara».", False
         zones = cam.get("zones") or []
         st = cam.get("status") or {}
-        if not zones and (cam.get("profile") or "general") != "deposito":
+        if not zones and (cam.get("profile") or "general") != "deposito" and needs_zones(measures):
             lost = ("no avisa «Salida sin pagar» ni «Zona restringida» y no cuenta por sector" if "hurto" in measures
                     else "no cuenta quién entra ni por sector")
             if cam.get("analyzed"):
                 return f"Se analiza, pero le faltan las zonas («✎ Marcar zonas»): sin zonas {lost}.", False
             return "Paso 2: «✎ Marcar zonas» (góndolas, caja, salida, entrada). Después, «▶ Empezar a analizar».", False
         if not cam.get("analyzed"):
+            if not needs_zones(measures):  # (solo agresiones: mira toda la imagen)
+                return ("No le hacen falta zonas (mira toda la imagen): «▶ Empezar a analizar». Hasta entonces no da "
+                        "alertas."), False
             return "Paso 3: «▶ Empezar a analizar». Hasta entonces no da alertas ni métricas.", False
         if not cam.get("agent_id") or (st and not st.get("agent_online")):
             return ("Se analiza, pero no hay ninguna máquina de análisis en línea: "
                     + ("prendé una en la pestaña «Máquinas»." if self.is_admin else "avisale a un administrador.")), False
         if st.get("state") in ("sin_conexion", "error", "reconectando"):
             return "La máquina no puede abrir el video de esta cámara: «Más» → «Probar conexión».", False
+        if cam.get("private") and not cam.get("faces_ok"):
+            # identidad reservada: el servidor no le da la cámara a una máquina que no tapa las caras
+            return ("Se analiza, pero la máquina todavía no avisó que tapa las caras: recién marcada tarda un minuto; "
+                    "si sigue así, la máquina es de una versión anterior y la toma al actualizarse (cada noche)."), False
         return "Lista: se analiza en una máquina y da alertas y métricas.", True
 
     def _fill_cameras(self, keep_info: bool = False) -> None:
@@ -2494,7 +2533,10 @@ class Oficina:
         counts = (getattr(self, "alert_counts", None) or {}).get("cameras") or {}
         for cam in cams:
             self.cam_tree.insert("", "end", iid=str(cam["id"]), values=(
-                cam["name"], self._cam_state(cam), self._zones_text(cam), measures_text(cam, c), warns_text(cam, c),
+                cam["name"], self._cam_state(cam),
+                # (una cámara que mide solo agresiones mira toda la imagen: no le faltan zonas)
+                self._zones_text(cam) if cam.get("zones") or needs_zones(camera_measures(cam, c)) else "No lleva",
+                measures_text(cam, c), warns_text(cam, c),
                 (counts.get(str(cam["id"])) or {}).get("today", 0) or ""))
         if prev_cam and all(self.cam_tree.exists(i) for i in prev_cam):
             self.cam_tree.selection_set(prev_cam)  # sigue elegida (el detalle se actualiza solo si no hay otra cosa)
@@ -2551,13 +2593,15 @@ class Oficina:
         # «Qué mide…» y «Alertas que da…», justo arriba
         measures = camera_measures(cam, owner)
         lines = [f"Mide: {measures_text(cam, owner, short=False)}"]
-        if "hurto" in measures or "violencia" in measures:
+        if "hurto" in measures or set(SECURITY_PLANS) & set(measures):
             on, off = camera_warns(cam, owner)
             lines.append("Avisa de: " + (", ".join(on) if on else "nada"))
             if off:
                 lines.append("No avisa: " + "; ".join(f"{name.lower()} ({why})" for name, why in off))
         elif measures:
             lines.append("Avisa de: nada (no mide hurtos ni «Violencia y acoso»: solo cuenta)")
+        if PRIVATE_PLAN in measures:
+            lines.append(private_text(cam))
         lines += [f"Estado: {state}", f"Zonas: {zones}{staff_warn}"]
         lines.append(f"Tipo: {PROFILE_NAMES.get(cam.get('profile') or 'general', '').split(' (')[0]} · "
                      f"{int(cam.get('process_fps') or 5)} cuadros por segundo · "
@@ -2648,9 +2692,10 @@ class Oficina:
         pf.grid(row=10, column=0, columnspan=2, sticky="ew", pady=8)
         for i, (p, t) in enumerate(PLAN_NAMES.items()):  # (de a dos por renglón: la ventana entra en 768 de alto)
             ttk.Checkbutton(pf, text=t, variable=plans[p]).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 24))
-        ttk.Label(pf, text="Sin «Detección de hurtos» ni «Violencia y acoso» las cámaras quedan en «solo métricas»: 2-3 "
-                           "cuadros por segundo y sin clips (mucho más barato).", foreground="#666", wraplength=560,
-                  justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        ttk.Label(pf, text="Sin «Detección de hurtos», «Violencia y acoso» ni «Prevenir acoso» las cámaras quedan en "
+                           "«solo métricas»: 2-3 cuadros por segundo y sin clips (mucho más barato). «Prevenir acoso» "
+                           "va siempre con las caras tapadas (identidad reservada).", foreground="#666",
+                  wraplength=560, justify="left").grid(row=9, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
         # horario del local: con el local cerrado la PC central no abre el video (ahorra internet y análisis)
         of = ttk.LabelFrame(frm, text="Horario del local (fuera de horario no se gasta video ni análisis)", padding=6)
@@ -3119,7 +3164,11 @@ class Oficina:
         theft_lbl = ttk.Label(mf, foreground="#666", wraplength=370, justify="left")
 
         def plans_changed() -> None:
-            if "violencia" in pv and pv["violencia"].get():
+            if PRIVATE_PLAN in pv and pv[PRIVATE_PLAN].get():
+                txt = ("«Prevenir acoso» avisa si alguien agarra a otra persona (o le pega, o la empuja) o si la "
+                       "intimida: se aparta y se le vuelve a poner encima, o le amaga un golpe. Mira toda la imagen (sin "
+                       "zonas). " + PRIVATE_NOTE)
+            elif "violencia" in pv and pv["violencia"].get():
                 txt = ("«Violencia y acoso» avisa si alguien agarra, golpea o empuja a otra persona, o si alguien queda en el "
                        "piso; mira en toda la imagen (no hacen falta zonas) a 5 cuadros por segundo o más.")
             elif "hurto" not in cplans:
@@ -3477,7 +3526,7 @@ class Oficina:
         else:
             owner = self._sel_client()
             raw = [c["name"] for c in cams if not c.get("zones") and (c.get("profile") or "general") != "deposito"
-                   and not c.get("analyzed") and camera_measures(c, owner)]
+                   and not c.get("analyzed") and needs_zones(camera_measures(c, owner))]
             if raw and not self.mb.askyesno(
                     NOMBRE, ("«" + "», «".join(raw[:4]) + "»" + ("…" if len(raw) > 4 else "")
                              + (" no tiene zonas marcadas" if len(raw) == 1 else " no tienen zonas marcadas")
@@ -3592,10 +3641,17 @@ class Oficina:
             return self.mb.showinfo(NOMBRE, "Elegí cámaras de un solo cliente.")
         owner = self._client_of(cams[0])
         no_theft = [c["name"] for c in cams if "hurto" not in camera_measures(c, owner)]
+        guarded = any(set(SECURITY_PLANS) & set(camera_measures(c, owner)) for c in cams)
         cams = [c for c in cams if "hurto" in camera_measures(c, owner)]  # las que no miden hurtos no avisan nada
         if not cams:
-            return self.mb.showinfo(NOMBRE, ", ".join(no_theft[:6]) + ("…" if len(no_theft) > 6 else "")
-                                    + (" no mide" if len(no_theft) == 1 else " no miden")
+            names = ", ".join(no_theft[:6]) + ("…" if len(no_theft) > 6 else "")
+            verb = " no mide" if len(no_theft) == 1 else " no miden"
+            if guarded:
+                # (violencia / prevenir acoso: sus alertas van con el plan, no se eligen de a una)
+                return self.mb.showinfo(NOMBRE, names + verb + " hurtos. Las alertas de «Violencia y acoso» y de "
+                                        "«Prevenir acoso» (agarres, intimidación) van con el plan: se prenden o se "
+                                        "apagan en esa cámara con «Qué mide…».")
+            return self.mb.showinfo(NOMBRE, names + verb
                                     + " hurtos: no da alertas, solo cuenta. Se cambia con «Qué mide…».")
         now = [camera_alerts(c) for c in cams]
         cname = (owner or {}).get("name", "")
@@ -3836,6 +3892,10 @@ class Oficina:
             return
         if cam is None:
             return
+        if cam.get("private"):  # (la ventana de prueba muestra el video tal cual)
+            return self.mb.showinfo(NOMBRE, f"«{cam['name']}» es de identidad reservada (plan «Prevenir acoso»): no se "
+                                            "abre en la ventana de prueba, que muestra el video sin tapar las caras. "
+                                            "Se mira en «En vivo» o en «Identidad reservada», con las caras tapadas.")
         if self.agent_of is None or self.agent_of() is None:
             return self.mb.showinfo(NOMBRE, "La app todavía está arrancando el analizador. Probá en unos segundos.")
         w = self._open_window(cam["id"])
@@ -4028,6 +4088,15 @@ class Oficina:
             return self.mb.showinfo(NOMBRE, "Elegí una o varias cámaras (Ctrl o Mayús para varias).")
         if self.agent_of is None or self.agent_of() is None:
             return self.mb.showinfo(NOMBRE, "La app todavía está arrancando. Probá en unos segundos.")
+        private = [c["name"] for c in cams if c.get("private")]
+        if private:  # identidad reservada: la grabación del grabador tiene las caras a la vista
+            cams = [c for c in cams if not c.get("private")]
+            self.mb.showinfo(NOMBRE, "No se baja la grabación de " + ", ".join(f"«{n}»" for n in private) + ": "
+                             + ("es" if len(private) == 1 else "son") + " de identidad reservada (plan «Prevenir "
+                             "acoso») y la grabación del grabador tiene las caras a la vista."
+                             + (" Sigue con las demás." if cams else ""))
+            if not cams:
+                return
         RecordingWindow(self, cams)
 
     # ---------- métricas ----------
@@ -5455,18 +5524,14 @@ class ZonesEditor:
         cid = self.cam["id"]
 
         def take():
-            from .nombres import grab_frame
-            frame = agent.live_frame(cid)
-            if frame is None:
-                views = agent.client.view([cid])
-                if not views:
-                    raise RuntimeError("la cámara no está disponible (¿está deshabilitada?)")
-                frame = grab_frame(views[0]["connection"])
+            from .nombres import snap
+            # (identidad reservada: la foto vuelve con las caras ya tapadas y se guarda marcada así)
+            frame, private = snap(agent, cid)
             ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
             saved = False
             if ok:
                 try:
-                    agent.client.preview(cid, jpg.tobytes())
+                    agent.client.preview(cid, jpg.tobytes(), **({"faces": True} if private else {}))
                     saved = True
                 except Exception as exc:  # noqa: BLE001 - la foto sirve igual para dibujar
                     log.warning("Zonas: no se pudo guardar la foto como imagen de la cámara %s (%s)", cid, exc)
@@ -7653,9 +7718,12 @@ class NamesWindow:
                     self._post(lambda t: self.status.configure(text=t),
                                f"Imagen {n} de {len(items)}: abriendo «{cam['name']}»…")
                     img = grab_frame(how)
+                    private = bool(cam.get("private"))
+                    if private:  # identidad reservada: la foto se tapa antes de mostrarla o guardarla
+                        img = self.agent.hide_faces(img)
                     okj, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     if okj:
-                        self.agent.client.preview(cam["id"], jpg.tobytes())
+                        self.agent.client.preview(cam["id"], jpg.tobytes(), **({"faces": True} if private else {}))
                         cam["has_preview"] = True  # al volver a abrir la ventana, se baja esta imagen
                 # (la sugerencia de tipo mira lo que mide esta cámara: vehículos en una que mide la estación =
                 # surtidores; en una que no, la calle)

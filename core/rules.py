@@ -17,7 +17,7 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, time
 
-from .agresion import AGRESION, CAIDA, AggressionConfig, AggressionEngine
+from .agresion import AGRESION, CAIDA, INTIMIDACION, AggressionConfig, AggressionEngine
 from .geometry import BBox, Point, bbox_foot, point_in_polygon, segment_distance
 from .gestos import (
     GESTURE_TYPES,
@@ -79,18 +79,19 @@ HURTO_IA_NAME = "Posible hurto (IA de movimientos)"
 # Tampoco son reglas de `rules`: se configuran en analysis["agresion"] (una máquina sin actualizar ignora la clave).
 # El orden importa: de él salen las variables de los modelos de filtro entrenados (core/scorer.py). Lo nuevo va siempre
 # AL FINAL (y core/scorer.LEGACY_NAMES no cambia: un agente sin actualizar exige esa lista exacta).
+# «Posible intimidación» (21 dic, plan «Prevenir acoso»): la da el mismo motor de las agresiones.
 EVENT_TYPES = (SALIDA_SIN_PAGO, MERODEO, ZONA_RESTRINGIDA, FUERA_DE_HORARIO, ALARMA_DVR) + GESTURE_TYPES + (
-    HURTO_IA, AGRESION, CAIDA)
+    HURTO_IA, AGRESION, CAIDA, INTIMIDACION)
 # El filtro de alertas (entrenado con lo que se marcó como hurto o falsa alarma) no toca estos: una agresión o una
 # caída siempre llega a una persona (core/scorer.Scorer las deja pasar y server/training.py no las usa para entrenar)
-UNFILTERED_TYPES = (AGRESION, CAIDA)
+UNFILTERED_TYPES = (AGRESION, CAIDA, INTIMIDACION)
 # De más a menos grave: para elegir el tipo de un clip de alarma donde se disparan varias reglas.
-RULE_PRIORITY = (AGRESION, SALIDA_SIN_PAGO, MANO_ROPA, MANO_BOLSILLO, MANO_BOLSA, HURTO_IA, CAIDA, ZONA_RESTRINGIDA,
-                 FUERA_DE_HORARIO)
+RULE_PRIORITY = (AGRESION, SALIDA_SIN_PAGO, MANO_ROPA, MANO_BOLSILLO, MANO_BOLSA, HURTO_IA, CAIDA, INTIMIDACION,
+                 ZONA_RESTRINGIDA, FUERA_DE_HORARIO)
 
 SEVERITY = {SALIDA_SIN_PAGO: "alta", ZONA_RESTRINGIDA: "alta", MERODEO: "media", FUERA_DE_HORARIO: "media",
             ALARMA_DVR: "baja", MANO_BOLSILLO: "alta", MANO_ROPA: "alta", MANO_BOLSA: "media", HURTO_IA: "alta",
-            AGRESION: "alta", CAIDA: "alta"}
+            AGRESION: "alta", CAIDA: "alta", INTIMIDACION: "media"}
 BAG_LABELS = ("mochila", "cartera", "valija")  # objetos del detector (core/escena.py) que cuentan como bolsa
 DEFAULT_COOLDOWNS = {SALIDA_SIN_PAGO: 8.0, ZONA_RESTRINGIDA: 15.0, FUERA_DE_HORARIO: 300.0}
 _NUMERIC_KEYS = ("shelf_dwell_seconds", "checkout_min_seconds", "restricted_min_seconds")

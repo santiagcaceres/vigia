@@ -42,7 +42,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-from core.agresion import AGRESION, CAIDA, AggressionConfig
+from core.agresion import AGRESION, CAIDA, INTIMIDACION, AggressionConfig
 from core.analyzer import ZONE_COLORS, annotate, line_label_at
 from core.deteccion import DEFAULT_SENSITIVITY, FAR_PASSES, MAX_SENSITIVITY, DetectionConfig
 from core.detectors import Detection, Detector, tuned
@@ -82,7 +82,7 @@ ALERT_TEXT = {"salida_sin_pago": "SALIDA SIN PAGO", "zona_restringida": "ZONA RE
               "fuera_de_horario": "FUERA DE HORARIO", MANO_BOLSILLO: "POSIBLE OCULTAMIENTO (BOLSILLO)",
               MANO_ROPA: "POSIBLE OCULTAMIENTO (ROPA)", MANO_BOLSA: "POSIBLE OCULTAMIENTO (BOLSA)",
               HURTO_IA: "POSIBLE HURTO (IA DE MOVIMIENTOS)", AGRESION: "POSIBLE VIOLENCIA O ACOSO",
-              CAIDA: "PERSONA EN EL PISO"}
+              CAIDA: "PERSONA EN EL PISO", INTIMIDACION: "POSIBLE INTIMIDACION"}
 REGION_TEXT = {"bolsillo": "BOLSILLO", "ropa": "ROPA", "bolsa": "BOLSA"}
 REGION_PLACE = {"bolsillo": "al bolsillo", "ropa": "a la ropa", "bolsa": "a la bolsa"}
 BAG_CONF = 0.3  # bolsos para «mano en la bolsa» con la misma confianza que las máquinas (core/pose.detect_with_bags)

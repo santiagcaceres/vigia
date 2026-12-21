@@ -3,7 +3,7 @@ y cuántas falsas alarmas da. Corre lo mismo que una máquina de análisis (dete
 las reglas de agresiones y caídas), a los cuadros por segundo que se le pidan, sin mandar nada a ningún lado.
 
     python -m tools.probar_violencia CARPETA_O_VIDEOS… [--planilla marcas.csv] [--fps 5] [--videos SALIDA]
-                                                        [--ajuste clave=valor …]
+                                                        [--ajuste clave=valor …] [--caras]
 
 La planilla (CSV con «;» o «,», con encabezado) dice qué pasa en cada video:
 
@@ -12,10 +12,12 @@ La planilla (CSV con «;» o «,», con encabezado) dice qué pasa en cada video
     toma02.mp4;0:02;0:03;golpe
     toma03.mp4;;;normal
 
-`que` = agarre, golpe, empujon, caida (tiene que avisar) o normal (no tiene que avisar nada). Un video que no está en la
+`que` = agarre, golpe, empujon, caida, intimidacion (tiene que avisar) o normal (no tiene que avisar nada). Un video que no está en la
 planilla cuenta como normal. Una alerta acierta si cae entre 2 s antes del inicio y 6 s después del fin de una escena
 de su video; si no, es una falsa alarma. `--ajuste` prueba otros umbrales (los de `AggressionConfig`, por ejemplo
-`--ajuste grab_seconds=1.0 strike_speed=3.5`). `--videos` guarda cada video con lo que vio la IA dibujado.
+`--ajuste grab_seconds=1.0 strike_speed=3.5`). `--videos` guarda cada video con lo que vio la IA dibujado; con
+`--caras`, con las caras tapadas como en las cámaras del plan «Prevenir acoso» (identidad reservada): sirve para ver
+qué caras se le escapan al filtro.
 
 Los videos de las pruebas actuadas no van al repositorio (es público): quedan en la PC de quien los grabó.
 """
@@ -32,7 +34,7 @@ from pathlib import Path
 
 VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".webm", ".asf", ".ts"}
 BEFORE_S, AFTER_S = 2.0, 6.0  # una alerta «ve» la escena si cae en [inicio − 2 s, fin + 6 s]
-KINDS_OK = ("agarre", "golpe", "empujon", "caida")
+KINDS_OK = ("agarre", "golpe", "empujon", "caida", "intimidacion")
 
 
 @dataclass
@@ -64,9 +66,10 @@ def read_sheet(path: Path) -> dict[str, list[Scene]]:
         name, what = Path(row.get("archivo", "")).name, row.get("que", "").lower() or "normal"
         if not name:
             continue
-        what = {"empujón": "empujon", "caída": "caida", "golpes": "golpe"}.get(what, what)
+        what = {"empujón": "empujon", "caída": "caida", "golpes": "golpe", "intimidación": "intimidacion"}.get(what, what)
         if what not in KINDS_OK + ("normal",):
-            raise SystemExit(f"{path.name}: «{what}» no es agarre, golpe, empujon, caida ni normal ({name})")
+            raise SystemExit(f"{path.name}: «{what}» no es agarre, golpe, empujon, caida, intimidacion ni normal "
+                             f"({name})")
         scenes = out.setdefault(name, [])
         if what != "normal":
             start, end = clock(row.get("inicio", "")), clock(row.get("fin", ""))
@@ -86,8 +89,9 @@ def videos_of(paths: list[str]) -> list[Path]:
     return out
 
 
-def analyze(path: Path, cfg, fps: float, det, pose, save: Path | None) -> tuple[list[dict], float]:
-    """Las alertas del video: [{t, type, kind, description}] y su duración."""
+def analyze(path: Path, cfg, fps: float, det, pose, save: Path | None, faces: bool = False) -> tuple[list[dict], float]:
+    """Las alertas del video: [{t, type, kind, description}] y su duración. `faces`: el video guardado va con las
+    caras tapadas, como lo guarda la máquina de una cámara de identidad reservada."""
     import cv2
 
     from core.analyzer import Analyzer, annotate
@@ -100,7 +104,8 @@ def analyze(path: Path, cfg, fps: float, det, pose, save: Path | None) -> tuple[
     if not 1 <= native <= 120:
         native = 25.0
     sar = pixel_aspect(cap)
-    an = Analyzer({"zones": [], "rules": {"enabled_rules": []}, "agresion": cfg.to_dict()}, det, pose=pose)
+    an = Analyzer({"zones": [], "rules": {"enabled_rules": []}, "agresion": cfg.to_dict(), "privacy": bool(faces)},
+                  det, pose=pose)
     out, writer, n, next_t, t = [], None, 0, 0.0, 0.0
     hit_until, last_hit = -1.0, None
     while True:
@@ -125,7 +130,7 @@ def analyze(path: Path, cfg, fps: float, det, pose, save: Path | None) -> tuple[
             if writer is None:
                 h, w = frame.shape[:2]
                 writer = cv2.VideoWriter(str(save), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
-            img = annotate(frame, an.zones, an.last_tracks)
+            img = annotate(an.public(frame), an.zones, an.last_tracks)  # (con --caras, la copia ya tapada)
             for pid, info in an.engine.progress(t).items():
                 tr = next((x for x in an.last_tracks if x.id == pid), None)
                 if tr is None:
@@ -147,9 +152,9 @@ def analyze(path: Path, cfg, fps: float, det, pose, save: Path | None) -> tuple[
 
 
 def kind_of(alert: dict) -> str:
-    """De qué clase es la alerta (agarre, golpe, empujon, caida), por su descripción."""
-    if alert["type"] == "caida":
-        return "caida"
+    """De qué clase es la alerta (agarre, golpe, empujon, caida, intimidacion), por su descripción."""
+    if alert["type"] in ("caida", "intimidacion"):
+        return alert["type"]
     d = alert["description"].lower()
     return "golpe" if "golpe" in d else "empujon" if "empuj" in d else "agarre"
 
@@ -162,14 +167,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--videos", dest="save", type=Path, help="carpeta donde guardar los videos con lo que vio la IA")
     ap.add_argument("--ajuste", nargs="*", default=[], help="umbrales distintos: clave=valor (AggressionConfig)")
     ap.add_argument("--json", type=Path, help="guardar el resultado detallado en un .json")
+    ap.add_argument("--caras", action="store_true",
+                    help="los videos guardados van con las caras tapadas (como en «Prevenir acoso»)")
     a = ap.parse_args(argv)
 
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from core.agresion import AggressionConfig
+    from core.agresion import KINDS, AggressionConfig
     from core.detectors import build_detector
     from core.pose import build_pose
 
-    base = AggressionConfig.all_on().to_dict()
+    base = AggressionConfig(enabled=KINDS).to_dict()  # todo: lo de «Violencia y acoso» y la intimidación
     for kv in a.ajuste:
         k, _, v = kv.partition("=")
         base[k.strip()] = float(v)
@@ -190,7 +197,8 @@ def main(argv: list[str] | None = None) -> int:
     scenes_all, false_alarms = [], []
     for path in files:
         try:
-            alerts, dur = analyze(path, cfg, a.fps, det, pose, a.save / f"{path.stem}_IA.mp4" if a.save else None)
+            alerts, dur = analyze(path, cfg, a.fps, det, pose, a.save / f"{path.stem}_IA.mp4" if a.save else None,
+                                  faces=a.caras)
         except RuntimeError as exc:
             print(f"✘ {path.name}: {exc}")
             continue
@@ -216,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
             sc = [s for _, s in scenes_all if s.what == what]
             if sc:
                 seen = sum(1 for s in sc if s.seen_by)
-                print(f"{what:8s}: avisó {seen} de {len(sc)} ({100 * seen / len(sc):.0f} %)")
+                print(f"{what:12s}: avisó {seen} de {len(sc)} ({100 * seen / len(sc):.0f} %)")
         seen = sum(1 for _, s in scenes_all if s.seen_by)
         print(f"en total: avisó {seen} de {len(scenes_all)} escenas ({100 * seen / len(scenes_all):.0f} %)")
     hours = total_s / 3600

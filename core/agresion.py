@@ -21,6 +21,16 @@ las caderas: no importa lo lejos que esté la persona):
    `fall_seconds`. Quien se sienta (el torso sigue derecho), se agacha a levantar algo (las caderas quedan altas) o se
    acuesta despacio no cuenta. Quien sale por el borde de la imagen tampoco (el recuadro queda cortado).
 
+5. **Intimidación** (21 dic, plan «Prevenir acoso»: «identificar si una persona agarra a alguien o si la está
+   intimidando»). Sin sonido no se sabe qué se dicen: lo que se ve es que una persona **se aparta y la otra se le
+   vuelve a poner encima**. Dos personas quedan cerca (el pecho de una a menos de `INTIM_NEAR` torsos del de la
+   otra), B se aparta (la distancia se abre `INTIM_STEP` o más, y la que se movió fue B) y A se le vuelve a acercar
+   (la que se movió fue A). Eso es un «ciclo». Avisa con `intim_cycles` ciclos en `intim_window` segundos; con uno
+   solo si además A la tocó (la mano sobre ella) en ese rato; o con un **amago**: la mano de A va rápido hacia B, frena
+   antes de tocarla y B se echa atrás de golpe. Quien camina detrás de otra persona, dos que conversan sin moverse,
+   quien se acerca y se va, no dan ciclos. Lo que no se ve: lo que se dice, una mirada, cortarle el paso sin
+   acercarse, seguir a alguien de lejos.
+
 Es un indicio para que lo mire una persona enseguida, nunca una prueba. Los umbrales son un punto de partida: se ajustan
 con escenas actuadas grabadas en el lugar (docs/guia-grabacion-agresiones) y después con lo que marquen los operadores.
 Falla con gente chica en la imagen (lejos), de espaldas o tapada, en multitudes y de noche. Python puro: lo importa
@@ -35,11 +45,19 @@ from dataclasses import dataclass, field
 
 AGRESION = "agresion"
 CAIDA = "caida"
-AGGRESSION_TYPES = (AGRESION, CAIDA)
-TYPE_NAMES = {AGRESION: "Posible violencia o acoso", CAIDA: "Persona en el piso (posible agresión o caída)"}
-KINDS = ("agarre", "golpe", "empujon", "caida")
-KIND_NAMES = {"agarre": "Agarre o forcejeo", "golpe": "Golpes", "empujon": "Empujón", "caida": "Caída al piso"}
-KIND_TYPE = {"agarre": AGRESION, "golpe": AGRESION, "empujon": AGRESION, "caida": CAIDA}
+INTIMIDACION = "intimidacion"
+AGGRESSION_TYPES = (AGRESION, CAIDA, INTIMIDACION)
+TYPE_NAMES = {AGRESION: "Posible violencia o acoso", CAIDA: "Persona en el piso (posible agresión o caída)",
+              INTIMIDACION: "Posible intimidación"}
+KINDS = ("agarre", "golpe", "empujon", "caida", "intimidacion")
+KIND_NAMES = {"agarre": "Agarre o forcejeo", "golpe": "Golpes", "empujon": "Empujón", "caida": "Caída al piso",
+              "intimidacion": "Intimidación"}
+KIND_TYPE = {"agarre": AGRESION, "golpe": AGRESION, "empujon": AGRESION, "caida": CAIDA,
+             "intimidacion": INTIMIDACION}
+# lo que mira cada plan: «Violencia y acoso» (5 dic) y «Prevenir acoso» (21 dic: agarre e intimidación; los golpes y
+# el empujón van también, son el mismo aviso que el agarre; las caídas no: no son acoso)
+VIOLENCE_KINDS = ("agarre", "golpe", "empujon", "caida")
+HARASSMENT_KINDS = ("agarre", "golpe", "empujon", "intimidacion")
 
 GOOD = 0.4  # confianza para usar un punto de la postura
 REF_HEIGHT = 360.0  # `min_person_px` está pensado para un cuadro de este alto (como los gestos)
@@ -65,12 +83,23 @@ UPRIGHT_ASPECT = 0.8  # y el recuadro bastante más alto que ancho
 EDGE = 0.02  # un recuadro a menos de esto (parte de la imagen) del borde está cortado: no se mira si cayó
 LOST_S = 1.5  # quien cae a veces pierde el número del seguimiento: lo nuevo que aparece ahí hereda su «estaba parado»
 DUPLICATE = 0.8  # un recuadro casi entero dentro de otro es la misma persona (el detector da dos a veces)
+# intimidación (distancias entre los pechos de las dos personas, en largos de torso; un torso ≈ medio metro)
+INTIM_NEAR = 1.4  # «encima»: a menos de esto (unos 70 cm)
+INTIM_STEP = 0.6  # apartarse: la distancia se abre al menos esto (un paso corto) desde lo más cerca que estuvieron
+INTIM_BACK = 0.42  # volver a acercarse: se cierra al menos esto desde lo más lejos, y quedan otra vez «encima»
+INTIM_MOVE = 0.35  # quien se aparta (o quien se vuelve a acercar) se movió al menos esto…
+INTIM_SHARE = 2.0  # …y al menos tantas veces lo que se movió la otra persona en ese sentido
+INTIM_FAR = 4.0  # más lejos que esto se separaron: lo que venía se olvida
+INTIM_OPEN_S = 3.0  # el apartarse se mide desde lo más cerca de los últimos segundos
+INTIM_CLOSE_S = 4.0  # si no se le volvió a acercar en este rato, no la siguió
+INTIM_TOUCH_S = 0.4  # «la tocó»: la mano sobre la otra persona al menos esto
+FEINT_NEAR = 1.2  # amago: la mano frena a menos de esto del cuerpo de la otra persona (sin tocarla)
 
 _NUM_KEYS = ("grab_seconds", "agitation", "strike_speed", "strikes", "push_speed", "fall_seconds",
-             "cooldown_seconds", "min_person_px")
+             "cooldown_seconds", "min_person_px", "intim_cycles", "intim_window")
 _RANGES = {"grab_seconds": (0.2, 30.0), "agitation": (0.1, 20.0), "strike_speed": (0.5, 30.0), "strikes": (1, 10),
            "push_speed": (0.3, 20.0), "fall_seconds": (0.2, 60.0), "cooldown_seconds": (0.0, 3600.0),
-           "min_person_px": (10.0, 720.0)}
+           "min_person_px": (10.0, 720.0), "intim_cycles": (1, 10), "intim_window": (3.0, 120.0)}
 
 Point = tuple[float, float]
 
@@ -89,10 +118,21 @@ class AggressionConfig:
     cooldown_seconds: float = 20.0
     # personas más chicas no se miran: alto en píxeles **en un cuadro de 360 de alto** (como los gestos)
     min_person_px: float = 90.0
+    # intimidación: veces que una persona se aparta y la otra se le vuelve a acercar, en `intim_window` segundos
+    # (una sola alcanza si además la tocó)
+    intim_cycles: float = 2
+    intim_window: float = 12.0
 
     @classmethod
     def all_on(cls) -> "AggressionConfig":
-        return cls(enabled=KINDS)
+        """Lo del plan «Violencia y acoso»: agarre, golpes, empujón y caídas (como siempre)."""
+        return cls(enabled=VIOLENCE_KINDS)
+
+    @classmethod
+    def for_plans(cls, violence: bool = False, harassment: bool = False) -> "AggressionConfig":
+        """Lo que mira una cámara según sus planes: «Violencia y acoso» y/o «Prevenir acoso»."""
+        want = set(VIOLENCE_KINDS if violence else ()) | set(HARASSMENT_KINDS if harassment else ())
+        return cls(enabled=tuple(k for k in KINDS if k in want))
 
     @classmethod
     def from_dict(cls, d: dict | None, strict: bool = True) -> "AggressionConfig":
@@ -199,6 +239,9 @@ class _Body:
     shoulders: dict[str, Point | None] = field(default_factory=dict)
     ankles: dict[str, Point | None] = field(default_factory=dict)
     low: Point | None = None  # mitad de las rodillas (o estimada): hasta dónde llega el cuerpo para las patadas
+    # el pecho: la mitad de los hombros, solo si la postura ve los dos (aunque no se vean las caderas: alguien sentado
+    # o de medio cuerpo). Para la intimidación: quién se aparta y quién se acerca
+    chest: Point | None = None
 
     @property
     def height(self) -> float:
@@ -290,7 +333,8 @@ def body_of(kp, box, ts: float = 0.0) -> _Body | None:
         low = (hip[0] + (hip[0] - sh[0]) * 0.8, hip[1] + (hip[1] - sh[1]) * 0.8)
     return _Body(ts, (x1, y1, x2, y2), max(T, 1.0), sh, hip, head, max(0.5 * sw, 0.35 * T) + 0.05 * T, angle, posed,
                  wrists={"izq": P(9), "der": P(10)}, elbows={"izq": P(7), "der": P(8)},
-                 shoulders={"izq": ls, "der": rs}, ankles={"izq": P(15), "der": P(16)}, low=low)
+                 shoulders={"izq": ls, "der": rs}, ankles={"izq": P(15), "der": P(16)}, low=low,
+                 chest=_mid(ls, rs) if ls is not None and rs is not None else None)
 
 
 def _people(people) -> list[tuple[int, tuple, object]]:
@@ -327,6 +371,20 @@ class _Contact:
 
 
 @dataclass
+class _Stalk:
+    """Intimidación de A a B: B se aparta y A se le vuelve a poner encima."""
+    # (segundo, distancia entre los pechos en T, cuánto se apartó B de A en este cuadro, cuánto se acercó A a B)
+    log: deque = field(default_factory=deque)
+    phase: str = ""  # "" (no están cerca) · "cerca" · "aparte" (B se apartó: ¿A la sigue?)
+    apart_at: float = 0.0  # cuándo se apartó B
+    apart_i: float = 0.0  # desde qué segundo se mira si A se le vuelve a acercar (lo más lejos que estuvieron)
+    cycles: deque = field(default_factory=deque)  # cuándo se completó cada «se apartó y se le volvió a acercar»
+    touch_since: float | None = None  # desde cuándo la mano de A está sobre B
+    touched: float = -1e9  # la última vez que A la tocó (la mano sobre ella INTIM_TOUCH_S o más)
+    feint: float = -1e9  # el último amago de A (la mano rápido hacia B, sin llegar a tocarla)
+
+
+@dataclass
 class _Fall:
     stand_ts: float | None = None  # último cuadro parada
     stand_h: float | None = None  # alto del recuadro parada (promedio)
@@ -342,6 +400,7 @@ class AggressionEngine:
         self.hist: dict[int, deque[_Body]] = {}
         self.contacts: dict[tuple[int, int], _Contact] = {}
         self.falls: dict[int, _Fall] = {}
+        self.stalks: dict[tuple[int, int], _Stalk] = {}  # (quien se acerca, quien se aparta)
         self._lost: list[tuple[float, Point, _Fall]] = []  # personas paradas que se dejaron de ver (por si cayeron)
         self._fired: dict[tuple, float] = {}
         self._last_ts: float | None = None
@@ -349,6 +408,7 @@ class AggressionEngine:
     def reset(self) -> None:
         self.hist.clear()
         self.contacts.clear()
+        self.stalks.clear()
         self.falls.clear()
         self._lost.clear()
         self._fired.clear()
@@ -389,14 +449,20 @@ class AggressionEngine:
                 if hit is not None:
                     hits.append(hit)
         pair_kinds = on & {"agarre", "golpe", "empujon"}
-        if pair_kinds and len(bodies) >= 2:
+        intim = "intimidacion" in on
+        if (pair_kinds or intim) and len(bodies) >= 2:
             for a, ba in bodies.items():
-                if not ba.posed or ba.height < min_h:  # para agarrar o golpear hay que ver sus manos
+                if ba.height < min_h:
                     continue
                 for b, bb in bodies.items():
                     if b == a or _d(ba.hip, bb.hip) > 4.0 * max(ba.T, bb.T):
                         continue
-                    hits += self._pair(a, ba, b, bb, ts, pair_kinds, n_people)
+                    if pair_kinds and ba.posed:  # para agarrar o golpear hay que ver sus manos
+                        hits += self._pair(a, ba, b, bb, ts, pair_kinds, n_people)
+                    if intim and bb.height >= min_h:
+                        hit = self._intimidation(a, ba, b, bb, ts, n_people)
+                        if hit is not None:
+                            hits.append(hit)
         return hits
 
     def _remember(self, ts: float, bodies: dict[int, _Body]) -> None:
@@ -418,6 +484,8 @@ class AggressionEngine:
         self._lost = [x for x in self._lost if ts - x[0] <= LOST_S]
         for key in [k for k in self.contacts if k[0] not in self.hist or k[1] not in self.hist]:
             del self.contacts[key]
+        for key in [k for k in self.stalks if k[0] not in self.hist or k[1] not in self.hist]:
+            del self.stalks[key]
         for key in [k for k, t in self._fired.items() if ts - t > max(self.cfg.cooldown_seconds, 60.0)]:
             del self._fired[key]
 
@@ -650,6 +718,139 @@ class AggressionEngine:
         rel = ((bb.hip[0] - pb.hip[0]) - (ba.hip[0] - pa.hip[0]), (bb.hip[1] - pb.hip[1]) - (ba.hip[1] - pa.hip[1]))
         return (rel[0] * ux + rel[1] * uy) / n / dt / max(bb.T, 1.0)
 
+    # ----- intimidación -----
+    def _intimidation(self, a: int, ba: _Body, b: int, bb: _Body, ts: float, n_people: float) -> AggressionHit | None:
+        """¿A intimida a B? B se aparta y A se le vuelve a poner encima (`intim_cycles` veces, o una si además la
+        tocó), o A amaga un golpe y B se echa atrás. Se mide con el pecho de cada una (la mitad de los hombros)."""
+        st = self.stalks.get((a, b))
+        if ba.chest is None or bb.chest is None:
+            if st is not None and st.log and ts - st.log[-1][0] > MAX_DT:
+                st.phase = ""  # se dejó de ver a una de las dos: el ciclo a medias no vale
+            return None
+        T = max((ba.T + bb.T) / 2, 1.0)
+        d = _d(ba.chest, bb.chest) / T
+        if st is None:
+            if d > INTIM_FAR:
+                return None
+            st = self.stalks[(a, b)] = _Stalk()
+        pa, pb = self._prev(a, ts), self._prev(b, ts)
+        synced = (pa is not None and pb is not None and abs(pa.ts - pb.ts) < 1e-6
+                  and pa.chest is not None and pb.chest is not None)
+        mb = ma = 0.0
+        if synced:
+            ux, uy = pb.chest[0] - pa.chest[0], pb.chest[1] - pa.chest[1]  # de A hacia B
+            n = math.hypot(ux, uy)
+            if n > 1e-6:
+                mb = ((bb.chest[0] - pb.chest[0]) * ux + (bb.chest[1] - pb.chest[1]) * uy) / n / T  # B se aparta (+)
+                ma = ((ba.chest[0] - pa.chest[0]) * ux + (ba.chest[1] - pa.chest[1]) * uy) / n / T  # A se acerca (+)
+        elif st.log and ts - st.log[-1][0] > MAX_DT:
+            st.phase = ""  # un hueco en el video: no se sabe quién se movió
+        st.log.append((ts, d, mb, ma))
+        while st.log and ts - st.log[0][0] > max(INTIM_OPEN_S, INTIM_CLOSE_S) + 1.0:
+            st.log.popleft()
+        win = self.cfg.intim_window
+        while st.cycles and ts - st.cycles[0] > win:
+            st.cycles.popleft()
+        # ¿la mano de A está sobre B? (lo anota el agarre, que corre antes; sin agarre prendido no se sabe)
+        c = self.contacts.get((a, b))
+        if c is not None and c.since is not None and c.last == ts:
+            if ts - c.since >= INTIM_TOUCH_S:
+                st.touched = ts
+        # (con una mano encima de la otra persona no es un amago: eso lo miran el agarre, los golpes y el empujón)
+        holding = any(k is not None and k.since is not None and ts - k.last <= GAP_S
+                      for k in (c, self.contacts.get((b, a))))
+        if holding:
+            st.feint = -1e9
+        feint = self._feint(a, ba, pa, b, bb, pb, st, ts) if synced and not holding else False
+
+        if d > INTIM_FAR:
+            st.phase = ""
+        elif st.phase == "":
+            if d <= INTIM_NEAR:
+                st.phase = "cerca"
+        elif st.phase == "cerca":
+            # lo más cerca que estuvieron en los últimos segundos y, desde ahí, quién se movió
+            recent = [x for x in st.log if ts - x[0] <= INTIM_OPEN_S]
+            i = min(range(len(recent)), key=lambda k: recent[k][1])
+            if recent[i][1] > INTIM_NEAR:
+                st.phase = ""  # se fueron separando de a poco: ya no están encima
+            elif d - recent[i][1] >= INTIM_STEP:
+                b_away = sum(x[2] for x in recent[i + 1:])
+                a_away = -sum(x[3] for x in recent[i + 1:])
+                if b_away >= INTIM_MOVE and b_away >= INTIM_SHARE * max(a_away, 0.0):
+                    st.phase, st.apart_at, st.apart_i = "aparte", ts, ts
+                else:  # el que se fue es A (o los dos): no es «se apartó»
+                    st.phase = "" if d > INTIM_NEAR else "cerca"
+                    st.log.clear()
+                    st.log.append((ts, d, 0.0, 0.0))
+        elif st.phase == "aparte":
+            since = [x for x in st.log if x[0] >= st.apart_at]
+            j = max(range(len(since)), key=lambda k: since[k][1])  # lo más lejos que estuvieron
+            if ts - st.apart_at > INTIM_CLOSE_S:
+                st.phase = "cerca" if d <= INTIM_NEAR else ""  # no la siguió
+            elif since[j][1] - d >= INTIM_BACK and d <= INTIM_NEAR:
+                a_in = sum(x[3] for x in since[j + 1:])
+                b_in = -sum(x[2] for x in since[j + 1:])
+                if a_in >= INTIM_MOVE and a_in >= INTIM_SHARE * max(b_in, 0.0):
+                    st.cycles.append(ts)  # B se apartó y A se le volvió a poner encima
+                st.phase = "cerca"
+                st.log.clear()
+                st.log.append((ts, d, 0.0, 0.0))
+
+        n = len(st.cycles)
+        touched = ts - st.touched <= win
+        if not feint and not (n >= self.cfg.intim_cycles or (n >= 1 and touched)):
+            return None
+        # un solo aviso por pareja cada tanto, sea agarre, golpes o intimidación (es el mismo hecho)
+        if not self._cool(("agresion", min(a, b), max(a, b)), ts):
+            return None
+        st.cycles.clear()
+        st.feint = -1e9
+        if feint:
+            desc = f"Persona #{a}: posible intimidación a #{b} (amagó un golpe y la otra persona se echó atrás)"
+        elif n >= self.cfg.intim_cycles:
+            desc = (f"Persona #{a}: posible intimidación a #{b} (se apartó {n} veces y se le volvió a poner encima)")
+        else:
+            desc = f"Persona #{a}: posible intimidación a #{b} (la tocó, se apartó y se le volvió a poner encima)"
+        return AggressionHit(INTIMIDACION, "intimidacion", a, b, desc,
+                             {"ag_cycles": float(n), "ag_touch": float(touched), "ag_feint": float(feint),
+                              "ag_people": n_people})
+
+    def _feint(self, a: int, ba: _Body, pa: _Body, b: int, bb: _Body, pb: _Body, st: _Stalk, ts: float) -> bool:
+        """Un amago: la mano de A va rápido derecho hacia la cabeza o el cuerpo de B y frena cerca sin tocarla (si la
+        toca es un golpe: lo ve `_strikes`), y B se echa atrás de golpe en ese cuadro o el siguiente."""
+        dt = ba.ts - pa.ts
+        if ba.posed and dt > 1e-3:
+            hip_v = ((ba.hip[0] - pa.hip[0]) / dt, (ba.hip[1] - pa.hip[1]) / dt)
+            for side in ("izq", "der"):
+                p0, p1 = pa.wrists.get(side), ba.wrists.get(side)
+                if p0 is None or p1 is None:
+                    continue
+                v = ((p1[0] - p0[0]) / dt - hip_v[0], (p1[1] - p0[1]) / dt - hip_v[1])
+                if math.hypot(*v) / ba.T < self.cfg.strike_speed:
+                    continue
+                tgt = bb.target(p1)  # (hacia donde quedó apuntando: la mano que sube a la cara sale de abajo)
+                to = (tgt[0] - p0[0], tgt[1] - p0[1])
+                n = math.hypot(*to) * math.hypot(*v)
+                if n <= 1e-9 or (to[0] * v[0] + to[1] * v[1]) / n < 0.5:
+                    continue  # no va hacia la otra persona
+                end, start = bb.body_dist(p1), bb.body_dist(p0)
+                if 0.35 * bb.T < end <= FEINT_NEAR * bb.T and start - end >= 0.3 * bb.T:
+                    st.feint = ts  # frenó cerca, sin tocarla
+        if ts - st.feint > REACTION_S:
+            return False
+        # ¿B se echa atrás? La cabeza o los hombros se alejan de A de golpe
+        dtb = bb.ts - pb.ts
+        if dtb <= 1e-3:
+            return False
+        ux, uy = pb.head[0] - pa.head[0], pb.head[1] - pa.head[1]
+        n = math.hypot(ux, uy)
+        if n <= 1e-6:
+            return False
+        back = max(((bb.head[0] - pb.head[0]) * ux + (bb.head[1] - pb.head[1]) * uy) / n,
+                   ((bb.sh[0] - pb.sh[0]) * ux + (bb.sh[1] - pb.sh[1]) * uy) / n) / dtb / bb.T
+        return back >= REACTION_SPEED
+
     # ----- para mostrar -----
     def progress(self, pid: int, ts: float) -> list[tuple[str, bool]]:
         """Lo que va midiendo de una persona, para escribirlo sobre ella (ASCII: lo dibuja OpenCV). (texto, en rojo)."""
@@ -669,6 +870,15 @@ class AggressionEngine:
                 if recent:
                     out.append((f"GOLPES A #{b} {len(recent)}/{self.cfg.strikes:.0f}",
                                 len(recent) >= self.cfg.strikes))
+        if "intimidacion" in on:
+            for (a, b), st in self.stalks.items():
+                if a != pid or not st.log or ts - st.log[-1][0] > GAP_S:
+                    continue
+                n = sum(1 for t in st.cycles if ts - t <= self.cfg.intim_window)
+                if st.phase == "aparte":
+                    out.append((f"#{b} SE APARTA", False))
+                if n:
+                    out.append((f"ENCIMA DE #{b} {n}/{self.cfg.intim_cycles:.0f}", n >= self.cfg.intim_cycles))
         f = self.falls.get(pid)
         if "caida" in on and f is not None and f.down_since is not None and ts - f.down_last <= GAP_S:
             dur = ts - f.down_since

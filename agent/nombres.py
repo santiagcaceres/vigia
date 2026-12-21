@@ -51,3 +51,19 @@ def grab_frame(conn: dict, timeout: float = 25.0) -> np.ndarray:
         return frame
     finally:
         cap.release()
+
+
+def snap(agent, cam_id: int):
+    """Una foto de ahora de la cámara, lista para mostrar o guardar: (imagen, si es de identidad reservada). El cuadro
+    de «En vivo» si se la está mirando (sin pedirle otra transmisión al grabador); si no, se abre su video unos
+    segundos. En una cámara de identidad reservada (plan «Prevenir acoso») vuelve con las caras ya tapadas
+    (`agent.hide_faces`) y hay que guardarla con `faces=True`: la foto sin tapar no sale de esta función."""
+    frame = agent.live_frame(cam_id)
+    private = bool(getattr(agent, "is_private", lambda _cid: False)(cam_id))
+    if frame is None:
+        views = agent.client.view([cam_id])
+        if not views:
+            raise RuntimeError("la cámara no está disponible (¿está deshabilitada?)")
+        private = private or bool(views[0].get("private"))
+        frame = grab_frame(views[0]["connection"])
+    return (agent.hide_faces(frame) if private else frame), private

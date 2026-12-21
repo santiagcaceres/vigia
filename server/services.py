@@ -31,9 +31,12 @@ LABELS = {"salida_sin_pago": "Posible hurto: salió sin pasar por caja", "merode
           "hurto_ia": "Posible hurto (IA de movimientos)",
           # plan «Violencia y acoso» (core/agresion.py)
           "agresion": "Posible violencia o acoso (agarre, golpes o empujón)",
-          "caida": "Persona en el piso (posible caída)"}
+          "caida": "Persona en el piso (posible caída)",
+          # plan «Prevenir acoso» (21 dic): una persona se aparta y la otra se le vuelve a poner encima, o un amago
+          "intimidacion": "Posible intimidación"}
 # el rótulo del aviso al cliente (link, mail, «Incidentes» de la web): no decir «hurto» si es una agresión o una caída
-NOTICE_TAGS = {"agresion": "Posible violencia o acoso", "caida": "Persona en el piso"}
+NOTICE_TAGS = {"agresion": "Posible violencia o acoso", "caida": "Persona en el piso",
+               "intimidacion": "Posible intimidación"}
 
 
 def notice_tag(event_type: str | None) -> str:

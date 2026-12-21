@@ -552,6 +552,8 @@ class CameraWorker:
                 "ia_hurto": self.analyzer.theft_ai,
                 # mira agresiones y caídas (plan «Violencia y acoso»): la app sabe si la máquina ya lo aplica
                 **({"agresion": True} if self.analyzer.aggression else {}),
+                # identidad reservada (plan «Prevenir acoso»): la máquina tapa las caras antes de guardar o mandar nada
+                **({"faces": True} if self.analyzer.private else {}),
                 # el video que llega (códec, tamaño, cuadros por segundo): la app marca los que pesan de más
                 **self.video,
                 # los clips del grabador: si muestran lo que analizó la máquina o si su reloj está corrido
@@ -849,8 +851,11 @@ class CameraWorker:
                 continue
             if show:  # la ventana se dibuja a 10 cuadros por segundo como máximo
                 last_show = now
-                self.display = hud(frame, self.analyzer.zones, self.analyzer.last_tracks, ts, self.name,
-                                   datetime.now(self.hik.tz), self._gesture_engine())
+                # (identidad reservada: nunca el cuadro recién llegado, solo el último con las caras tapadas)
+                seen = self.analyzer.public(frame)
+                if seen is not None:
+                    self.display = hud(seen, self.analyzer.zones, self.analyzer.last_tracks, ts, self.name,
+                                       datetime.now(self.hik.tz), self._gesture_engine())
             if not analyze:
                 continue
             last_proc = ts
@@ -866,8 +871,13 @@ class CameraWorker:
             if now - last_idle > 60:
                 last_idle = now
                 self.idle_pct = self.gate.take_saved_fraction()
-            if self.live.active:  # (la imagen en vivo la puede ver el cliente: sin la marcha de los gestos)
-                self.live.push(frame, self.analyzer.last_tracks, ts, wall)
+            # lo que sale de la máquina (el vivo, la imagen de la cámara): en una cámara de identidad reservada,
+            # la última imagen con las caras tapadas (None si todavía no se analizó ninguna: no sale nada)
+            out_frame = self.analyzer.public(frame)
+            self.live.set_faces(self.analyzer.private)
+            if self.live.active and out_frame is not None:
+                # (la imagen en vivo la puede ver el cliente: sin la marcha de los gestos)
+                self.live.push(out_frame, self.analyzer.last_tracks, ts, wall)
             for f in findings:
                 self._on_finding(f)
             if now - last_metrics > METRICS_EVERY_SECONDS:
@@ -876,11 +886,11 @@ class CameraWorker:
             self._finish_clips(self.analyzer.take_ready_clips())
             window = [t for t in window if now - t < 10] + [now]
             self.fps = len(window) / 10.0
-            if self.client and now - last_preview > PREVIEW_EVERY_SECONDS:
+            if self.client and now - last_preview > PREVIEW_EVERY_SECONDS and out_frame is not None:
                 last_preview = now
-                ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                ok, jpg = cv2.imencode(".jpg", out_frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 if ok:
-                    self.clip_pool.submit(self._send_preview, jpg.tobytes())
+                    self.clip_pool.submit(self._send_preview, jpg.tobytes(), self.analyzer.private)
             took = time.monotonic() - now
             analyzed += 1
             span_s += max(took, step_s)
@@ -893,7 +903,10 @@ class CameraWorker:
     def _on_finding(self, f: Finding) -> None:
         self.events += 1
         log.info("[%s] %s (puntaje=%s, alerta=%s)", self.name, f.description, f.score, f.alert)
-        self.outbox.add_event(self.id, f.meta(), f.snapshot_jpg)
+        # (identidad reservada: la foto y el clip de esta alerta salieron con las caras tapadas; el servidor no acepta
+        # de esa cámara una alerta sin esta marca)
+        meta = {**f.meta(), "faces": True} if self.analyzer.private else f.meta()
+        self.outbox.add_event(self.id, meta, f.snapshot_jpg)
         self._findings[f.uuid] = f
 
     def _finish_clips(self, ready: list[ClipReady]) -> None:
@@ -931,6 +944,8 @@ class CameraWorker:
         ref = next((x for _u, x in alerts if x is not None and x.wall_time is not None), None)
         if not self.hik.nvr_clips or ref is None or self.hik.source_url:
             return
+        if self.analyzer.private:
+            return  # identidad reservada: el clip del grabador tiene las caras a la vista; queda el de la máquina
         if time.monotonic() < self._nvr_rest_until:
             return  # (este canal viene sin entregar nada: por un rato no se le pide)
         check = grabador.enabled()
@@ -969,7 +984,7 @@ class CameraWorker:
         rec = grabador.recorder_of(self.hik)
         lag, again, asked = None, False, False
         try:
-            if not (self._stop.is_set() or not self.hik.nvr_clips or self.hik.source_url
+            if not (self._stop.is_set() or not self.hik.nvr_clips or self.hik.source_url or self.analyzer.private
                     or time.monotonic() < self._nvr_rest_until or not rec.allowed()):
                 out = self.outbox.replacement_path(job.uuid)
                 job.asked += 1
@@ -1176,6 +1191,12 @@ class CameraWorker:
             self._apply_theft()
             self._sync_pose()  # (la IA de hurtos mira la postura: engancharla o soltarla)
             return
+        # identidad reservada (se le puso o se le sacó el plan «Prevenir acoso»): antes que nada, y aunque lo demás
+        # venga mal. Al prenderla se tira lo guardado sin tapar
+        was = self.analyzer.private
+        if self.analyzer.set_privacy(bool(analysis.get("privacy"))) != was:
+            log.info("[%s] identidad reservada %s", self.name,
+                     "prendida: las caras se tapan antes de guardar o mandar nada" if not was else "apagada")
         try:
             zones, rule_cfg = parse_config(analysis)
         except Exception as exc:  # noqa: BLE001 - (un número en null, una clave rara): seguir con lo anterior
@@ -1218,8 +1239,8 @@ class CameraWorker:
                 self._metrics_pending = batch + self._metrics_pending
         self.clip_pool.submit(send)
 
-    def _send_preview(self, jpg: bytes) -> None:
+    def _send_preview(self, jpg: bytes, faces: bool = False) -> None:
         try:
-            self.client.preview(self.id, jpg)  # type: ignore[union-attr]
+            self.client.preview(self.id, jpg, **({"faces": True} if faces else {}))  # type: ignore[union-attr]
         except Exception as exc:
             log.debug("No se pudo enviar la vista previa: %s", exc)

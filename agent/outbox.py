@@ -184,6 +184,11 @@ def login_pc(server: str, username: str, password: str, pc_name: str, verify: bo
     return r.json()
 
 
+# «caras»: tapa las caras de las cámaras de identidad reservada (plan «Prevenir acoso», core/caras.py) antes de
+# guardar, mandar o mostrar nada de ellas
+CAPS = ("caras",)
+
+
 class ServerClient:
     """Cliente HTTP del agente contra la API de Vigía."""
 
@@ -191,6 +196,9 @@ class ServerClient:
                  http: httpx.Client | None = None):
         self.http = http or httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout, verify=verify)
         self.http.headers["X-Agent-Token"] = token
+        # lo que este programa sabe hacer (`CAPS`): el servidor no le da una cámara de identidad reservada a una
+        # máquina o una app que no avisa que tapa las caras (una versión anterior la subiría sin tapar)
+        self.http.headers["X-Vigia-Caps"] = ",".join(CAPS)
         # Para subir y bajar archivos de Supabase: sin el token del agente.
         self.files = httpx.Client(timeout=httpx.Timeout(60.0, read=600.0, write=600.0), verify=verify,
                                   follow_redirects=True)
@@ -270,8 +278,10 @@ class ServerClient:
             raise FormatNotGiven(f"el servidor todavía no sabe pedir el video en {protocol.upper()} (falta publicarlo)")
         return url
 
-    def live_upload_url(self, camera_id: int) -> str:
-        r = self.http.post(f"/api/agent/cameras/{camera_id}/live-url")
+    def live_upload_url(self, camera_id: int, faces: bool = False) -> str:
+        """`faces`: los cuadros van con las caras tapadas (cámara de identidad reservada: el servidor solo acepta
+        esos, y los guarda aparte)."""
+        r = self.http.post(f"/api/agent/cameras/{camera_id}/live-url", **({"params": {"faces": 1}} if faces else {}))
         r.raise_for_status()
         return r.json()["upload_url"]
 
@@ -330,8 +340,10 @@ class ServerClient:
                 for chunk in r.iter_bytes(1024 * 1024):
                     out.write(chunk)
 
-    def preview(self, camera_id: int, jpg: bytes) -> None:
-        self.http.post(f"/api/agent/cameras/{camera_id}/preview",
+    def preview(self, camera_id: int, jpg: bytes, faces: bool = False) -> None:
+        """Deja `jpg` como la imagen de la cámara. `faces`: va con las caras tapadas (en una cámara de identidad
+        reservada el servidor solo acepta esas)."""
+        self.http.post(f"/api/agent/cameras/{camera_id}/preview", **({"params": {"faces": 1}} if faces else {}),
                        files={"image": ("preview.jpg", jpg, "image/jpeg")}).raise_for_status()
 
     # ---- videos importados ----

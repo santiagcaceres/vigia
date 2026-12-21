@@ -1102,13 +1102,9 @@ class EntrenarObjetos:
         agent = self.app.agent_of() if getattr(self.app, "agent_of", None) else None
         if agent is None:
             raise RuntimeError("la app todavía está arrancando: probá de nuevo en unos segundos")
-        frame = agent.live_frame(cid)
-        if frame is None:
-            from .nombres import grab_frame
-            views = agent.client.view([cid])
-            if not views:
-                raise RuntimeError("la cámara no está disponible (¿está deshabilitada?)")
-            frame = grab_frame(views[0]["connection"])
+        from .nombres import snap
+
+        frame, _private = snap(agent, cid)  # (de una cámara de identidad reservada, con las caras tapadas)
         return frame
 
     def _camera_work(self, cam: dict) -> str:

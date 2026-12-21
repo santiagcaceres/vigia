@@ -425,6 +425,75 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   Mac de GitHub (arma, la autoprueba pasa, la firma ad-hoc es válida); **nunca en una Mac de verdad**: lo que falta ver
   ahí es la ventana con el mouse y el trackpad, «Ver con la IA», el reproductor y la actualización. Intel: no (habría
   que sumar otro armado). Pruebas: `tests/test_actualizar.py`.
+- **Plan «Prevenir acoso»: agarres e intimidación, siempre con las caras tapadas (21 dic, el dueño: «vamos a poner en
+  marcha el plan de acoso de género, en las cámaras donde vamos a aplicar los filtros faciales. Hay que identificar si
+  una persona agarra a alguien o si la está intimidando. Eso será el plan "prevenir acoso", irá siempre con filtro»; app
+  1.63.0).** Plan nuevo `acoso` («Prevenir acoso»), **aparte** de `violencia` («Violencia y acoso», que queda como
+  estaba: agarre, golpes, empujón y caídas, sin filtro; el 21 dic ningún cliente ni cámara lo usaba). Lo de «aparte» lo
+  decidió la sesión, no el dueño: si quiere uno solo, se juntan. No sabe el género ni la intención y **no escucha**.
+  - **Qué avisa** (`core/agresion.py`, sobre los esqueletos de siempre; `AggressionConfig.for_plans(violence,
+    harassment)`): con «Prevenir acoso», `HARASSMENT_KINDS` = agarre, golpes, empujón (alerta `agresion`, «Posible
+    violencia o acoso») e **intimidación** (tipo nuevo `intimidacion`, «Posible intimidación», severidad media, al final
+    de `EVENT_TYPES`, en `UNFILTERED_TYPES`). Sin caídas (son del plan de violencia). Mira toda la imagen: **no lleva
+    zonas**.
+  - **Intimidación** (`AggressionEngine._intimidation`, en largos de torso): dos personas cerca (pecho con pecho a
+    menos de `INTIM_NEAR` 1,4), **una se aparta** (la distancia se abre `INTIM_STEP` 0,6 y la que se movió fue ella) **y
+    la otra se le vuelve a poner encima** (se cierra `INTIM_BACK` 0,42 y la que se movió fue la otra, en menos de 4 s):
+    eso es un ciclo. Avisa con `intim_cycles` (2) ciclos en `intim_window` (12 s), con **uno si además la tocó** (la mano
+    sobre ella 0,4 s) o con un **amago de golpe** (`_feint`: la mano va rápido hacia la otra persona, frena a menos de
+    1,2 torsos sin tocarla y la otra se echa atrás). Un solo enfriamiento por pareja, compartido con el agarre. Anda con
+    medio cuerpo (mide con los hombros, `_Body.chest`; el agarre sigue pidiendo caderas). No avisa: dos que caminan
+    juntos, alguien que se acerca una vez, uno que se va y el otro no lo sigue, gente apretada que no se mueve.
+  - **Identidad reservada: quién tapa las caras y dónde.** La cámara que mide el plan es «de identidad reservada»
+    (`camera_private`; `analysis["privacy"]`, `private` en las listas). **Las tapa la máquina, antes de guardar o mandar
+    nada** (`core/analyzer.Analyzer`: `set_privacy`, `_detect`, `_censor`, `public()`; `core/caras.py`: `people_of`,
+    `hide_all`, `censor_photo`):
+    - cada cuadro analizado se copia con las caras tapadas y de ahí en más se usa solo esa copia: el buffer del clip,
+      la foto de la alerta, la imagen de la cámara, el vivo y la ventana de la PC central;
+    - para tapar, el detector se pide con menos confianza (`BLUR_CONF` 0,23: mejor tapar de más) en la misma pasada; el
+      seguimiento y las reglas siguen con la de la cámara (mismas alertas que sin filtro);
+    - un cuadro que no pasó por el detector no se guarda (en los ratos quietos se repite el último ya tapado); si el
+      filtro falla, sale **toda la imagen** irreconocible; una cara que se deja de ver se sigue tapando 2 s;
+    - **nunca se le pide el clip al grabador** (trae las caras a la vista): el de la alerta es siempre el de la
+      máquina. Las alarmas del grabador se descartan (`store_alarm` → «identidad_reservada»);
+    - prender o sacar el plan rige en caliente, sin cortar el video (al prenderlo se tira lo guardado sin tapar).
+  - **El servidor no se fía:** cada programa avisa lo que sabe hacer (`X-Vigia-Caps: caras`, `agent/outbox.CAPS`). A
+    uno que no lo avisa (máquina o app sin actualizar) **no le da** las cámaras reservadas (`hidden_cameras`: ni en
+    `/api/agent/config`, ni `view`, ni el estado; 409 en lo demás, `needs_faces`). Las imágenes tapadas van a **otros
+    archivos** (`private_path`: «…/7.jpg» → «…/7-r.jpg») y solo se aceptan marcadas (`faces=1` en la imagen y el vivo,
+    `"faces": true` en la alerta): la imagen de antes de ponerle el plan no se muestra más (404) y se borra con la
+    primera tapada. 409 también para: reemplazar el clip por el del grabador, la ventana de prueba
+    (`/api/agent/tune`), la grabación y el reproductor de prueba de Hik-Connect, una alerta a mano y un ejemplo de
+    entrenamiento con foto. `camera_dict` trae `private` y `faces_ok` (la máquina ya las tapa).
+  - **App 1.63.0:** el plan en el cliente y en «Qué mide…»; «Avisa de: Agarres e intimidación»; el detalle dice
+    «Identidad reservada…» y si la máquina ya las tapa; una cámara que mide solo agresiones **no pide zonas** («No
+    lleva», sin el paso 2 ni la pregunta al empezar a analizar; vale también para «Violencia y acoso»). «En vivo» la
+    muestra siempre tapada: la imagen de la máquina o, con «Ver con la IA», el video con el filtro de esta PC
+    (`PrivateViewWorker`, sin recuadros). Las fotos sueltas (zonas, «Nombres e imágenes», «Foto de una cámara») se
+    tapan antes de mostrarse o guardarse (`nombres.snap`, `Agent.hide_faces`). No se abre en la ventana de prueba ni
+    se le baja la grabación. Web, PDF (sección de seguridad para cualquiera de los dos planes) y aviso al cliente con
+    «Posible intimidación».
+  - **Costo:** sin más máquina. Es la misma pasada del detector y la postura que ya usa el plan de violencia; tapar
+    cuesta ~1 ms por cuadro con 4 personas (medido acá, 960x540). Pesa como una cámara con gestos (×1,3).
+  - **Límites honestos:**
+    - **nunca probado con video real de acoso ni de intimidación** (esqueletos simulados y dos fotos públicas para el
+      filtro): no se sabe cuánto acierta ni cuántas falsas da en un andén o una parada con gente apretada;
+    - intimidación es una cuenta de distancias y movimientos: dos amigos que juegan a empujarse o una pareja que
+      discute y se amiga dan lo mismo; alguien que intimida sin moverse (acorralar contra una pared, palabras) no se ve;
+    - una persona que el detector no ve (muy lejos, casi tapada, a contraluz) queda con la cara a la vista;
+    - lo guardado **antes** de ponerle el plan a una cámara (alertas, clips) queda como estaba;
+    - el video original sigue en el grabador del cliente, y quien tiene el link RTSP («Editar cámara») lo puede abrir
+      con otro programa; los videos que alguien suba a mano («Entrenar IA hurtos», «Entrenar objetos») no pasan por el
+      filtro;
+    - la app que revisa las alertas ve el clip ya tapado: para identificar a alguien hay que ir a la grabación del
+      local (es lo buscado).
+  - **Cuándo rige:** el servidor, al publicarlo; las máquinas, desde la actualización de la noche (hasta entonces el
+    servidor no les da esas cámaras: figuran «la máquina todavía no avisó que tapa las caras»); la app, con la 1.63.0
+    (una app anterior no ve esas cámaras en «En vivo» y conserva el plan al editar, `keep_unknown_plans`).
+  - **Para medirlo con escenas actuadas:** `python -m tools.probar_violencia CARPETA --planilla marcas.csv --videos
+    salida --caras` (acepta «intimidacion» en la planilla; `--caras` guarda los videos con el filtro puesto). La guía de
+    grabación (`docs/guia-grabacion-violencia.html`) todavía no tiene las escenas de intimidación.
+  - Pruebas: `tests/test_intimidacion.py`, `tests/test_prevenir_acoso.py` (la máquina, el servidor y la app).
 - **Plan «Violencia y acoso» (5 dic, el dueño: «otro servicio, detectar situaciones de acoso en lugares públicos y otro
   de acoso en taxis, remis. Un hombre agarrando una mujer o una discusión fuerte»; después: «ponele violencia/acoso a los
   nombres de alertas y planes»; app 1.57.0).** Se empezó por lugares públicos (taxis es otro producto: cámara adentro,
@@ -2819,6 +2888,8 @@ La alerta automática de "hay clip para revisar" va al **operador**, no al clien
   de tomar algo, pero con un solo hurto real para probar: **no se sabe todavía cuánto acierta**. Falla con cámaras
   cenitales u ojo de pez, de noche (infrarrojo), con personas chicas o de espaldas, y la bolsa propia del cliente o el
   celular pueden dar falsas alarmas. Cada evento es un indicio para revisar, **no una prueba**.
+- **Prevenir acoso (desde el 21 dic):** la intimidación se estima por distancias y movimientos, nunca se probó con
+  video real, y el filtro de caras no tapa a quien el detector no ve.
 - **Violencia y acoso (desde el 5 dic):** probado solo con esqueletos simulados y un video armado; no escucha, no
   sabe la intención (un agarre de broma es igual a uno de verdad) y falla con gente chica, tapada o de noche.
 - **La precisión nunca se midió con video real.** Es lo primero del piloto.

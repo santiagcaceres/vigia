@@ -24,7 +24,7 @@ CELESTE = (61, 107, 214)
 LOGO = Path(__file__).with_name("logo.png")  # el ojo en blanco (sobre la franja azul)
 PLAN_NAMES = {"hurto": "Detección de hurtos", "comercio": "Métricas de comercio", "estacion": "Estación de servicio",
               "empleados": "Seguimiento de empleados", "gastronomia": "Gastronomía", "objetos": "Conteo de objetos",
-              "violencia": "Violencia y acoso"}
+              "violencia": "Violencia y acoso", "acoso": "Prevenir acoso"}
 ZONE_NAMES = {"shelf": "Góndola", "aisle": "Pasillo", "checkout": "Caja", "exit": "Salida", "restricted": "Restringida",
               "entrance": "Entrada", "pump": "Surtidor", "shop": "Tienda", "staff": "Personal", "table": "Mesa"}
 LABELS = {"hurto": "Confirmadas como hurto", "sospechoso": "Sospechosas", "normal": "Normales",
@@ -318,8 +318,8 @@ def pump_rows(bucket: dict) -> list[tuple[str, dict]]:
 def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict, alerts: dict | None,
                 security: dict | None = None, draft: bool = False) -> bytes:
     """`m`: lo de `/api/metrics` (total, by_day, by_hour, by_camera, check, station); `alerts`: conteo por etiqueta de
-    las alertas de hurto (o None); `security`: plan «Violencia y acoso», {tipo («agresion», «caida»): {etiqueta:
-    cantidad}} (o None). `draft`: borrador interno (con la lista de lo que falta configurar; no es para el cliente).
+    las alertas de hurto (o None); `security`: planes «Violencia y acoso» y «Prevenir acoso», {tipo («agresion»,
+    «caida», «intimidacion»): {etiqueta: cantidad}} (o None). `draft`: borrador interno (con la lista de lo que falta configurar; no es para el cliente).
 
     Regla del reporte (19 dic): **solo números que no cuentan dos veces y solo de lo que está configurado**. Lo que
     falta marcar (la entrada, la tienda, el personal) no sale con un «-» ni con instrucciones: esa parte no va, y lo
@@ -536,18 +536,33 @@ def metrics_pdf(client: str, plans: list[str], since: date, until: date, m: dict
         notes.append("Alertas: el sistema avisa de movimientos que pueden ser un hurto y una persona de nuestro equipo "
                      "revisa cada aviso. «Descartados» son los que al revisarlos resultaron actividad normal: la "
                      "mayoría de los avisos lo son, por eso ninguno se le informa sin esa revisión.")
-    if "violencia" in plans and security is not None:
-        pdf.h2("Violencia y acoso")
-        aggr, fall = security.get("agresion") or {}, security.get("caida") or {}
-        confirmed = aggr.get("hurto", 0) + fall.get("hurto", 0)  # «1» al revisarla = el hecho pasó
-        discarded = sum(d.get("normal", 0) + d.get("falso_positivo", 0) for d in (aggr, fall))
-        pdf.tiles([(str(sum(aggr.values())), "Posible violencia o acoso", "agarre, golpes o empujón"),
-                   (str(sum(fall.values())), "Personas en el piso", "posible caída"),
-                   (str(discarded), "Descartados", "al revisarlos no eran"),
-                   (str(confirmed), "Confirmados", "revisados por una persona")])
-        notes.append("Violencia y acoso: el sistema mira la postura de las personas (sin reconocer caras ni escuchar) "
-                     "y avisa cuando una agarra a otra y forcejean, le da golpes, la empuja, o cuando alguien queda en "
-                     "el piso. Cada aviso es un indicio que revisa una persona, no una prueba.")
+    sec_plans = [p for p in ("violencia", "acoso") if p in plans]
+    if sec_plans and security is not None:
+        title = " · ".join(PLAN_NAMES[p] for p in sec_plans)
+        pdf.h2(title)
+        aggr, fall, intim = (security.get(k) or {} for k in ("agresion", "caida", "intimidacion"))
+        groups = (aggr, fall, intim)
+        confirmed = sum(d.get("hurto", 0) for d in groups)  # «1» al revisarla = el hecho pasó
+        discarded = sum(d.get("normal", 0) + d.get("falso_positivo", 0) for d in groups)
+        tiles = [(str(sum(aggr.values())), "Posible violencia o acoso", "agarre, golpes o empujón")]
+        if "acoso" in plans or intim:
+            tiles.append((str(sum(intim.values())), "Posible intimidación", "se aparta y la siguen, o un amago"))
+        if "violencia" in plans or fall:
+            tiles.append((str(sum(fall.values())), "Personas en el piso", "posible caída"))
+        pdf.tiles(tiles + [(str(discarded), "Descartados", "al revisarlos no eran"),
+                           (str(confirmed), "Confirmados", "revisados por una persona")])
+        what = "cuando una agarra a otra y forcejean, le da golpes o la empuja"
+        if "acoso" in plans:
+            what += (", o cuando una se aparta y la otra se le vuelve a poner encima (posible intimidación: es una "
+                     "estimación, el sistema no escucha lo que se dicen)")
+        if "violencia" in plans:
+            what += ", o cuando alguien queda en el piso"
+        notes.append(f"{title}: el sistema mira la postura de las personas (sin reconocer caras ni escuchar) y avisa "
+                     f"{what}. Cada aviso es un indicio que revisa una persona, no una prueba.")
+        if "acoso" in plans:
+            notes.append("Identidad reservada: en las cámaras del plan «Prevenir acoso» las caras se tapan en el momento "
+                         "del análisis. Las fotos y los videos de sus avisos, y las imágenes de esas cámaras, se guardan "
+                         "y se muestran siempre con las caras tapadas.")
     cams = [c for c in m.get("by_camera") or [] if c.get("frames")]
     if len(cams) > 1:
         est, com = "estacion" in plans and bool(t.get("pump_vehicles")), "comercio" in plans

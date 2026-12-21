@@ -9,15 +9,15 @@
 
 const TYPE_NAMES = { salida_sin_pago: "Salida sin pago", merodeo: "Merodeo", zona_restringida: "Zona restringida", fuera_de_horario: "Fuera de horario", alarma_dvr: "Alarma con persona",
   mano_bolsillo: "Mano al bolsillo", mano_ropa: "Mano dentro de la ropa", mano_bolsa: "Mano en la bolsa", hurto_ia: "Posible hurto (IA de movimientos)",
-  agresion: "Posible violencia o acoso", caida: "Persona en el piso (posible agresión o caída)" };
+  agresion: "Posible violencia o acoso", caida: "Persona en el piso (posible agresión o caída)", intimidacion: "Posible intimidación" };
 const ALARM_TYPES = { VMD: "Movimiento", fielddetection: "Intrusión", linedetection: "Cruce de línea", regionEntrance: "Entrada a zona", regionExiting: "Salida de zona" };
 const MODE_NAMES = { alarmas_equipo: "Alarmas del grabador", alarmas: "Alarmas HPP", vivo: "En vivo" };
 const alarmTypeName = (t) => String(t || "").split("+").map((x) => ALARM_TYPES[x] || x).join(" + ");
 const LABEL_NAMES = { hurto: "Hurto", sospechoso: "Sospechoso", normal: "Normal", falso_positivo: "Falso positivo" };
 const ZONE_NAMES = { shelf: "Góndola", aisle: "Pasillo", checkout: "Caja", exit: "Salida", restricted: "Restringida", entrance: "Entrada (conteo)", pump: "Surtidor", shop: "Tienda", staff: "Personal (empleados)", table: "Mesa" };
-const PLAN_NAMES = { hurto: "Detección de hurtos", comercio: "Métricas de comercio", estacion: "Estación de servicio", empleados: "Seguimiento de empleados", gastronomia: "Gastronomía", objetos: "Conteo de objetos", violencia: "Violencia y acoso" };
+const PLAN_NAMES = { hurto: "Detección de hurtos", comercio: "Métricas de comercio", estacion: "Estación de servicio", empleados: "Seguimiento de empleados", gastronomia: "Gastronomía", objetos: "Conteo de objetos", violencia: "Violencia y acoso", acoso: "Prevenir acoso" };
 const PLAN_KEYS = Object.keys(PLAN_NAMES);  // el orden de siempre (el mismo del servidor)
-const PLAN_SHORT = { hurto: "Hurtos", comercio: "Comercio", estacion: "Estación", empleados: "Empleados", gastronomia: "Gastronomía", objetos: "Objetos", violencia: "Violencia/acoso" };
+const PLAN_SHORT = { hurto: "Hurtos", comercio: "Comercio", estacion: "Estación", empleados: "Empleados", gastronomia: "Gastronomía", objetos: "Objetos", violencia: "Violencia/acoso", acoso: "Prevenir acoso" };
 const STATE_NAMES = { escuchando: "Escuchando alarmas", en_linea: "En línea", sin_conexion: "Sin conexión", reconectando: "Reconectando", error: "Error", iniciando: "Iniciando", detenida: "Detenida", fuera_de_horario: "Local cerrado" };
 
 const ROLE_NAMES = { admin: "Administrador", entrenador: "Operador", vendedor: "Vendedor", cliente: "Cliente" };
@@ -85,9 +85,11 @@ function every(ms, fn) { const id = setInterval(fn, ms); S.timers.push(id); retu
 const stopTimers = () => { S.timers.forEach(clearInterval); S.timers = []; };
 
 const typeChip = (e) => `<span class="chip ${esc(e.severity)}">${esc(TYPE_NAMES[e.type] || e.type)}</span>`;
-// en una agresión o una caída (plan «Violencia y acoso») la etiqueta «hurto» quiere decir que pasó de verdad
+// en una agresión, una caída o una intimidación (planes «Violencia y acoso» y «Prevenir acoso») la etiqueta «hurto»
+// quiere decir que pasó de verdad
 const SECURITY_LABELS = { hurto: "Confirmada", sospechoso: "Dudosa" };
-const labelChip = (l, type) => (l ? `<span class="chip label-${esc(l)}">${esc(((type === "agresion" || type === "caida") && SECURITY_LABELS[l]) || LABEL_NAMES[l] || l)}</span>` : `<span class="chip">Sin revisar</span>`);
+const SECURITY_TYPES = ["agresion", "caida", "intimidacion"];
+const labelChip = (l, type) => (l ? `<span class="chip label-${esc(l)}">${esc((SECURITY_TYPES.includes(type) && SECURITY_LABELS[l]) || LABEL_NAMES[l] || l)}</span>` : `<span class="chip">Sin revisar</span>`);
 const options = (items, sel, empty) => (empty !== undefined ? `<option value="">${esc(empty)}</option>` : "") +
   items.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(sel ?? "") ? "selected" : ""}>${esc(t)}</option>`).join("");
 
@@ -658,15 +660,16 @@ async function metricsView(v, clientId) {
       </div>
       <p class="muted note">El sistema avisa de movimientos que pueden ser un hurto y una persona de nuestro equipo revisa cada aviso. La mayoría resulta actividad normal y se descarta: por eso ninguno se informa sin esa revisión.${theft.by_label.sin_etiqueta ? ` Quedan ${theft.by_label.sin_etiqueta} sin revisar.` : ""}</p>
       ${seesAll() ? "" : `<p><a class="btn" href="#/alertas?client_id=${clientId}">Ver las alertas</a></p>`}` : ""}
-    ${plans.includes("violencia") && stats && stats.security ? `
-      <h2>Violencia y acoso</h2>
+    ${(plans.includes("violencia") || plans.includes("acoso")) && stats && stats.security ? `
+      <h2>${["violencia", "acoso"].filter((p) => plans.includes(p)).map((p) => PLAN_NAMES[p]).join(" · ")}</h2>
       <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr))">
         ${tile(stats.security.by_type.agresion || 0, "Posible violencia o acoso", "agarre, golpes o empujón")}
-        ${tile(stats.security.by_type.caida || 0, "Personas en el piso", "posible caída")}
+        ${plans.includes("acoso") || stats.security.by_type.intimidacion ? tile(stats.security.by_type.intimidacion || 0, "Posible intimidación", "se aparta y la siguen, o un amago") : ""}
+        ${plans.includes("violencia") || stats.security.by_type.caida ? tile(stats.security.by_type.caida || 0, "Personas en el piso", "posible caída") : ""}
         ${tile(stats.security.by_label.hurto || 0, "Confirmadas", "revisadas por una persona")}
         ${tile(stats.security.by_label.sin_etiqueta || 0, "Sin revisar todavía", "")}
       </div>
-      <p class="muted small">Mira la postura de las personas (no reconoce caras ni escucha). Cada aviso es un indicio que revisa una persona, no una prueba.</p>
+      <p class="muted small">Mira la postura de las personas (no reconoce caras ni escucha). Cada aviso es un indicio que revisa una persona, no una prueba.${plans.includes("acoso") ? " En las cámaras de «Prevenir acoso» las caras se tapan en el momento del análisis: las fotos, los videos y las imágenes de esas cámaras se guardan y se ven siempre con las caras tapadas." : ""}</p>
       ${seesAll() || plans.includes("hurto") ? "" : `<p><a class="btn" href="#/alertas?client_id=${clientId}">Ver las alertas</a></p>`}` : ""}
     ${m.by_camera.length > 1 ? `<div class="panel" style="margin-top:12px"><b>Por cámara</b><div class="table-wrap"><table class="nums"><thead><tr><th>Cámara</th>${showMeasures && seesAll() ? "<th>Mide</th>" : ""}${plans.includes("comercio") && door ? "<th>Entraron</th>" : ""}${plans.includes("comercio") ? "<th>Máximo de personas a la vez</th>" : ""}${plans.includes("estacion") ? "<th>Vehículos en surtidores</th>" : ""}${showWait ? "<th>Espera prom.</th>" : ""}${showPosts ? "<th>Puesto cubierto</th>" : ""}</tr></thead>
       <tbody>${m.by_camera.filter((c) => c.frames).map((c) => { const people = measures(c, "comercio"), cars = measures(c, "estacion") && Object.keys(c.pumps || {}).length; return `<tr><td>${esc(c.name)}</td>${showMeasures && seesAll() ? `<td>${(c.measures || []).map((p) => esc(PLAN_SHORT[p] || p)).join(" · ") || "—"}</td>` : ""}${plans.includes("comercio") && door ? `<td>${people && c.door ? c.entries : "—"}</td>` : ""}${plans.includes("comercio") ? `<td>${people ? c.people_max : "—"}</td>` : ""}${plans.includes("estacion") ? `<td>${cars ? c.pump_vehicles : "—"}</td>` : ""}${showWait ? `<td>${camWait(c)}</td>` : ""}${showPosts ? `<td>${camPosts(c)}</td>` : ""}</tr>`; }).join("")}</tbody></table></div></div>` : ""}
