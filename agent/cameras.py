@@ -390,9 +390,28 @@ def _held(text: str) -> Diagnosis:
     return d
 
 
-def retry_wait(why: object, backoff: float) -> float:
-    """Cuánto esperar antes de volver a abrir el video: lo de siempre, o `AUTH_HOLD_S` si la clave fue rechazada."""
-    return float(AUTH_HOLD_S) if getattr(why, "hold", False) else backoff
+# Una clave con la que esa cámara ya anduvo y que ahora el grabador rechaza casi nunca está mal: 22 dic, un grabador que
+# se cortaba cada pocos minutos rechazaba 2 o 3 de sus 14 cámaras cada vez que volvían todas juntas, y a la media hora
+# las aceptaba con la misma clave. Se prueba antes unas pocas veces y recién después se espera lo de siempre (si se la
+# cambiaron de verdad, son 3 intentos más por cámara).
+KNOWN_KEY_RETRY_S = (60.0, 180.0, 600.0)
+
+
+def retry_wait(why: object, backoff: float, refused: int | None = None) -> float:
+    """Cuánto esperar antes de volver a abrir el video: lo de siempre, o `AUTH_HOLD_S` si la clave fue rechazada.
+    `refused`: con esta misma clave la cámara ya anduvo, y cuántas veces seguidas la rechazó desde entonces."""
+    if not getattr(why, "hold", False):
+        return backoff
+    if refused is not None and refused < len(KNOWN_KEY_RETRY_S):
+        return KNOWN_KEY_RETRY_S[refused]
+    return float(AUTH_HOLD_S)
+
+
+def known_key_note(wait: float) -> str:
+    """El motivo que se muestra mientras se reintenta con una clave que ya anduvo."""
+    return ("el grabador rechazó la clave, pero con esta misma clave la cámara venía andando: seguramente es algo del "
+            "grabador o del internet del local (pasa cuando se corta y vuelven todas las cámaras juntas). Se prueba de "
+            f"nuevo en {wait / 60:.0f} min")
 
 
 def _rtsp_request(host: str, port: int, method: str, url: str, headers: dict, timeout: float) -> tuple[int, dict] | None:

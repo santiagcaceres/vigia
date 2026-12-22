@@ -323,3 +323,44 @@ def test_la_maquina_no_insiste_con_la_clave_mal(grabador, tmp_path, monkeypatch)
     w.run()
     assert esperas == [AUTH_HOLD_S]
     assert "30 minutos" in w.error and "Secreta9" not in w.error and "rtsp://" not in w.error  # (ni clave ni link)
+
+
+def test_una_clave_que_ya_anduvo_se_reintenta_enseguida(grabador, tmp_path, monkeypatch):
+    """22 dic (Ancap): el grabador se cortaba cada pocos minutos y, al volver las 14 cámaras juntas, rechazaba 2 o 3
+    con la clave buena; quedaban media hora sin mirar. Si con esa clave la cámara ya anduvo, se prueba al minuto, a los
+    3 y a los 10; recién después se espera lo de siempre. Al volver a andar, la cuenta arranca de nuevo."""
+    import agent.worker as worker_mod
+    from agent.cameras import AUTH_HOLD_S, KNOWN_KEY_RETRY_S, known_key_note
+    from tests.test_video_placa import Counter
+
+    cfg = {"id": 7, "name": "caja", "process_fps": 5, "analysis": {},
+           "connection": {"brand": "hikvision", "host": "127.0.0.1", "rtsp_port": grabador, "username": USER,
+                          "password": "Secreta9", "channel": 1}}  # (el grabador de mentira la rechaza siempre)
+    w = worker_mod.CameraWorker(cfg, Counter(), None, worker_mod.Outbox(tmp_path / "outbox", None), None, None,
+                                {"clip_pre_seconds": 1, "clip_max_seconds": 30})
+
+    class _Abierto(_Cerrado):
+        def isOpened(self):  # noqa: N802
+            return True
+
+    videos = iter([_Abierto(), *(_Cerrado() for _ in range(5)), _Abierto(), _Cerrado()])
+    monkeypatch.setattr(worker_mod, "open_video", lambda *a, **k: next(videos))
+    monkeypatch.setattr(w, "_open_gpu", lambda url: None)
+    monkeypatch.setattr(w, "_open_av", lambda url: None)
+    monkeypatch.setattr(w, "_read_loop", lambda cap: None)  # (se corta enseguida)
+    esperas, motivos = [], []
+
+    def wait(t):
+        esperas.append(t)
+        motivos.append(w.error)
+        if len(esperas) == 8:
+            w._stop.set()
+        return True
+    monkeypatch.setattr(w._stop, "wait", wait)
+    w.run()
+    # (la 1.ª y la 7.ª son la espera corta de cuando se corta el video)
+    assert esperas[1:6] == [*KNOWN_KEY_RETRY_S, AUTH_HOLD_S, AUTH_HOLD_S] and esperas[7] == KNOWN_KEY_RETRY_S[0]
+    assert esperas[0] <= 60 and esperas[6] <= 60
+    assert motivos[1] == known_key_note(60.0) and "en 1 min" in motivos[1] and "venía andando" in motivos[1]
+    assert "en 3 min" in motivos[2] and "en 10 min" in motivos[3] and "30 minutos" in motivos[4]
+    assert all(len(m) < 300 and "Secreta9" not in m and "rtsp://" not in m for m in motivos[1:6])

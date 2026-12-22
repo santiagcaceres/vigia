@@ -30,7 +30,8 @@ from core.rules import RuleEngine, parse_config
 from core.scorer import Scorer
 
 from . import clip_fluido, grabador
-from .cameras import build_camera, download_failure, download_nvr_clip, retry_wait
+from .cameras import (AUTH_HOLD_S, build_camera, download_failure, download_nvr_clip, known_key_note,
+                      retry_wait)
 from .live import LiveStreamer, hud
 from .outbox import Outbox, ServerClient
 
@@ -578,6 +579,7 @@ class CameraWorker:
 
     def run(self) -> None:
         backoff = 2.0
+        refused = None  # rechazos seguidos de una clave que ya anduvo en esta cámara (None: todavía no anduvo)
         while not self._stop.is_set():
             try:
                 url = self.hik.live_url()  # en cada conexión: los links de Hik-Connect vencen
@@ -591,12 +593,17 @@ class CameraWorker:
             cap = self._open_gpu(url) or self._open_av(url) or open_video(url, self._video_threads)
             if not cap.isOpened():
                 why = self.hik.open_failure(url)
-                wait = retry_wait(why, backoff)  # (clave rechazada: no insistir, el grabador bloquearía a la máquina)
+                # (clave rechazada: no insistir, el grabador bloquearía a la máquina; salvo que ya haya andado)
+                wait, held = retry_wait(why, backoff, refused), getattr(why, "hold", False)
+                if refused is not None and held:
+                    refused += 1
+                    if wait < AUTH_HOLD_S:
+                        why = known_key_note(wait)
                 if self.hik.brand == "hikconnect":  # (el estado se corta a 300 letras: el motivo primero)
                     self.state, self.error = "sin_conexion", f"No abrió el video de Hik-Connect — {why}"
                     log.warning("[%s] %s (%s); reintento en %.0fs", self.name, self.error, self.hik.redacted(url),
                                 wait)
-                elif getattr(why, "hold", False):  # (clave: el motivo entero, el estado se corta a 300 letras)
+                elif held:  # (clave: el motivo entero, el estado se corta a 300 letras)
                     self.state, self.error = "sin_conexion", str(why)
                     log.warning("[%s] %s (%s); reintento en %.0fs", self.name, self.error, self.hik.redacted(url),
                                 wait)
@@ -611,6 +618,7 @@ class CameraWorker:
                 continue
             self.state, self.error = "en_linea", None
             self.hik.opened()  # (Hik-Connect: este formato anda)
+            refused = 0  # (la clave sirve)
             log.info("[%s] conectada", self.name)
             connected_at = time.monotonic()
             self._bursty = bursty(self.hik.brand, url)

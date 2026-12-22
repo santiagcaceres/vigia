@@ -1483,6 +1483,15 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   antes de pedir la clave ya no afirma que el puerto está mal: dice que también puede ser un corte solo para esa PC
   (bloqueada o dentro de la red del local) si el link anda desde el celular con datos u otra PC. Sin probar con el
   grabador real. Prueba: `tests/test_diagnostico_rtsp.py`.
+- **Una clave que ya anduvo se reintenta al minuto (22 dic, «Revisar Ancap»).** Desde las 12:25 las 14 cámaras de Ancap
+  San Luis se cortaban todas juntas cada pocos minutos (el internet del local o el grabador) y, al volver, el grabador
+  rechazaba (401) a 2 o 3 **con la clave buena**; por lo del 27 nov quedaban 30 minutos sin reintentar y siempre había
+  4 a 7 caídas. No era un bloqueo de la IP (en el mismo minuto entraban otras de la misma máquina) ni la clave (a los 30
+  minutos volvían solas con la misma). Ahora, en las máquinas (`CameraWorker.run`, `cameras.retry_wait(refused=…)`): si
+  con esa clave la cámara ya había abierto desde que arrancó, se prueba a 1, 3 y 10 minutos (`KNOWN_KEY_RETRY_S`) y
+  recién después cada 30; el motivo que se muestra lo dice (`known_key_note`). Una clave que nunca anduvo sigue con los
+  30 minutos. Por qué el grabador la rechaza al volver, sin saber. Rige desde la actualización de la noche. Prueba:
+  `test_una_clave_que_ya_anduvo_se_reintenta_enseguida`.
 - **Clave con «#» en el link (1 dic, el dueño: un link con la clave adentro «ni me levanta»; app 1.53.1).** En un link
   RTSP, lo que sigue a un «#» se pierde: con una clave como `Clave.12#` VLC no lo abre y la app decía «el puerto del link
   no es un número». `agent.cameras.fix_rtsp_link` codifica solo el usuario y la clave (`#`→`%23`, también `?`, `/`, `@`
