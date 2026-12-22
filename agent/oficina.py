@@ -86,12 +86,13 @@ PRIVATE_PLAN = "acoso"
 PRIVATE_NOTE = ("Identidad reservada: las caras se tapan antes de guardar o mostrar nada de esta cámara (fotos, clips, "
                 "la imagen y el vivo). No se baja su grabación y el clip es siempre el que arma la máquina.")
 # (operador = «entrenador» por dentro). Vendedor (2 dic): en la app solo «En vivo» y «Reportes» (métricas y PDF) de
-# todos los clientes, sin tocar nada
-ROLE_NAMES = {"admin": "Administrador", "entrenador": "Operador", "vendedor": "Vendedor", "cliente": "Cliente"}
-ROLE_ORDER = {"admin": 0, "entrenador": 1, "vendedor": 2, "cliente": 3}
+# todos los clientes, sin tocar nada. Revisor (22 dic): en la app solo «Alertas» (mira el clip y dice qué fue)
+ROLE_NAMES = {"admin": "Administrador", "entrenador": "Operador", "revisor": "Revisor de alertas",
+              "vendedor": "Vendedor", "cliente": "Cliente"}
+ROLE_ORDER = {"admin": 0, "entrenador": 1, "revisor": 2, "vendedor": 3, "cliente": 4}
 # filtro de «Administración» → Usuarios
-USER_FILTERS = (("", "Todos"), ("admin", "Administradores"), ("entrenador", "Operadores"), ("vendedor", "Vendedores"),
-                ("cliente", "Clientes"))
+USER_FILTERS = (("", "Todos"), ("admin", "Administradores"), ("entrenador", "Operadores"), ("revisor", "Revisores"),
+                ("vendedor", "Vendedores"), ("cliente", "Clientes"))
 PASSWORD_NOTE = ("La clave de nadie se puede ver: el sistema no la guarda, solo una huella para comprobarla. Si se la "
                  "olvidó, tocá «Generar», guardá y pasale la nueva. Vacío = sigue con la que tiene.")
 # qué cámaras analizan las máquinas (server/pool.py): las elegidas en «Clientes» o todas
@@ -1793,6 +1794,8 @@ class Oficina:
         self.is_admin = (api.user or {}).get("role") == "admin"
         # vendedor (2 dic): en la app solo «En vivo» y «Reportes» (métricas y PDF de cada cliente), sin tocar nada
         self.is_seller = (api.user or {}).get("role") == "vendedor"
+        # revisor (22 dic): en la app solo «Alertas», para decir qué fue cada una
+        self.is_reviewer = (api.user or {}).get("role") == "revisor"
         # «✔ Cliente guardado», «✔ Cámara eliminada»…: lo que el servidor confirmó (`action_message`)
         self.toasts = Toasts(self.tk, ventana.root) if getattr(ventana, "root", None) is not None else None
         hooks = getattr(ventana, "hooks", None)
@@ -1822,6 +1825,8 @@ class Oficina:
         self.notebook = notebook
         if self.is_seller:
             return self._build_seller(notebook)
+        if self.is_reviewer:
+            return self._build_reviewer(notebook)
         self.tab_clients = ttk.Frame(notebook, padding=8)
         self.tab_alerts = ttk.Frame(notebook, padding=8)
         notebook.add(self.tab_clients, text="  Clientes  ")
@@ -1880,6 +1885,25 @@ class Oficina:
             return
         from .identidad import install as install_identity
         self.identity = install_identity(self, notebook)
+
+    # ---------- revisor: solo «Alertas» ----------
+    def _build_reviewer(self, notebook) -> None:
+        """El revisor (22 dic, pedido del dueño: «dos operadores… solamente para evaluar alertas»): la pestaña «Alertas»
+        y nada más. Mira la foto y el clip (con la IA de esta PC) y dice qué fue; no avisa al cliente, no guarda videos y
+        no ve clientes, cámaras ni métricas (el servidor tampoco se lo deja: `REVIEWER_PATHS`)."""
+        self.tab_alerts = self.ttk.Frame(notebook, padding=8)
+        notebook.add(self.tab_alerts, text="  Alertas  ")
+        self._build_alerts()
+        self._build_header(sync=False)
+        self._reviewer_refresh()
+        self.load_alerts()
+
+    def _reviewer_refresh(self) -> None:
+        """Los clientes (el filtro) y las cámaras (las zonas que dibuja el reproductor)."""
+        def done(res):
+            self.clients, self.cameras = res
+            self._fill_alert_filters()
+        self.bg.run(lambda: (self.api.get("/api/clients"), self.api.get("/api/cameras")), done, self._net_fail)
 
     # ---------- vendedor: «Reportes» ----------
     def _build_seller(self, notebook) -> None:
@@ -2179,6 +2203,14 @@ class Oficina:
         alguien revisó una. Se pone al día lo que corresponde sin tocar lo que se está haciendo: sigue elegido el mismo
         cliente, cámara y alerta, y el clip que se está viendo no se corta."""
         if not self.v.open or getattr(self, "is_seller", False):  # (el vendedor no tiene esas pestañas)
+            return
+        if getattr(self, "is_reviewer", False):  # solo tiene «Alertas»
+            if "config" in kinds:
+                self._reviewer_refresh()
+            if "alerts" in kinds:
+                self.load_alerts(remote=True)
+            if "clips" in kinds:
+                self._clips_changed()
             return
         try:
             tab = self.notebook.select()
@@ -4194,18 +4226,20 @@ class Oficina:
         right.pack(side="left", fill="both", expand=True)
         head = ttk.Frame(right)
         head.pack(fill="x")
-        # (arriba a la derecha: abajo, con los botones de «¿Qué fue?», no entraba en 1366 de ancho)
-        ttk.Button(head, text="Avisar al cliente…", style="Primario.TButton", takefocus=False,
-                   command=self.report_dialog).pack(side="right")
-        # el clip a un archivo de esta PC, con lo que vio la IA o tal cual (1 dic, el dueño: «quiero poder descargar los
-        # clips de alertas como video, en mi PC, con los recuadros y seguimiento de IA»)
-        save = ttk.Menubutton(head, text="⬇ Guardar video", takefocus=False)
-        save_menu = tk.Menu(save, tearoff=False)
-        save_menu.add_command(label="Con la IA (recuadros, números, esqueletos y zonas)",
-                              command=lambda: self.save_alert_video(True))
-        save_menu.add_command(label="Original (como lo mandó la máquina)", command=lambda: self.save_alert_video(False))
-        save["menu"] = save_menu
-        save.pack(side="right", padx=(0, 6))
+        if not getattr(self, "is_reviewer", False):  # (el revisor solo dice qué fue)
+            # (arriba a la derecha: abajo, con los botones de «¿Qué fue?», no entraba en 1366 de ancho)
+            ttk.Button(head, text="Avisar al cliente…", style="Primario.TButton", takefocus=False,
+                       command=self.report_dialog).pack(side="right")
+            # el clip a un archivo de esta PC, con lo que vio la IA o tal cual (1 dic, el dueño: «quiero poder descargar
+            # los clips de alertas como video, en mi PC, con los recuadros y seguimiento de IA»)
+            save = ttk.Menubutton(head, text="⬇ Guardar video", takefocus=False)
+            save_menu = tk.Menu(save, tearoff=False)
+            save_menu.add_command(label="Con la IA (recuadros, números, esqueletos y zonas)",
+                                  command=lambda: self.save_alert_video(True))
+            save_menu.add_command(label="Original (como lo mandó la máquina)",
+                                  command=lambda: self.save_alert_video(False))
+            save["menu"] = save_menu
+            save.pack(side="right", padx=(0, 6))
         self.al_title = ttk.Label(head, text="Elegí una alerta", style="Subtitulo.TLabel")
         self.al_title.pack(side="left", anchor="w")
         self.al_desc = ttk.Label(right, text="", style="Suave.TLabel", wraplength=640, justify="left")
@@ -4280,8 +4314,10 @@ class Oficina:
         self._al_shown = None
         todo = self.al_state.get() == "Sin revisar"
         self.al_title.configure(text="No hay alertas sin revisar" if todo else "No hay alertas con ese filtro")
-        self.al_desc.configure(text="Cuando una cámara que se analiza dé una alerta, aparece acá (y cuenta en «Por "
-                                    "revisar» de la lista de clientes)." if todo else
+        self.al_desc.configure(text=("Cuando una cámara que se analiza dé una alerta, aparece acá sola."
+                                     if getattr(self, "is_reviewer", False) else
+                                     "Cuando una cámara que se analiza dé una alerta, aparece acá (y cuenta en «Por "
+                                     "revisar» de la lista de clientes).") if todo else
                                     "Probá con otro cliente o con «Todas» en «Mostrar».")
         player = getattr(self, "player", None)
         if player is not None:

@@ -11,7 +11,8 @@ from sqlalchemy.pool import NullPool
 log = logging.getLogger("vigia.db")
 # vendedor (2 dic): solo mira, en la web, las métricas (con el PDF) y la imagen en vivo con la IA de todos los clientes;
 # no toca nada, no ve alertas ni datos de conexión de las cámaras ni de contacto de los clientes, y no entra a la app
-ROLES = ("admin", "entrenador", "vendedor", "cliente")
+# revisor (22 dic, el dueño: «dos operadores solamente para evaluar alertas»): en la app, solo la pestaña «Alertas»
+ROLES = ("admin", "entrenador", "revisor", "vendedor", "cliente")
 
 
 def utcnow() -> datetime:

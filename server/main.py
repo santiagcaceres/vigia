@@ -63,6 +63,13 @@ MAX_LIVE_FRAME = 512 * 1024  # cuadro en vivo (~30 KB)
 # lo único que puede pedir la PC de un vendedor (en la app solo mira): la lista y el video de «En vivo», su latido y
 # configuración (vacía: no analiza nada) y el link de Hik-Connect para verla
 SELLER_PC_PATHS = re.compile(r"^/api/agent/(catalog|view|watch|status|config|cameras/\d+/stream-url)$")
+# revisor (22 dic): solo evalúa alertas. Lo único que puede pedir su usuario (lo demás, y lo que se agregue después,
+# 403): sus datos, las alertas con su foto y su clip, los nombres de los clientes, las zonas de las cámaras (el
+# reproductor las dibuja) y la app. Y su PC: su latido (por él se entera de que llegó una alerta) y nada de cámaras
+REVIEWER_PATHS = re.compile(r"^/api/(me(/password)?|meta|clients|cameras(/\d+)?|events(/\d+(/(snapshot|clip))?)?"
+                            r"|app/(download|update)|agent/session)$")
+REVIEWER_PC_PATHS = re.compile(r"^/api/agent/(watch|status|config)$")
+REVIEWER_APP = "1.64.0"  # la primera versión de la app que lo conoce (una anterior le mostraría todas las pestañas)
 MAX_EVENTS_PER_HOUR = 120  # alertas de una cámara por hora
 MAX_SUMMARY_ROWS = 60_000  # horas-cámara en /api/metrics y el PDF (≈ 7 cámaras todo un año)
 MAX_EXPORT_ROWS = 20_000  # filas del Excel (≈ 4 MB: el tope de una respuesta de Vercel es 4,5)
@@ -454,12 +461,16 @@ class MetricsIn(BaseModel):
 class UserIn(BaseModel):
     username: str = Field(min_length=3, max_length=80)
     password: str | None = Field(None, min_length=8, max_length=200)
-    role: Literal["admin", "entrenador", "vendedor", "cliente"]
+    role: Literal["admin", "entrenador", "revisor", "vendedor", "cliente"]
     client_id: int | None = None
     active: bool = True
-    # los roles que conoce la app que edita (desde la 1.55.1). Una app más vieja no conoce «vendedor»: al editar a un
-    # vendedor le pondría «Operador» (su lista no lo tiene) y le daría permiso para todo; sin esto, se conserva
+    # los roles que conoce la app que edita (desde la 1.55.1). Una app más vieja no conoce «vendedor» ni «revisor»: al
+    # editar a uno le pondría «Operador» (su lista no lo tiene) y le daría permiso para todo; sin esto, se conserva
     known_roles: list[str] | None = Field(None, max_length=10)
+
+
+class AgentSessionIn(BaseModel):
+    known_roles: list[str] | None = Field(None, max_length=10)  # los roles que conoce esa app (desde la 1.64.0)
 
 
 class PasswordIn(BaseModel):
@@ -1026,6 +1037,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = s.get(User, sess.user_id)
         if not user or not user.active:
             raise HTTPException(401, "Usuario inactivo")
+        if user.role == "revisor" and not REVIEWER_PATHS.match(request.url.path):
+            raise HTTPException(403, "Tu usuario es solo para revisar alertas")
         return user
 
     def require(*roles: str):
@@ -1039,10 +1052,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # crea clientes y configura cámaras. cliente: solo ve lo suyo.
     admin_only = require("admin")
     staff = require("admin", "entrenador")
-    # alertas, sus fotos y clips, y los avisos: el equipo y el cliente (lo suyo); el vendedor no
-    sees_alerts = require("admin", "entrenador", "cliente")
-    # la app de escritorio: el equipo y el vendedor (que en la app solo tiene «En vivo» y «Reportes»)
-    app_users = require("admin", "entrenador", "vendedor")
+    # alertas, sus fotos y clips, y los avisos: el equipo y el cliente (lo suyo); el vendedor no. (El revisor, las
+    # alertas; los avisos no: `REVIEWER_PATHS`)
+    sees_alerts = require("admin", "entrenador", "revisor", "cliente")
+    labels_alerts = require("admin", "entrenador", "revisor")  # dice qué fue cada alerta
+    # la app de escritorio: el equipo, el vendedor (solo «En vivo» y «Reportes») y el revisor (solo «Alertas»)
+    app_users = require("admin", "entrenador", "revisor", "vendedor")
 
     def current_agent(request: Request, x_agent_token: str = Header(...), s=Depends(db)) -> Agent:
         ag = s.query(Agent).filter_by(token_hash=token_hash(x_agent_token)).first()
@@ -1050,8 +1065,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(401, "Token de agente inválido")
         if ag.user_id is not None:  # la PC de un usuario: deja de servir si al usuario lo dieron de baja
             owner = s.get(User, ag.user_id)
-            if owner is None or not owner.active or owner.role not in ("admin", "entrenador", "vendedor"):
+            if owner is None or not owner.active or owner.role not in ("admin", "entrenador", "revisor", "vendedor"):
                 raise HTTPException(401, "Token de agente inválido")
+            if owner.role == "revisor" and not REVIEWER_PC_PATHS.match(request.url.path):
+                raise HTTPException(403, "Tu usuario es solo para revisar alertas")
             # la PC de un vendedor solo mira: la lista de «En vivo», abrir cámaras para verlas y su latido (nada de
             # analizar, subir alertas, imágenes ni métricas, ni ajustar)
             if owner.role == "vendedor" and not SELLER_PC_PATHS.match(request.url.path):
@@ -1531,8 +1548,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # guardada llegó tapada; `faces_ok`: quien la analiza ya las está tapando (lo dice en su estado)
             d.update(private=True, has_preview=bool(c.preview_path and c.preview_path == private_path(preview_file(c))),
                      faces_ok=bool(status and status.get("faces")))
-        if user.role == "vendedor" and status:  # (el motivo de un error puede nombrar la dirección del grabador)
+        if user.role in ("vendedor", "revisor") and status:  # (el motivo de un error puede nombrar la dirección del grabador)
             d["status"] = {k: v for k, v in status.items() if k not in ("error", "reason")}
+        if user.role == "revisor":  # lo que usa el reproductor de «Alertas»: con qué sensibilidad mira la IA de su
+            # PC y si al clip de la máquina lo puede reemplazar el del grabador
+            d.update(detection=camera_detection(c).to_dict(compact=False), nvr_clips=c.nvr_clips,
+                     has_source_url=bool(c.source_url_enc))
         if user.role in ("admin", "entrenador"):  # el equipo: conexión, ajustes y quién la analiza
             prof_rules = camera_profile(c)["rules"]
             d.update(brand=c.brand, host=c.host, username=c.username, has_password=bool(c.password_enc),
@@ -1860,7 +1881,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user.role == "cliente":
             q = q.filter(Client.id == user.client_id)
             return [client_dict(c) for c in q.all()]
-        if user.role == "vendedor":  # nombre, planes y horario; sin contactos, avisos ni conexión
+        if user.role in ("vendedor", "revisor"):  # nombre, planes y horario; sin contactos, avisos ni conexión
             keep = ("id", "name", "timezone", "plans", "hours", "zone_limits", "created_at")
             return [{k: v for k, v in client_dict(c).items() if k in keep} for c in q.all()]
         web = {}
@@ -2257,8 +2278,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.put("/api/users/{uid}")
     def update_user(uid: int, body: UserIn, me_: User = Depends(admin_only), s=Depends(db)) -> dict:
         u = get_or_404(s, User, uid, "Usuario")
-        if u.role == "vendedor" and body.role != "vendedor" and "vendedor" not in (body.known_roles or []):
-            body.role, body.client_id = "vendedor", None  # una app vieja (no conoce el rol): no se lo cambia
+        if u.role in ("vendedor", "revisor") and body.role != u.role and u.role not in (body.known_roles or []):
+            body.role, body.client_id = u.role, None  # una app vieja (no conoce el rol): no se lo cambia
         if u.id == me_.id and (body.role != "admin" or not body.active):
             raise HTTPException(422, "No podés quitarte el rol de administrador ni desactivarte")
         if body.role == "cliente" and not body.client_id:
@@ -2278,6 +2299,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             s.query(SessionToken).filter_by(user_id=u.id).delete()
             s.query(Agent).filter(Agent.user_id == u.id).update({"token_hash": token_hash(new_token())},
                                                                 synchronize_session=False)
+        if demoted and u.role in ("revisor", "vendedor"):  # su PC ya no analiza: suelta las cámaras que tuviera
+            pcs = [a for (a,) in s.query(Agent.id).filter(Agent.user_id == u.id)]
+            if pcs and s.query(Camera).filter(Camera.agent_id.in_(pcs)).update({"agent_id": None},
+                                                                              synchronize_session=False):
+                bump_rev(s)
         s.commit()
         return user_dict(u)
 
@@ -2298,10 +2324,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {**agent_dict(a), "token": token}
 
     @app.post("/api/agent/session")
-    def agent_session(user: User = Depends(app_users), s=Depends(db)) -> dict:
+    def agent_session(body: AgentSessionIn | None = None, user: User = Depends(app_users), s=Depends(db)) -> dict:
         """La app de escritorio, al entrar un administrador o empleado, pide el token de la PC de ese usuario:
         con él analiza y muestra las cámaras que el admin le asignó. Se genera uno nuevo cada vez (si el
         mismo usuario entra en otra PC, la anterior deja de analizar)."""
+        if user.role == "revisor" and "revisor" not in ((body.known_roles if body else None) or []):
+            # una app anterior no conoce el rol: le mostraría todas las pestañas, y todas darían error
+            raise HTTPException(409, f"tu usuario (revisor de alertas) necesita la versión {REVIEWER_APP} de la app o "
+                                     "una más nueva. Entrá a la web con este mismo usuario y descargala de ahí")
         u = s.get(User, user.id)
         a = user_agent(s, u)
         token = new_token()
@@ -3298,11 +3328,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         log.info("Datos de %d cámara(s) a la PC %s de %s (%s, %s): %s", len(cam_ids), ag.id,
                  user.username if user else "-", what, ip, ",".join(map(str, cam_ids[:50])))
 
-    def watcher(s, ag: Agent, seller: bool = False) -> User:
+    def watcher(s, ag: Agent, seller: bool = False, reviewer: bool = False) -> User:
         """La PC de un usuario activo del equipo (admin o empleado): la que abre cámaras a demanda. Con `seller`,
-        también la de un vendedor (solo para mirar)."""
+        también la de un vendedor (solo para mirar); con `reviewer`, la de un revisor (no abre ninguna)."""
         u = s.get(User, ag.user_id) if ag.user_id else None
-        roles = ("admin", "entrenador", "vendedor") if seller else ("admin", "entrenador")
+        roles = ("admin", "entrenador", *(("vendedor",) if seller else ()), *(("revisor",) if reviewer else ()))
         if u is None or not u.active or u.role not in roles:
             raise HTTPException(403, "Solo la app de un usuario del equipo abre cámaras a demanda")
         return u
@@ -3380,9 +3410,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Las cámaras que el usuario tiene abiertas en «En vivo»: las analiza su PC mientras estén abiertas.
         Las que dejó de mirar quedan libres. Las que van a las máquinas de análisis no se tocan. La PC de un vendedor
         no analiza nada (solo suelta lo que tuviera)."""
-        u = watcher(s, ag, seller=True)
+        u = watcher(s, ag, seller=True, reviewer=True)
         locs = locations(s)
-        want = {cid for cid in body.camera_ids if locs.get(cid) == "pcs" and u.role != "vendedor"}
+        want = {cid for cid in body.camera_ids if locs.get(cid) == "pcs" and u.role not in ("vendedor", "revisor")}
         changed = 0
         for c in s.query(Camera).filter(or_(Camera.agent_id == ag.id, Camera.id.in_(want))):
             new = ag.id if c.id in want else None
@@ -4347,7 +4377,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                               user))])[0]
 
     @app.patch("/api/events/{eid}")
-    def label_event(eid: int, body: LabelIn, user: User = Depends(staff), s=Depends(db)) -> dict:
+    def label_event(eid: int, body: LabelIn, user: User = Depends(labels_alerts), s=Depends(db)) -> dict:
         """Etiqueta la alerta y, si lleva el mismo video que otras, a todas (se revisa el video una vez)."""
         e = get_or_404(s, Event, eid, "Evento")
         targets = s.query(Event).filter(Event.clip_group == e.clip_group).all() if e.clip_group else [e]

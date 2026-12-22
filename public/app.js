@@ -20,7 +20,7 @@ const PLAN_KEYS = Object.keys(PLAN_NAMES);  // el orden de siempre (el mismo del
 const PLAN_SHORT = { hurto: "Hurtos", comercio: "Comercio", estacion: "Estación", empleados: "Empleados", gastronomia: "Gastronomía", objetos: "Objetos", violencia: "Violencia/acoso", acoso: "Prevenir acoso" };
 const STATE_NAMES = { escuchando: "Escuchando alarmas", en_linea: "En línea", sin_conexion: "Sin conexión", reconectando: "Reconectando", error: "Error", iniciando: "Iniciando", detenida: "Detenida", fuera_de_horario: "Local cerrado" };
 
-const ROLE_NAMES = { admin: "Administrador", entrenador: "Operador", vendedor: "Vendedor", cliente: "Cliente" };
+const ROLE_NAMES = { admin: "Administrador", entrenador: "Operador", revisor: "Revisor de alertas", vendedor: "Vendedor", cliente: "Cliente" };
 const S = { me: null, clients: [], cameras: [], lastList: [], timers: [] };
 
 // ------------------------------------------------------------------ utilidades
@@ -33,6 +33,8 @@ const pct = (v) => (v == null ? "—" : Math.round(v * 100) + "%");
 const isAdmin = () => S.me && S.me.role === "admin";
 // vendedor (2 dic): mira las métricas (con el PDF) y las cámaras en vivo de todos los clientes; no edita nada ni ve alertas
 const isSeller = () => S.me && S.me.role === "vendedor";
+// los que trabajan solo en la app de escritorio: el operador y el revisor (22 dic: solo evalúa alertas)
+const appOnly = () => S.me && ["entrenador", "revisor"].includes(S.me.role);
 const seesAll = () => isAdmin() || isSeller();  // elige el cliente arriba (el cliente ve solo el suyo)
 const clientName = (id) => (S.clients.find((c) => c.id === id) || {}).name || "—";
 /** Planes que contrató un cliente, en el orden de siempre (null si no está cargado). */
@@ -120,13 +122,13 @@ $("#my-password").addEventListener("click", async () => {
 async function boot() {
   try { S.me = await api("GET", "/api/me", undefined, { noRedirect: true }); } catch (_) { return showLogin(); }
   S.clients = []; S.cameras = []; S._clientsAt = S._camsAt = 0; S.lastList = [];  // (otro usuario en la misma pestaña)
-  if (S.me.role !== "entrenador") await loadClients(true);
+  if (!appOnly()) await loadClients(true);
   $("#login").classList.add("hidden");
   $("#app").classList.remove("hidden");
   $("#user-name").textContent = `${S.me.username} · ${ROLE_NAMES[S.me.role] || S.me.role}`;
   // Los clientes ven su local; los administradores, las métricas de todos (con el PDF); los operadores trabajan solo en
   // la app de escritorio.
-  const links = S.me.role === "entrenador" ? []
+  const links = appOnly() ? []
     : isAdmin() ? [["#/metricas", "Métricas"]]
     : isSeller() ? [["#/metricas", "Métricas"], ["#/camaras", "Cámaras en vivo"]]
     : [["#/resumen", "Resumen"], ["#/alertas", "Alertas"], ["#/avisos", "Incidentes"], ["#/camaras", "Cámaras"]];
@@ -141,7 +143,7 @@ async function route() {
   const old = $("#view"), v = old.cloneNode(false); // nodo nuevo: descarta listeners de la vista anterior
   old.replaceWith(v);
   window.scrollTo(0, 0);
-  if (S.me.role === "entrenador") return appOnlyView(v);
+  if (appOnly()) return appOnlyView(v);
   const h = location.hash || (seesAll() ? "#/metricas" : "#/resumen");
   const section = isAdmin() ? "#/metricas" : h.startsWith("#/evento") ? "#/alertas" : h.startsWith("#/camara/") ? "#/camaras" : h;
   $$("#nav a").forEach((a) => a.classList.toggle("active", section.startsWith(a.getAttribute("href"))));
@@ -169,7 +171,7 @@ function appOnlyView(v) {
   $("#nav").innerHTML = "";
   v.innerHTML = `<div class="panel" style="max-width:640px;margin:40px auto">
       <h1>Usá la app de escritorio</h1>
-      <p>Todo el trabajo del equipo (clientes, cámaras, zonas, revisar y etiquetar alertas, avisos a los clientes y el entrenamiento de la IA) se hace en la <b>app de escritorio de Analítica Crítica</b>. La web quedó para que los clientes vean su local.</p>
+      <p>${S.me.role === "revisor" ? "Las alertas se revisan" : "Todo el trabajo del equipo (clientes, cámaras, zonas, revisar y etiquetar alertas, avisos a los clientes y el entrenamiento de la IA) se hace"} en la <b>app de escritorio de Analítica Crítica</b>. La web quedó para que los clientes vean su local.</p>
       <p>${APP_BUTTON}</p>
       <p class="muted">Windows: descomprimila y abrí el programa (la primera vez se renombra solo a «Analítica Crítica.exe»). Mac: descomprimila, arrastrá «Analítica Crítica» a Aplicaciones y la primera vez abrila con clic derecho → «Abrir» (si macOS no la deja, en Configuración del Sistema → Privacidad y seguridad → «Abrir igual»). Entrá con este mismo usuario. Después se actualiza sola con «Buscar actualización».</p>
     </div>`;

@@ -2860,6 +2860,16 @@ datos pero ya no se ofrecen).
   «Vendedor» (app 1.55.1 o más). Una app vieja no conoce el rol: al editar a un vendedor le pondría «Operador»; el
   servidor lo conserva salvo que el pedido traiga `known_roles` con «vendedor». Usuario creado: `JorgeA` (id 23; la
   clave la tiene el dueño). Prueba: `tests/test_vendedor.py`.
+- **revisor** (22 dic, el dueño: «dos operadores… solamente para evaluar alertas»; app 1.64.0; en la app «Revisor de
+  alertas»): solo la pestaña **«Alertas»** (`Oficina._build_reviewer`): la foto, el clip con la IA de su PC y «¿Qué
+  fue?» (teclas 1 a 4), de todos los clientes. Sin «Avisar al cliente…», «⬇ Guardar video», «En vivo», clientes,
+  cámaras ni métricas. El servidor le niega **todo salvo una lista** (`REVIEWER_PATHS`, `REVIEWER_PC_PATHS` en
+  server/main.py: lo que se agregue después queda negado solo; una prueba recorre todos los pedidos). Su PC solo late
+  (`Agent(only_alerts=True)`: no pide la lista de cámaras). Una app anterior a la 1.64.0 no le abre: `POST
+  /api/agent/session` pide `known_roles` con «revisor» (si no, 409 «necesita la versión 1.64.0»); y una app anterior que
+  edita a un revisor no le cambia el rol. Usuarios creados: `Operador 1` y `Operador 2` (con el espacio; las claves las
+  tiene el dueño). Dos revisores a la vez ven la misma lista: conviene repartirse los clientes con el filtro «Cliente».
+  Prueba: `tests/test_revisor.py`.
 - **cliente**: el dueño del comercio, solo ve lo suyo.
 
 ### Flujo de aviso al cliente (clave del producto)

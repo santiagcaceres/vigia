@@ -92,8 +92,9 @@ class Agent:
                  process_imports: bool = True, alarm_workers: int = 2, window: "bool | Ventana" = False,
                  relogin: "Callable[[str | None], str | None] | None" = None, pc_name: str = "",
                  machine: dict | None = None, on_demand: bool = False,
-                 beat: "Callable[[int], dict] | None" = None):
+                 beat: "Callable[[int], dict] | None" = None, only_alerts: bool = False):
         self.client = ServerClient(server, token, verify=verify)
+        self.only_alerts = only_alerts  # la app de un revisor: sin «En vivo» (no se pide la lista de cámaras)
         self.server = server
         # máquina de análisis (servidor): {"capacity": .., "instance_id": ..}; se informa con cada estado
         self.machine = machine
@@ -457,7 +458,7 @@ class Agent:
         res = None
         if "catalog" in self._jobs:
             res = self._call("catalog", None)
-        elif now - self._catalog_at >= CATALOG_EVERY_SECONDS:
+        elif now - self._catalog_at >= CATALOG_EVERY_SECONDS and not self.only_alerts:
             self._catalog_at = now
             res = self._call("catalog", self.client.catalog)
         if res is not None:
@@ -1269,7 +1270,7 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
     """La app de escritorio: inicio de sesión de usuario (administrador o empleado), pestañas de gestión y
     el análisis de las cámaras que el admin le asignó a ese usuario (pestaña «En vivo»). No hay que elegir
     ni vincular PCs: la PC de cada usuario se crea sola en el servidor."""
-    from .oficina import Api, ApiError, Oficina
+    from .oficina import ROLE_NAMES, Api, ApiError, Oficina
 
     global _instance_lock
     _instance_lock = single_instance(data_dir)
@@ -1303,7 +1304,7 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
         arranque.aviso("Conectando con el servidor…", 86)
         api.set_token(saved["VIGIA_SESSION"])
         try:
-            logged = api.me().get("role") in ("admin", "entrenador", "vendedor")
+            logged = api.me().get("role") in ("admin", "entrenador", "revisor", "vendedor")
         except ApiError:
             logged = False
     if not logged:
@@ -1322,7 +1323,8 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
 
     # la PC de este usuario: analiza y muestra las cámaras que el admin le asignó
     try:
-        session = api.post("/api/agent/session")
+        # (`known_roles`: el servidor no le da sesión a un rol que esta app no conoce: le mostraría todas las pestañas)
+        session = api.post("/api/agent/session", {"known_roles": list(ROLE_NAMES)})
     except ApiError as exc:
         arranque.cerrar()
         ventana.messagebox.showerror(NOMBRE, f"No se pudo preparar el análisis de cámaras: {exc}")
@@ -1330,11 +1332,14 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
     user = api.user or {}
     # vendedor (2 dic): en la app solo «En vivo» (mirar, también con la IA de esta PC) y «Reportes» (métricas y PDF)
     seller = user.get("role") == "vendedor"
-    rol = {"admin": "administrador", "vendedor": "vendedor"}.get(user.get("role"), "operador")
+    # revisor (22 dic): solo la pestaña «Alertas» (sin «En vivo»)
+    reviewer = user.get("role") == "revisor"
+    rol = {"admin": "administrador", "vendedor": "vendedor", "revisor": "revisor de alertas"}.get(user.get("role"),
+                                                                                                 "operador")
     title = f"{user.get('username')} ({rol})"
     ventana.on_logout = logout
     arranque.aviso("Preparando las pestañas…", 93)
-    ventana.build_main(title, analyze=True, on_demand=True, seller=seller)
+    ventana.build_main(title, analyze=not reviewer, on_demand=True, seller=seller)
     holder: dict = {}
 
     def reopen() -> None:
@@ -1351,16 +1356,18 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
 
     def relogin(_error: str | None) -> str | None:
         """El servidor rechazó el token de esta PC (el mismo usuario entró en otra PC): volver a entrar."""
-        ventana.messagebox.showwarning(NOMBRE, "Tu usuario entró en otra PC, así que esta dejó de analizar "
-                                               "las cámaras. Entrá de nuevo para retomarlas acá.")
+        ventana.messagebox.showwarning(NOMBRE, "Tu usuario entró en otra PC. Entrá de nuevo para seguir en esta."
+                                       if reviewer else
+                                       "Tu usuario entró en otra PC, así que esta dejó de analizar "
+                                       "las cámaras. Entrá de nuevo para retomarlas acá.")
         logout()
         return None
 
     agent = Agent(a.server, session["token"], data_dir, a.model, verify=verify,
-                  process_imports=not a.no_imports and not seller,
+                  process_imports=not a.no_imports and not seller and not reviewer,
                   alarm_workers=max(1, a.alarm_workers), window=ventana, relogin=relogin,
                   pc_name=f"PC de {user.get('username')}", on_demand=True,
-                  beat=lambda cid: api.post(f"/api/cameras/{cid}/live"))
+                  beat=lambda cid: api.post(f"/api/cameras/{cid}/live"), only_alerts=reviewer)
     holder["agent"] = agent
     agent.on_remote_change = oficina.remote_changed  # lo que cambian los demás usuarios aparece solo
     signal.signal(signal.SIGTERM, lambda *_: agent.stop())
