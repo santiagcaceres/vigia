@@ -394,16 +394,19 @@ def build_pose(model_path: str | Path | None = None) -> PoseEstimator | None:
 
 
 def draw(img: np.ndarray, kp: np.ndarray | None, color=(0, 255, 255), scale: float = 1.0, min_conf: float = 0.3,
-         hot_wrists: tuple[int, ...] = ()) -> None:
+         hot_wrists: tuple[int, ...] = (), fine: bool = False) -> None:
     """Dibuja el esqueleto (de los hombros para abajo) sobre `img`. `scale`: si la imagen está achicada respecto del
-    cuadro original. Las muñecas en `hot_wrists` (9 izquierda, 10 derecha) van en rojo."""
+    cuadro original. Las muñecas en `hot_wrists` (9 izquierda, 10 derecha) van en rojo. `fine`: líneas de un píxel y sin
+    los puntos (una persona chica: si no, el esqueleto le tapa las manos)."""
     if kp is None:
         return
     pts = [(int(x * scale), int(y * scale), c) for x, y, c in kp]
-    thick = max(1, int(round(img.shape[1] / 640)))
+    thick = 1 if fine else max(1, int(round(img.shape[1] / 640)))
     for a, b in SKELETON:
         if pts[a][2] >= min_conf and pts[b][2] >= min_conf:
             cv2.line(img, pts[a][:2], pts[b][:2], color, thick, cv2.LINE_AA)
+    if fine:
+        return
     for i in (5, 6, 7, 8, 9, 10, 11, 12):
         x, y, c = pts[i]
         if c < min_conf:

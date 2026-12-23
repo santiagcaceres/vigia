@@ -1150,7 +1150,7 @@ class Tuner:
 
 
 # píxeles no cuadrados («1080p lite»): core/imagen.py, lo mismo que usan las máquinas y las alarmas
-from core.imagen import LITE_SIZES, pixel_aspect, square_pixels  # noqa: E402,F401
+from core.imagen import pixel_aspect, square_pixels  # noqa: E402,F401
 
 
 OBJECT_COLOR = (230, 80, 230)  # violeta: lo que ve YOLO además de las personas

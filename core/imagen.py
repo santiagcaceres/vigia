@@ -9,14 +9,23 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-# Muchos videos exportados y transmisiones no lo declaran (el de Góndolas ventana de Minas, 27 oct): se reconocen por
-# el tamaño.
-LITE_SIZES = {(960, 1080), (640, 720), (1280, 1440)}
+# Muchos videos exportados y transmisiones no lo declaran (el de Góndolas ventana de Minas, 27 oct): se reconocen por la
+# proporción. Un 16:9 con la mitad de las columnas queda en 0,89 de ancho/alto (960x1080, 640x720, 1280x1440), y
+# algunos grabadores mandan además las 8 filas de relleno del códec: 960x1088, 0,88. Hasta el 22 dic se miraba una lista
+# de tamaños sin ese: las 12 cámaras de adentro de Cristino se analizaron aplastadas desde el 5 de noviembre, y los
+# clips del grabador de Mayorista (1280x1446) se veían así en la app. Ninguna cámara común da esa proporción: 4:3 es
+# 1,33; las puestas de costado, 0,56 o 0,75.
+LITE_RATIO = (0.87, 0.90)
+
+
+def is_lite(w: float, h: float) -> bool:
+    """¿Es un «1080p lite» (16:9 con píxeles el doble de anchos), por la proporción del cuadro?"""
+    return w >= 320 and h > 0 and LITE_RATIO[0] <= w / h <= LITE_RATIO[1]
 
 
 def pixel_aspect(cap: cv2.VideoCapture) -> float | None:
     """Forma de los píxeles del video (ancho/alto) si no son cuadrados: lo que declara el archivo o, si no lo declara,
-    2,0 en los tamaños «lite»."""
+    2,0 si tiene la proporción de los «lite»."""
     try:
         num, den = cap.get(cv2.CAP_PROP_SAR_NUM), cap.get(cv2.CAP_PROP_SAR_DEN)
         size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
@@ -24,15 +33,13 @@ def pixel_aspect(cap: cv2.VideoCapture) -> float | None:
         return None
     if num > 0 and den > 0 and abs(num / den - 1) > 0.05:
         return num / den
-    if size in LITE_SIZES:
-        return 2.0
-    return None
+    return 2.0 if is_lite(*size) else None
 
 
 def frame_aspect(frame: np.ndarray) -> float | None:
     """Lo mismo mirando solo el tamaño del cuadro (cuando no se tiene el archivo o la transmisión abiertos)."""
     h, w = frame.shape[:2]
-    return 2.0 if (w, h) in LITE_SIZES else None
+    return 2.0 if is_lite(w, h) else None
 
 
 def halving(size: int, new: int) -> int:

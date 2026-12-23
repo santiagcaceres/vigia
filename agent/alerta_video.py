@@ -21,6 +21,10 @@ la opción de ver en el reproductor»).
 - Varias alertas en el mismo video (7 dic, el dueño: «le di normal a esta y abajo me salió el mismo clip repetido»): la
   máquina junta en un clip las alertas que caen mientras se graba y el servidor las manda como una sola, con `group`.
   La barra marca cada momento (`other_moments`) y el cartel y la persona en rojo salen en cada uno.
+- Usándola como un revisor (22 dic): los recuadros parpadeaban (la IA mira 5 cuadros por segundo y a veces pierde a
+  alguien en uno) y con la persona lejos el esqueleto le tapaba las manos. `rec_at` completa y mueve los recuadros entre
+  un cuadro analizado y el siguiente, las personas chicas van con líneas finas, y «Acercar» muestra en un costado a la
+  persona de la alerta ampliada y sin nada dibujado encima (`Zoom`).
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from collections.abc import Callable
 import cv2
 import numpy as np
 
+from core.imagen import frame_aspect, square_pixels
 from core.pose import draw as draw_pose
 
 from .entrenar_ia import FrameReader, ascii_text, fit, fmt_t
@@ -48,7 +53,14 @@ CLIP_PRE, CLIP_LEAD, CLIP_MAX, CLIP_POST = 6.0, 3.0, 180.0, 6.0
 LEAD_IN = 4.0  # al abrir el clip, cuántos segundos antes de la alerta queda
 ALERT_SHOW = 2.0  # el cartel «ALERTA» se ve hasta 2 s antes y después del momento
 STEP_S = 5.0  # «−5 s» / «+5 s» y las flechas
-MAX_DECODE = (960, 540)  # el cuadro se decodifica a lo sumo a este tamaño (después se ajusta al lugar)
+MAX_DECODE = (1280, 720)  # el cuadro se decodifica a lo sumo a este tamaño (después se ajusta al lugar)
+NEAR_S = 0.35  # lo que vio la IA en un cuadro vale hasta 0,35 s antes y después
+BRIDGE_S = 1.2  # a quien la IA perdió de vista menos que esto entre dos cuadros se le completa el recuadro
+SMALL_PERSON = 0.45  # quien ocupa menos que esta parte del alto va con líneas finas (el esqueleto le taparía las manos)
+ZOOM_BEFORE, ZOOM_AFTER = 5.0, 4.0  # «Acercar»: desde 5 s antes de la alerta hasta 4 s después
+ZOOM_SIZE = 0.50  # qué parte del alto ocupa el recuadro ampliado
+ZOOM_BODY = 0.85  # de la persona, de la cabeza a las rodillas: las manos quedan en el medio
+ZOOM_SKIP = 0.60  # quien ya ocupa más que esto se ve bien: no se amplía
 REFINE_WINDOW = 8.0  # se busca a la persona de la alerta hasta 8 s antes y después de lo estimado
 REFINE_IOU = 0.35
 POLL_MS = 40
@@ -228,10 +240,12 @@ def draw_overlay(img: np.ndarray, rec: dict | None, zones: list[dict], alert: st
             hot = alert is not None and pid is not None and pid == alert_pid
             color = RED if hot else GREEN
             x1, y1, x2, y2 = (int(v * k) for v in p["box"][:4])
-            cv2.rectangle(img, (x1, y1), (x2, y2), color, 3 if hot else 2)
+            small = y2 - y1 < SMALL_PERSON * h
+            cv2.rectangle(img, (x1, y1), (x2, y2), color, (2 if hot else 1) if small else (3 if hot else 2))
             if p.get("kp"):
                 try:
-                    draw_pose(img, np.asarray(p["kp"], dtype=np.float32), color if hot else (0, 220, 255), scale=k)
+                    draw_pose(img, np.asarray(p["kp"], dtype=np.float32), color if hot else (0, 220, 255), scale=k,
+                              fine=small)
                 except (ValueError, IndexError):
                     pass
             cv2.putText(img, f"#{pid}", (x1 + 2, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3,
@@ -255,7 +269,7 @@ def draw_overlay(img: np.ndarray, rec: dict | None, zones: list[dict], alert: st
     return img
 
 
-def rec_near(records: list[dict], times: list[float], t: float | None, tol: float = 0.35) -> dict | None:
+def rec_near(records: list[dict], times: list[float], t: float | None, tol: float = NEAR_S) -> dict | None:
     """Lo que vio la IA en el cuadro analizado más cercano a `t` (la IA mira 5 por segundo: a lo sumo a 0,35 s)."""
     if t is None or not times:
         return None
@@ -267,12 +281,103 @@ def rec_near(records: list[dict], times: list[float], t: float | None, tol: floa
     return records[best] if best is not None and abs(times[best] - t) <= tol else None
 
 
+def _between(a: dict, b: dict, f: float) -> dict | None:
+    """La persona entre dos cuadros analizados (`f` de 0 a 1). None si en el medio saltó más de lo que se camina (el
+    seguimiento le dio ese número a otra persona)."""
+    pa, pb = a["box"][:4], b["box"][:4]
+    height = max(pa[3] - pa[1], pb[3] - pb[1], 1.0)
+    if abs((pa[0] + pa[2]) - (pb[0] + pb[2])) / 2 > height or abs((pa[1] + pa[3]) - (pb[1] + pb[3])) / 2 > height:
+        return None
+    ka, kb = a.get("kp"), b.get("kp")
+    kp = (ka if f < 0.5 else kb) or None
+    if ka and kb and len(ka) == len(kb):
+        kp = [[x + (u - x) * f, y + (v - y) * f, min(c, d)] for (x, y, c), (u, v, d) in zip(ka, kb, strict=True)]
+    return {"id": a.get("id"), "box": [x + (y - x) * f for x, y in zip(pa, pb, strict=True)], "kp": kp}
+
+
+def rec_at(records: list[dict], times: list[float], t: float | None) -> dict | None:
+    """Lo que vio la IA en el segundo `t`, sin parpadeos: cada persona, entre el último cuadro en que la vio y el
+    siguiente (hasta `BRIDGE_S` de diferencia), movida a donde estaría en ese momento. Quien aparece o se va se ve como
+    en `rec_near`: hasta 0,35 s antes o después."""
+    near = rec_near(records, times, t)
+    if t is None or not times:
+        return near
+    i = bisect.bisect_right(times, t)
+    before: dict = {}
+    after: dict = {}
+    for j in range(i - 1, -1, -1):
+        if t - times[j] > BRIDGE_S:
+            break
+        for p in records[j].get("people") or []:
+            before.setdefault(p.get("id"), (times[j], p))
+    for j in range(i, len(times)):
+        if times[j] - t > BRIDGE_S:
+            break
+        for p in records[j].get("people") or []:
+            after.setdefault(p.get("id"), (times[j], p))
+    people = []
+    for pid in list(before) + [k for k in after if k not in before]:
+        a, b = before.get(pid), after.get(pid)
+        if a and b and b[0] - a[0] <= BRIDGE_S:
+            mid = _between(a[1], b[1], (t - a[0]) / max(b[0] - a[0], 1e-6))
+            if mid is not None:
+                people.append(mid)
+                continue
+        one = min((x for x in (a, b) if x), key=lambda x: abs(x[0] - t))
+        if abs(one[0] - t) <= NEAR_S:
+            people.append(one[1])
+    if near is None and not people:
+        return None
+    ref = near or records[max(0, min(i - 1, len(records) - 1))]
+    return {**ref, "people": people, "bags": (near or {}).get("bags") or []}
+
+
+class Zoom:
+    """«Acercar»: la persona de la alerta ampliada en un costado, tal cual la mandó la cámara (sin recuadro ni
+    esqueleto), para verle las manos. El encuadre la sigue de a poco: si copiara cada recuadro, temblaría."""
+
+    def __init__(self) -> None:
+        # centro x, centro y (de la cabeza a las rodillas) y alto de la persona, en partes de la imagen
+        self.box: tuple[float, float, float] | None = None
+        self.t: float | None = None
+
+    def follow(self, box, size: tuple[int, int], t: float) -> tuple[float, float, float]:
+        w, h = size
+        new = ((box[0] + box[2]) / 2 / w, (box[1] + (box[3] - box[1]) * ZOOM_BODY / 2) / h, (box[3] - box[1]) / h)
+        jump = self.t is None or self.box is None or not 0 < t - self.t <= 0.5
+        k = 1.0 if jump else min(1.0, (t - self.t) / 0.35)
+        self.box = new if jump else tuple(o + (n - o) * k for o, n in zip(self.box, new, strict=True))
+        self.t = t
+        return self.box
+
+    def paste(self, view: np.ndarray, raw: np.ndarray, box, t: float) -> bool:
+        """Pega en `view` (la imagen ya al tamaño de la ventana) la parte de `raw` (el cuadro limpio) donde está la
+        persona (`box`, en píxeles de `raw`). False si ya se la ve grande o no hay lugar."""
+        h, w = raw.shape[:2]
+        cx, cy, ph = self.follow(box, (w, h), t)
+        vh, vw = view.shape[:2]
+        side = int(vh * ZOOM_SIZE)
+        if ph > ZOOM_SKIP or side < 80 or side > vw * 0.45:
+            return False
+        crop = int(max(ph * h * ZOOM_BODY, h * 0.12))
+        crop = min(crop, w, h)
+        x = int(min(max(cx * w - crop / 2, 0), w - crop))
+        y = int(min(max(cy * h - crop / 2, 0), h - crop))
+        img = cv2.resize(raw[y:y + crop, x:x + crop], (side, side),
+                         interpolation=cv2.INTER_CUBIC if crop < side else cv2.INTER_AREA)
+        # en el costado donde no está la persona, abajo del cartel de la alerta
+        x0, y0 = (vw - side - 8 if cx < 0.5 else 8), 34
+        cv2.rectangle(view, (x0 - 2, y0 - 2), (x0 + side + 1, y0 + side + 1), WHITE, 2)
+        view[y0:y0 + side, x0:x0 + side] = img
+        return True
+
+
 def annotate(img: np.ndarray, t: float, records: list[dict], times: list[float], zones: list[dict],
              alert_text: str | None, offset: float | None, exact: bool, event: dict | None,
              others: list[tuple[float, dict, str]] | None = None) -> np.ndarray:
     """El cuadro del segundo `t` del clip con lo que vio la IA (lo mismo en el reproductor y en el video guardado).
     `others`: las otras alertas del mismo video (`other_moments`): cerca de cada una, su cartel y su persona."""
-    rec = rec_near(records, times, t)
+    rec = rec_at(records, times, t)
     near = offset is not None and abs(t - offset) <= ALERT_SHOW
     at = offset
     if not near and others:
@@ -338,7 +443,7 @@ def export_video(src: str, out: str, records: list[dict], zones: list[dict], ale
     medias. Devuelve {"frames", "seconds", "codec", "size"}."""
     from pathlib import Path
 
-    from core.imagen import pixel_aspect, square_pixels
+    from core.imagen import pixel_aspect
 
     from .grabacion import open_writer
     from .worker import MediaClock
@@ -495,8 +600,14 @@ class AlertPlayer:
         self.bar.c.pack(side="left", fill="x", expand=True)
         self.time_lbl = ttk.Label(ctl, text="", width=13, anchor="e")
         self.time_lbl.pack(side="left", padx=(6, 0))
-        self.status = ttk.Label(self.frame, text="", style="Suave.TLabel")
-        self.status.pack(anchor="w", pady=(2, 0))
+        foot = ttk.Frame(self.frame)
+        foot.pack(fill="x", pady=(2, 0))
+        self.zoom_on = tk.BooleanVar(master=self.root, value=True)
+        self.zoom = Zoom()
+        ttk.Checkbutton(foot, text="Acercar a la persona", variable=self.zoom_on, takefocus=False,
+                        command=self._show).pack(side="right", padx=(8, 0))
+        self.status = ttk.Label(foot, text="", style="Suave.TLabel")
+        self.status.pack(side="left", anchor="w")
         self._cache: OrderedDict = OrderedDict()
         self._q: queue.Queue = queue.Queue()
         self._job = None
@@ -538,6 +649,7 @@ class AlertPlayer:
         self._last = time.monotonic()
         self._photo = None
         self.shown: np.ndarray | None = None
+        self.zoomed = False  # se ve el recuadro de «Acercar»
         self.saving = False
         # «⬇ Guardar video» con la IA pedido mientras la IA todavía analiza: (destino, al terminar, si falla)
         self.pending_save: tuple[str, Callable, Callable] | None = None
@@ -582,7 +694,8 @@ class AlertPlayer:
     def show_photo(self, img: np.ndarray) -> None:
         """La foto de la alerta (hasta que se ve el clip)."""
         if self.base_t is None:
-            self.base = img
+            sar = frame_aspect(img)  # (las fotos de antes del 22 dic de cámaras «1080p lite»: aplastadas)
+            self.base = square_pixels(img, sar) if sar else img
             self._show()
 
     def failed(self, why: str) -> None:
@@ -821,8 +934,27 @@ class AlertPlayer:
             self.missing = missing
             self._update_status()
 
-    def _rec_at(self, t: float | None) -> dict | None:
-        return rec_near(self.records, self.times, t)
+    def _zoom_box(self) -> tuple | None:
+        """Dónde está la persona de la alerta en el cuadro que se ve (en píxeles de ese cuadro), para «Acercar»: la que
+        reconoció la IA de esta PC o, cerca del momento, donde la marcó la máquina. None = no hay a quién acercar."""
+        if not self.zoom_on.get() or self.base is None or self.base_t is None or self.event is None:
+            return None
+        moments = [(self.offset, self.event)] if self.offset is not None and self.exact else []
+        moments += [(off, m) for off, m, _text in self.others]
+        moments = [m for m in moments if -ZOOM_BEFORE <= self.base_t - m[0] <= ZOOM_AFTER]
+        if not moments:
+            return None
+        at, event = min(moments, key=lambda m: abs(self.base_t - m[0]))
+        h, w = self.base.shape[:2]
+        pid, looked = alert_person(self.records, self.times, at, event)
+        if pid is not None:
+            rec = rec_at(self.records, self.times, self.base_t) or {}
+            k = w / float(rec.get("w") or w)
+            return next((tuple(v * k for v in p["box"][:4]) for p in rec.get("people") or [] if p.get("id") == pid),
+                        None)
+        if looked or abs(self.base_t - at) > 1.0:
+            return None
+        return _scaled_bbox(event.get("bbox"), event.get("frame_size"), {"w": w, "h": h})
 
     def _show(self) -> None:
         """Dibuja el cuadro (o la foto) con lo que vio la IA, al tamaño del lugar."""
@@ -837,6 +969,8 @@ class AlertPlayer:
         ih, iw = img.shape[:2]
         _k, dw, dh = fit(iw, ih, w - 4, h - 4)
         img = cv2.resize(img, (dw, dh), interpolation=cv2.INTER_AREA if dw < iw else cv2.INTER_LINEAR)
+        box = self._zoom_box()
+        self.zoomed = box is not None and self.zoom.paste(img, self.base, box, self.base_t)
         ok, ppm = cv2.imencode(".ppm", img)
         if ok:
             self._photo = self.tk.PhotoImage(data=ppm.tobytes())
@@ -853,9 +987,9 @@ class AlertPlayer:
         if self.ai_error:
             text = f"Sin la IA: {self.ai_error}. Se ve el video solo."
         elif self.ai_done:
-            text = "Con la IA de esta PC (personas, postura, bolsos y zonas; no guarda nada)."
+            text = "Con la IA de esta PC."
         else:
-            text = "Analizando el clip con la IA de esta PC… (lo ya analizado se ve con recuadros)"
+            text = "Analizando con la IA de esta PC…"
         if self.offset is not None and self.others:
             text += f"  ·  {1 + len(self.others)} alertas en este video."
         elif self.offset is not None:

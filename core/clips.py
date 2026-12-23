@@ -15,6 +15,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .imagen import LITE_RATIO
+
 log = logging.getLogger("vigia.clips")
 # hasta el último «@» antes del host (una clave con «@» sin codificar, como «Abc@2024», no queda a la vista)
 _CREDENTIALS = re.compile(r"(\w+://)[^/\s]*@")
@@ -336,6 +338,18 @@ def _whole_gpu() -> bool:
     return mode in ("placa", "gpu", "si", "sí") and time.monotonic() >= _whole["off_until"]
 
 
+def scale_size(max_width: int) -> tuple[str, str]:
+    """Ancho y alto del clip para ffmpeg: a lo sumo `max_width` de ancho, y los «1080p lite» (960x1088 con píxeles el
+    doble de anchos, core/imagen.py) ya con la forma con que se ven en el grabador. Si no, el navegador y la app los
+    muestran aplastados: el archivo casi nunca dice que los píxeles no son cuadrados."""
+    lite = f"between(iw/ih,{LITE_RATIO[0]},{LITE_RATIO[1]})"
+    return (f"if({lite},min({max_width},2*iw),min({max_width},iw))", f"if({lite},2*trunc(ow*ih/(4*iw)),-2)")
+
+
+# (después de darle su forma a un «lite», ffmpeg anota los píxeles a la mitad: se deja en cuadrados. Los demás, igual)
+SQUARE_SAR = "setsar='if(between(sar,0.45,0.55),1,sar)'"
+
+
 def transcode_args(src: str, dst: str, mode: str, max_width: int = 1280, extra_input: list[str] | None = None,
                    duration: float | None = None) -> list[str]:
     """Los argumentos de ffmpeg para pasar `src` a un MP4 H.264 de a lo sumo `max_width` de ancho. `mode`: «entera»
@@ -347,10 +361,11 @@ def transcode_args(src: str, dst: str, mode: str, max_width: int = 1280, extra_i
     if duration:
         args += ["-t", f"{duration:.2f}"]
     threads = ["-threads", str(FFMPEG_THREADS), "-filter_threads", str(FFMPEG_THREADS)] if FFMPEG_THREADS > 0 else []
+    w, h = scale_size(max_width)
     if mode == "entera":  # (sin «-pix_fmt»: los cuadros siguen en la placa y NVENC los toma así)
-        return args + ["-an", "-vf", f"scale_cuda=w='min({max_width},iw)':h=-2"] + threads + NVENC_ARGS + [
+        return args + ["-an", "-vf", f"scale_cuda=w='{w}':h='{h}',{SQUARE_SAR}"] + threads + NVENC_ARGS + [
             "-movflags", "+faststart", str(dst)]
-    return args + ["-an", "-vf", f"scale='min({max_width},iw)':-2"] + threads + (NVENC_ARGS if gpu else X264_ARGS) + [
+    return args + ["-an", "-vf", f"scale=w='{w}':h='{h}',{SQUARE_SAR}"] + threads + (NVENC_ARGS if gpu else X264_ARGS) + [
         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst)]
 
 

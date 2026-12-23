@@ -425,6 +425,36 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   Mac de GitHub (arma, la autoprueba pasa, la firma ad-hoc es válida); **nunca en una Mac de verdad**: lo que falta ver
   ahí es la ventana con el mouse y el trackpad, «Ver con la IA», el reproductor y la actualización. Intel: no (habría
   que sumar otro armado). Pruebas: `tests/test_actualizar.py`.
+- **La app usada como un revisor, y las cámaras que se analizaban aplastadas (22 dic, el dueño: «quiero que uses la app
+  y mires las alertas y cómo llega el video, como si fueras una persona normal»; app 1.65.0).** La sesión abrió la app en
+  Xvfb contra producción con el usuario `Operador 2`, con el mouse, sin etiquetar nada (la sesión quedó cerrada y los
+  clips bajados, borrados). Lo que se encontró y se arregló:
+  - **Cristino, 12 cámaras: imagen aplastada desde el 5 nov.** Mandan 960x1088 («1080p lite» con las 8 filas de relleno
+    del códec) sin decir que los píxeles son 2:1, y `core/imagen.py` los reconocía por una lista de tamaños que no
+    tenía ese (`LITE_SIZES`). La máquina las analizaba así (`frame_size` [960, 1088] en 562 alertas) y el clip se veía
+    igual. Ahora se reconocen por la proporción (`is_lite`: ancho/alto entre 0,87 y 0,90; ninguna cámara común la da).
+    **Medido con dos clips de «agraciada 3», 80 cuadros cada uno:** personas vistas por el detector 58 → 169 y 60 → 80;
+    confianza 0,64 → 0,78 y 0,65 → 0,81; postura 0,86 → 0,89 y 0,79 → 0,92. Esas cámaras van a ver más gente y pueden
+    dar **más** alertas desde que la máquina se actualice; lo medido antes ahí (alertas, conteos) quedó corto.
+  - **El clip del grabador de un «lite» sale ya en 16:9** (`core.clips.scale_size`): los de Mayorista (1280x1446) y
+    Cristino se veían aplastados en la app, en la web y en el aviso al cliente aunque la máquina los analizara bien.
+    La app 1.65.0 endereza también los clips y las fotos de antes; la web, solo los nuevos.
+  - **Recuadros que parpadeaban** (`alerta_video.rec_at`): la IA mira 5 cuadros por segundo y a veces pierde a alguien
+    en uno. Se completa a quien se vio hasta 1,2 s antes y después, y el recuadro y el esqueleto van a donde estaría la
+    persona en ese cuadro. En un clip del bazar, a la vista sin recuadro 29 % del tiempo → 6 %.
+  - **El esqueleto tapaba las manos** de quien está lejos: con menos del 45 % del alto, líneas de un píxel y sin puntos.
+    Y **«Acercar a la persona»** (casilla abajo a la derecha del video, prendida): de 5 s antes a 4 s después de la
+    alerta, la persona ampliada de la cabeza a las rodillas en el costado libre, sin nada dibujado encima (`Zoom`). No
+    sale en «⬇ Guardar video».
+  - La lista: nombres de cliente y tipo enteros en 1366 («Mano en la ropa», `TYPE_SHORT`) y el texto de la alerta usa
+    todo el ancho.
+  - **Cómo llega el video** (22 dic, desde las 05:00): 280 alertas, las 280 con clip (181 del grabador, 99 de la
+    máquina); en la ventana corre a 13-16 imágenes por segundo; la foto sale al medio segundo y el clip al segundo.
+    Ninguna marcada hurto ni sospechosa.
+  - **Quedó sin tocar:** las cámaras del Bazar mandan la segunda calidad en 640x480 y la principal en 1280x720: en el
+    clip de la máquina la gente se ve un 25 % más angosta (se arregla en el grabador: segunda calidad 640x360). En
+    «Caja 04» de Auto servis, la IA toma por persona a la del cartel de una publicidad (no da alertas: no se mueve).
+  - Pruebas: `tests/test_como_un_revisor.py`.
 - **Clips fluidos: el video de cada alerta con todos los cuadros de la cámara (21 dic, el dueño: «para todos los
   modelos, si tenés que hacer esperar 10 segundos, 15, 20 o algo así para que funcionen mejor los videos, más fluidos, y
   en caso de acoso que se vean pixeladas las caras, hacelo; el pixeleo de cara solo en acoso o en el modo que ya

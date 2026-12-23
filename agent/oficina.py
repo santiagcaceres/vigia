@@ -260,6 +260,9 @@ TYPE_NAMES = {"salida_sin_pago": "Salida sin pago", "merodeo": "Merodeo", "zona_
               "agresion": "Posible violencia o acoso", "caida": "Persona en el piso",
               "intimidacion": "Posible intimidación",  # plan «Prevenir acoso» (21 dic)
               **GESTURE_NAMES}  # gestos de ocultamiento (postura): «Mano al bolsillo», «Mano dentro de la ropa»…
+# en la lista de «Alertas» (22 dic: «Mano dentro de la ropa» quedaba cortado en «Mano dentro de»)
+TYPE_SHORT = {**TYPE_NAMES, "mano_ropa": "Mano en la ropa", "hurto_ia": "Hurto (IA)", "agresion": "Violencia/acoso",
+              "intimidacion": "Intimidación", "alarma_dvr": "Alarma grabador"}
 LABEL_NAMES = {"hurto": "Hurto", "sospechoso": "Sospechoso", "normal": "Normal", "falso_positivo": "Falsa alarma"}
 LABEL_KEYS = {"1": "hurto", "2": "sospechoso", "3": "normal", "4": "falso_positivo"}
 # en una agresión o una caída (plan «Violencia y acoso») la etiqueta «hurto» quiere decir «pasó de verdad»
@@ -4216,8 +4219,10 @@ class Oficina:
         body.pack(fill="both", expand=True, pady=(8, 0))
         self.al_tree = ttk.Treeview(body, columns=("fecha", "cliente", "camara", "tipo", "etiqueta"), show="headings",
                                     selectmode="browse")
-        for col, txt, w in (("fecha", "Fecha", 95), ("cliente", "Cliente", 130), ("camara", "Cámara", 120),
-                            ("tipo", "Tipo", 120), ("etiqueta", "Etiqueta", 100)):
+        # (en una pantalla más ancha que la de una notebook, más lugar para los nombres)
+        more = min(60, max(0, f.winfo_screenwidth() - 1366) // 8)
+        for col, txt, w in (("fecha", "Fecha", 92), ("cliente", "Cliente", 142 + more), ("camara", "Cámara", 118 + more),
+                            ("tipo", "Tipo", 122), ("etiqueta", "Etiqueta", 92)):
             self.al_tree.heading(col, text=txt, anchor="w")
             self.al_tree.column(col, width=w)
         self.al_tree.pack(side="left", fill="y")
@@ -4244,6 +4249,8 @@ class Oficina:
         self.al_title.pack(side="left", anchor="w")
         self.al_desc = ttk.Label(right, text="", style="Suave.TLabel", wraplength=640, justify="left")
         self.al_desc.pack(anchor="w")
+        # (todo el ancho que haya: con 640 fijos el texto iba en 3 o 4 renglones y achicaba el video)
+        right.bind("<Configure>", lambda ev: self.al_desc.configure(wraplength=max(420, ev.width - 20)), add="+")
         # el reproductor, con lo que ve la IA de esta PC y una barra con el momento de la alerta (11 nov, el dueño:
         # «que se muestre con la IA… una barra para ver por dónde va y dónde sería el hurto… iniciar y pausar…
         # sacá la opción de ver en el reproductor»): agent/alerta_video.py
@@ -4285,7 +4292,7 @@ class Oficina:
             for e in self.alerts:
                 self.al_tree.insert("", "end", iid=str(e["id"]), values=(
                     fmt_date(e["occurred_at"]), e.get("client_name") or "", e.get("camera_name") or "",
-                    TYPE_NAMES.get(e["type"], e["type"]), label_name(e.get("label"), e["type"])))
+                    TYPE_SHORT.get(e["type"], e["type"]), label_name(e.get("label"), e["type"])))
             self.al_count.configure(text=f"{res['total']} en total")
             goto, self._al_goto = getattr(self, "_al_goto", None), None
             if goto and self.al_tree.exists(goto):  # la que se abrió desde «Inicio»
