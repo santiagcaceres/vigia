@@ -425,6 +425,16 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   Mac de GitHub (arma, la autoprueba pasa, la firma ad-hoc es válida); **nunca en una Mac de verdad**: lo que falta ver
   ahí es la ventana con el mouse y el trackpad, «Ver con la IA», el reproductor y la actualización. Intel: no (habría
   que sumar otro armado). Pruebas: `tests/test_actualizar.py`.
+- **Guía corta para el técnico, por marca (26 dic, el dueño: «haceme un pdf para los técnicos, para Hik; el objetivo es
+  que las cámaras se vean por VLC en otra red, así se ve en la app»):** `docs/conectar-camaras-hikvision.html` + `.pdf`
+  (3 páginas; la de Dahua, `docs/conectar-camaras-dahua.*`, es de noviembre y sigue con el orden anterior). Arriba, el
+  objetivo: cada cámara vista en VLC desde un celular con datos móviles; si se ve ahí, se ve en la app. Después: cómo
+  se arma el enlace, la prueba (A adentro con la IP del grabador y el 554; B desde afuera, la que vale), qué dejar en
+  el grabador, qué abrir en el router (con el caso de dos routers o un repetidor wifi: el grabador queda en otra red),
+  «si no se ve: qué revisar» (puerto, IP pública que no da el proveedor, clave con símbolos y bloqueo por intentos,
+  H.265 o cifrado, número de cámara, `Test-NetConnection`) y la lista de «antes de irse». Los datos de los ejemplos
+  son inventados. Los nombres de los menús no se verificaron en todos los modelos. Rehacer el PDF: Node con Playwright
+  (`page.pdf` A4, `printBackground`, `preferCSSPageSize`).
 - **«Caen alertas como agua» y la app que «saca del programa» (24 dic, Nico revisando solo; el dueño: «muchas alertas y
   la app se tranca, ¿a qué se puede deber? Solucionalo»; contestado recién el 26 dic; app 1.65.1).**
   - **De dónde salieron las alertas.** 21 dic 351 · 22 dic 439 · 23 dic 816 · **24 dic 1.139** · 25 dic 464 (feriado).
