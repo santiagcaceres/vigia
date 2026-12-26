@@ -441,10 +441,15 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     - **Cristino pasó de ~20 por día a ~300**: desde las 04:30 del 24 sus cámaras se analizan con la forma correcta (el
       arreglo del 22-23 dic) y ven a la gente que antes se perdía. Del 24 al 26: «agraciada 3» (258) 332, «Caja
       agraciada» (167) 183, «Canal 3» (170) 154, «gondolas» (143) 76, «Heladera» (169) 45. Casi todas «normal» (5
-      dudosas o reales). «Caja agraciada» mira la caja y no tiene zona «Caja»; «agraciada 3» mira al empleado del
-      mostrador y no tiene zona «Personal».
+      dudosas o reales).
     - **Cámaras puestas a analizar sin ajustar:** Almacén Sol y Luz «Camara 9» (142), 144 alertas el 24 (ninguna
       real); Bazar «J8» (282), 123 en 3 días.
+    - **Lo que tienen en común las cinco que más dieron: una sola zona «Góndola» («góndola_1») que tapa casi toda la
+      imagen** (medido el 26 dic con el polígono guardado): «Caja agraciada» 90 % (y su zona «Caja», 14 %, adentro),
+      «Canal 3» 82 %, «Camara 9» 76 %, «agraciada 3» 69 % (sin zona «Personal»), «J8» 65 %. Con eso la regla del 21
+      dic («los gestos avisan solo dentro de una góndola marcada») no filtra nada: cualquiera que se toque el bolsillo
+      en cualquier lugar está «en la góndola». El arreglo es marcar la góndola sobre el piso, frente al estante (el
+      plan del 21 dic), no tocar el código.
     - El 24 dic, además, es el día de más gente del año (Farmacia 143 al mediodía contra 87 el día anterior).
     - **No se le tocó nada a ninguna cámara** (apagar gestos o cambiar zonas es decisión del dueño: se le preguntó).
   - **El cierre de la app: no se sabe la causa.** Lo que se vio: Nico marcó 308 alertas en 10 minutos (una por segundo)
