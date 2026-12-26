@@ -40,7 +40,7 @@ from core.schedule import DEFAULT_MARGIN_MIN, normalize_hours
 from core.scorer import FEATURE_NAMES, LABELS
 
 from . import hikconnect, hpp, nube, objetos, pool, probe, training, vigilante
-from .db import (ROLES, Agent, Alarm, AppSetting, Camera, CameraMetric, Client, ClientReport, CredentialAccess, Event,
+from .db import (ROLES, Agent, Alarm, AppCrash, AppSetting, Camera, CameraMetric, Client, ClientReport, CredentialAccess, Event,
                  FilterModel, Incident, LoginFailure, ObjectImage, ObjectJob, ObjectModel, ObjectVersion, SessionToken,
                  StaleFile, TheftModel, TrainingClip, User, VideoImport, iso, make_session_factory, utcnow)
 from .security import SecretBox, hash_password, needs_rehash, new_token, password_problem, token_hash, verify_password
@@ -67,10 +67,12 @@ SELLER_PC_PATHS = re.compile(r"^/api/agent/(catalog|view|watch|status|config|cam
 # 403): sus datos, las alertas con su foto y su clip, los nombres de los clientes, las zonas de las cámaras (el
 # reproductor las dibuja) y la app. Y su PC: su latido (por él se entera de que llegó una alerta) y nada de cámaras
 REVIEWER_PATHS = re.compile(r"^/api/(me(/password)?|meta|clients|cameras(/\d+)?|events(/\d+(/(snapshot|clip))?)?"
-                            r"|app/(download|update)|agent/session)$")
+                            r"|app/(download|update|crash)|agent/session)$")
 REVIEWER_PC_PATHS = re.compile(r"^/api/agent/(watch|status|config)$")
 REVIEWER_APP = "1.64.0"  # la primera versión de la app que lo conoce (una anterior le mostraría todas las pestañas)
 MAX_EVENTS_PER_HOUR = 120  # alertas de una cámara por hora
+MAX_CRASH_REPORTS = 40  # cierres inesperados de la app que un usuario puede informar por día
+MAX_CRASH_TEXT = 20_000
 MAX_SUMMARY_ROWS = 60_000  # horas-cámara en /api/metrics y el PDF (≈ 7 cámaras todo un año)
 MAX_EXPORT_ROWS = 20_000  # filas del Excel (≈ 4 MB: el tope de una respuesta de Vercel es 4,5)
 MAX_MACHINES = int(os.getenv("VIGIA_MAX_MAQUINAS_SERVIDOR", "40"))  # máquinas de análisis dadas de alta a la vez
@@ -712,6 +714,17 @@ class CameraIn(BaseModel):
     # detección de personas: {"sensitivity": 1..10, "far": bool} (core/deteccion.py). None = no cambia (la web y las
     # apps viejas no la mandan: editar desde ahí no la borra). Se valida en clean_detection (mensajes en castellano)
     detection: Any = None
+
+
+class AppCrashIn(BaseModel):
+    """Un cierre inesperado de la app (lo manda sola al volver a abrir): `kind` "caida" = lo que dejó escrito
+    faulthandler; "cierre" = no cerró bien, con lo último que hacía (`doing`) y el final de su registro."""
+    kind: Literal["caida", "cierre"] = "caida"
+    version: str = Field("", max_length=20)
+    platform: str = Field("", max_length=80)
+    happened: str = Field("", max_length=40)
+    doing: str = Field("", max_length=400)
+    text: str = Field("", max_length=MAX_CRASH_TEXT)
 
 
 class StreamUrlIn(BaseModel):
@@ -1815,6 +1828,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         aunque el repositorio sea privado: no hace falta cuenta de GitHub)."""
         return RedirectResponse(app_update(download=True, plataforma=plataforma, _=user)["url"], status_code=302,
                                 headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/app/crash")
+    def app_crash(body: AppCrashIn, user: User = Depends(app_users), s=Depends(db)) -> dict:
+        """La app avisa que la vez anterior se cerró sola (lo manda al volver a abrir, sin que nadie haga nada): queda
+        guardado para ver dónde se cae en esa PC. Solo texto: de dónde venía el programa y el final de su registro."""
+        since = utcnow() - timedelta(days=1)
+        if s.query(AppCrash).filter(AppCrash.user_id == user.id, AppCrash.at >= since).count() >= MAX_CRASH_REPORTS:
+            raise HTTPException(429, "Ya se informaron muchos cierres hoy")
+
+        def clean(text: str) -> str:  # (Postgres no guarda el carácter nulo)
+            return text.replace("\x00", "")
+        s.add(AppCrash(user_id=user.id, kind=body.kind, version=clean(body.version) or None,
+                       platform=clean(body.platform) or None, happened=clean(body.happened) or None,
+                       doing=clean(body.doing) or None, text=clean(body.text)))
+        s.commit()
+        return {"ok": True}
 
     release_cache: dict[str, tuple[float, dict]] = {}
 
@@ -5674,6 +5703,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 c.video_path, c.video_size = None, None
         s.query(CredentialAccess).filter(CredentialAccess.at < utcnow() - timedelta(days=90)).delete(
             synchronize_session=False)
+        s.query(AppCrash).filter(AppCrash.at < utcnow() - timedelta(days=60)).delete(synchronize_session=False)
         # «Entrenar objetos»: fotos y videos que empezaron a subir y no terminaron (la app se cerró a mitad)
         day = utcnow() - timedelta(days=1)
         half = s.query(ObjectImage).filter(ObjectImage.status == "subiendo", ObjectImage.created_at < day).limit(2000).all()

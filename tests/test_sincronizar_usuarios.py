@@ -168,6 +168,7 @@ def test_la_lista_de_alertas_se_recarga_sin_cortar_el_clip():
             off.load_alerts()
             return {"label": body["label"]}
         off.api.patch = patch
+        off._al_shown_at = 0.0  # (ya la miró: una alerta recién aparecida no se marca)
         off.set_label("normal")
         root.update()
         assert "3" not in off.al_tree.get_children()

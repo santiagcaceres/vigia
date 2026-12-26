@@ -113,7 +113,7 @@ def test_todo_lo_demas_se_lo_niega_el_servidor(app):
     # de lo que está en la lista, lo que cambia algo de los clientes también se le niega
     writes = {(m, p) for m, p in allowed if m != "GET"}
     for method, path in writes - {("POST", "/api/me/password"), ("PATCH", "/api/events/{eid}"),
-                                  ("POST", "/api/agent/session")}:
+                                  ("POST", "/api/agent/session"), ("POST", "/api/app/crash")}:
         res = r.request(method, re.sub(r"\{[^}]+\}", "1", path), **({} if method == "DELETE" else {"json": {}}))
         assert res.status_code == 403, (method, path, res.status_code)
     assert len(a.get("/api/clients").json()) == 2 and len(a.get("/api/cameras").json()) == 2  # (todo sigue ahí)
@@ -215,6 +215,7 @@ def test_la_app_del_revisor_solo_tiene_alertas(tmp_path, app, monkeypatch):
             v.root.update()
             os.system(f"import -window root {out / 'revisor.png'}")
         first = off._sel_alert()["id"]
+        off._al_shown_at = 0.0  # (ya la miró: una alerta recién aparecida no se marca, por si la tecla quedó apretada)
         off.set_label("normal")
         v.root.update()
         assert off.al_tree.get_children() == (str(next(e for e in events if e != first)),)

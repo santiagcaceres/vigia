@@ -63,7 +63,7 @@ from core.paradas import STOP_MIN_SECONDS, pump_stats
 from core.rules import NO_WAIT_TYPES, snap_edge
 from core.schedule import DAY_NAMES, DAYS, open_hours_per_week
 
-from . import actualizar, estilo
+from . import actualizar, cierres, estilo
 from .cameras import fix_rtsp_link, parse_rtsp
 from .marca import NOMBRE
 from .version import VERSION
@@ -337,6 +337,9 @@ def group_text(e: dict) -> str:
     return f"\nEn este video hay {len(group)} alertas{who}{at} (en rojo en la barra): la etiqueta queda en todas."
 
 
+KEY_REPEAT_S = 1.2  # la misma tecla otra vez en menos que esto, sin haberla soltado: es la repetición sola
+LABEL_MIN_SHOWN_S = 0.3  # una alerta que apareció hace menos que esto no se marca (la tecla quedó apretada)
+CLIPS_KEPT = 40  # clips de alertas ya vistas que quedan en la carpeta temporal de esta PC (los demás se borran)
 CLIP_MAY_CHANGE_S = 20 * 60.0  # hasta cuándo puede llegar el clip del grabador de una alerta (se le pide por 10 min)
 # lo que cambia en una alerta cuando le llega un clip (el suyo, o el del grabador en lugar del de la máquina)
 CLIP_KEYS = ("clip_url", "clip_source", "clip_rev", "clip_offset_s", "group")
@@ -396,6 +399,26 @@ def clip_file(e: dict) -> Path:
     from .alerta_video import clip_key
     eid, rev = clip_key(e)
     return Path(tempfile.gettempdir()) / (f"vigia_clip_{eid}.mp4" if rev <= 1 else f"vigia_clip_{eid}_{rev}.mp4")
+
+
+def trim_clip_files(keep: int = CLIPS_KEPT, folder: Path | None = None) -> int:
+    """Borra de la carpeta temporal los clips de alertas bajados hace más tiempo (quedan los `keep` más nuevos) y las
+    bajadas que quedaron a medias hace más de 10 minutos. Devuelve cuántos borró. Uno que está abierto (Windows no
+    deja borrarlo) queda para la próxima."""
+    folder = folder or Path(tempfile.gettempdir())
+    gone = 0
+    try:
+        clips = sorted(folder.glob("vigia_clip_*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+        parts = [p for p in folder.glob("vigia_clip_*.part") if time.time() - p.stat().st_mtime > 600]
+    except OSError:
+        return 0
+    for p in clips[max(0, keep):] + parts:
+        try:
+            p.unlink()
+            gone += 1
+        except OSError:
+            pass
+    return gone
 
 
 def fmt_date(iso: str | None) -> str:
@@ -2457,6 +2480,10 @@ class Oficina:
             tab = self.notebook.select()
         except Exception:  # noqa: BLE001
             return
+        try:
+            cierres.note(pestaña=str(self.notebook.tab(tab, "text")).strip())
+        except Exception:  # noqa: BLE001
+            pass
         if tab == str(getattr(self, "tab_home", "")):
             self.home.on_show()
         elif tab == str(self.tab_clients) and self.clients:
@@ -4269,6 +4296,7 @@ class Oficina:
                                                         command=lambda l=lab: self.set_label(l))
             b.pack(side="left", padx=3)
         self.v.root.bind("<Key>", self._on_key, add="+")
+        self.v.root.bind("<KeyRelease>", self._on_key_up, add="+")
         self.alerts: list[dict] = []
         self._clip_job = None
 
@@ -4343,7 +4371,13 @@ class Oficina:
         if e is not None and e["id"] == getattr(self, "_al_shown", None):
             return  # la misma alerta, otra vez elegida al recargar la lista
         self._al_shown = e["id"] if e else None
+        self._al_shown_at = time.monotonic()
         self._al_newer = None
+        if e:
+            self._al_seen_n = getattr(self, "_al_seen_n", 0) + 1
+            cierres.note(alerta=f"{e['id']} {e.get('type')} cámara {e.get('camera_id')}", vistas=self._al_seen_n,
+                         clip=f"v{e.get('clip_rev') or 0} {e.get('clip_source') or ''}" if e.get("clip_url")
+                         else "todavía sin clip", ia=None, video=None)
         if getattr(self, "_clip_job", None) is not None:
             try:
                 self.v.root.after_cancel(self._clip_job)
@@ -4435,11 +4469,22 @@ class Oficina:
                     return  # (ya está abierto: lo pidieron dos caminos a la vez)
                 self.player.open(p)
                 self._drop_old_clips(key)
+                self._trim_clips()
 
         def fail(exc: Exception) -> None:
             if self._al_shown == e["id"] and getattr(self, "_clip_want", key) == key:
                 self.player.failed(f"No se pudo bajar el clip: {exc}")
         self._download_clip(e, ready, fail)
+
+    def _trim_clips(self) -> None:
+        """Los clips de las alertas ya vistas no se juntan para siempre en la carpeta temporal (uno por alerta: con
+        cientos por día llenaban el disco): quedan los CLIPS_KEPT más nuevos. En otro hilo, a lo sumo una vez por
+        minuto."""
+        now = time.monotonic()
+        if now - getattr(self, "_clips_trimmed", -1e9) < 60.0:
+            return
+        self._clips_trimmed = now
+        threading.Thread(target=trim_clip_files, name="clips-viejos", daemon=True).start()
 
     @staticmethod
     def _drop_old_clips(key: tuple) -> None:
@@ -4678,15 +4723,47 @@ class Oficina:
                 return self.play_clip()
             if ev.keysym in ("Left", "Right"):
                 return self.player.step(-5.0 if ev.keysym == "Left" else 5.0)
+            # la tecla que quedó apretada se repite sola (30 veces por segundo): marcaría una alerta tras otra sin
+            # verlas. Vale una vez por apretón (si no llegó el aviso de que se soltó, a los KEY_REPEAT_S vale de nuevo)
+            down = self.__dict__.setdefault("_label_keys_down", {})
+            key = getattr(ev, "keycode", None) or ev.keysym  # (la misma tecla al apretar y al soltar)
+            now, last = time.monotonic(), down.get(key)
+            down[key] = now
+            if last is not None and now - last < KEY_REPEAT_S:
+                return
             self.set_label(LABEL_KEYS[ev.char])
+
+    def _on_key_up(self, ev) -> None:
+        self.__dict__.setdefault("_label_keys_down", {}).pop(getattr(ev, "keycode", None) or ev.keysym, None)
 
     def set_label(self, label: str) -> None:
         e = self._sel_alert()
         if not e:
             return
+        # una vez por alerta (el pedido anterior todavía viaja) y solo si ya se la pudo ver: con la tecla apretada o
+        # dos apretones seguidos se marcaba la siguiente sin haberla mirado
+        busy = self.__dict__.setdefault("_labeling", set())
+        if e["id"] in busy or time.monotonic() - getattr(self, "_al_shown_at", 0.0) < LABEL_MIN_SHOWN_S:
+            return
+        busy.add(e["id"])
         idx = self.al_tree.index(str(e["id"]))
 
+        def fail(exc: Exception) -> None:
+            # (sin un cartel que frene todo: si el servidor tarda, varios seguidos tapaban la pantalla)
+            busy.discard(e["id"])
+            log.warning("No se pudo marcar la alerta %s: %s", e["id"], exc)
+            if isinstance(exc, ApiError) and exc.status == 401:
+                return self._net_fail(exc)
+            toasts = getattr(self, "toasts", None)
+            if toasts is not None:
+                toasts.show(f"No se pudo marcar la alerta: {exc}. Probá de nuevo.", kind="error")
+            else:
+                self.err(exc)
+
         def done(res):
+            busy.discard(e["id"])
+            self._al_labeled_n = getattr(self, "_al_labeled_n", 0) + 1
+            cierres.note(marcadas=self._al_labeled_n)
             for x in [e] + [x for x in self.alerts if x["id"] == e["id"] and x is not e]:
                 x["label"] = res.get("label")  # (la de la lista puede ser otra copia: le llegó su clip mientras tanto)
             iid = str(e["id"])  # (la lista se pudo recargar mientras tanto: llegó otra alerta o la revisó otro)
@@ -4701,7 +4778,7 @@ class Oficina:
                 nxt = kids[min(idx if self.al_state.get() == "Sin revisar" else idx + 1, len(kids) - 1)]
                 self.al_tree.selection_set(nxt)
                 self.al_tree.see(nxt)
-        self.bg.run(lambda: self.api.patch(f"/api/events/{e['id']}", {"label": label}), done, self.err)
+        self.bg.run(lambda: self.api.patch(f"/api/events/{e['id']}", {"label": label}), done, fail)
 
     def report_dialog(self) -> None:
         e = self._sel_alert()

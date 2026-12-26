@@ -35,7 +35,7 @@ from core.rules import parse_zones
 from core.schedule import is_open, next_open
 from core.scorer import Scorer
 
-from . import actualizar, arranque, hikconnect
+from . import actualizar, arranque, cierres, hikconnect
 from .alarms import AlarmRunner
 from .device_alarms import DeviceAlarmListener
 from .imports import ImportJobRunner
@@ -979,7 +979,8 @@ def setup_logging(data_dir: Path, verbose: bool) -> None:
         root.addHandler(sh)
 
 
-CRASH_FILE = "cierres-inesperados.txt"  # lo que escribe faulthandler si el programa se cae sin aviso
+CRASH_FILE = cierres.CRASH_FILE  # lo que escribe faulthandler si el programa se cae sin aviso
+_crash_upto: int | None = None  # cuánto medía ese archivo antes de este arranque (lo de antes: de otras veces)
 AI_MARK = "cargando-ia.txt"  # existe mientras se carga la IA al abrir: si quedó, la vez anterior se cerró ahí
 AI_CPU_FLAG = "ia-en-procesador.txt"  # la IA de esta PC va en el procesador (la placa de video la cerraba)
 
@@ -990,6 +991,11 @@ def watch_crashes(data_dir: Path) -> None:
     OpenCV) no pasa por Python, así que faulthandler escribe dónde fue en `cierres-inesperados.txt`."""
     import faulthandler
 
+    global _crash_upto
+    try:
+        _crash_upto = (data_dir / CRASH_FILE).stat().st_size
+    except OSError:
+        _crash_upto = 0
     try:
         f = open(data_dir / CRASH_FILE, "a", encoding="utf-8")  # noqa: SIM115 - queda abierto mientras corre
         f.write(f"--- arranque {datetime.now():%Y-%m-%d %H:%M:%S} (versión {actualizar.VERSION})\n")
@@ -1051,6 +1057,10 @@ def main() -> None:
         raise
     except Exception as exc:
         log.exception("El programa se cerró por un error")
+        # (no cerró bien: la marca queda, y la próxima vez que abra lo informa con este error)
+        cierres.note(error=f"{type(exc).__name__}: {exc}")
+        import atexit
+        atexit.unregister(cierres.clean_exit)
         show_fatal(exc, data_dir)
         raise SystemExit(1) from exc
 
@@ -1280,6 +1290,9 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
                                             "de tareas): con dos abiertos, uno le cierra la sesión al otro.")
         ventana.close()
         return
+    # ¿la vez anterior no cerró bien? Se recuerda (con lo último que hacía) y se informa al entrar; desde acá queda
+    # la marca de que la app está corriendo
+    cierres.begin(data_dir, actualizar.VERSION, _crash_upto)
     saved = dict(read_env_file(cfg_path))
     api = Api(a.server, verify=verify)
 
@@ -1330,6 +1343,8 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
         ventana.messagebox.showerror(NOMBRE, f"No se pudo preparar el análisis de cámaras: {exc}")
         return
     user = api.user or {}
+    # si la vez anterior la app se cerró sola, el servidor se entera ahora (en otro hilo: no demora la apertura)
+    threading.Thread(target=lambda: cierres.send(api.post), name="cierres-envio", daemon=True).start()
     # vendedor (2 dic): en la app solo «En vivo» (mirar, también con la IA de esta PC) y «Reportes» (métricas y PDF)
     seller = user.get("role") == "vendedor"
     # revisor (22 dic): solo la pestaña «Alertas» (sin «En vivo»)

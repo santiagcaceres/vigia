@@ -108,6 +108,23 @@ class CredentialAccess(Base):
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
+class AppCrash(Base):
+    """Un cierre inesperado de la app de escritorio, informado por la propia app al volver a abrir (24 dic: a un
+    revisor la app «lo sacaba del programa» y no había forma de saber dónde se caía sin ir a su PC). `kind`: "caida"
+    (una librería tiró abajo el programa: lo que dejó faulthandler) o "cierre" (no cerró bien: se cayó, la cerró
+    Windows por no responder o se apagó la PC; con lo último que estaba haciendo). Se borra a los 60 días."""
+    __tablename__ = "app_crashes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    kind: Mapped[str] = mapped_column(String(12), default="caida")
+    version: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    platform: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    happened: Mapped[str | None] = mapped_column(String(40), nullable=True)  # cuándo, según la PC
+    doing: Mapped[str | None] = mapped_column(String(400), nullable=True)  # lo último que hacía la app
+    text: Mapped[str] = mapped_column(Text, default="")
+
+
 class StaleFile(Base):
     """Un archivo del almacenamiento que ya no usa nadie y se borra un rato después: el clip que armó la máquina,
     cuando el del grabador (más fluido) lo reemplaza. No se borra en el acto porque el navegador guarda por 10 minutos
@@ -537,7 +554,7 @@ def make_session_factory(url: str, create_schema: bool = True):
 # Subir este número cada vez que cambie el esquema (tabla o columna nueva): el servidor solo
 # vuelve a correr create_all / ALTER cuando la versión guardada en la base no coincide. Así un
 # arranque en frío en Vercel hace una sola consulta en vez de inspeccionar todas las tablas.
-SCHEMA_VERSION = "2026-12-19.1"
+SCHEMA_VERSION = "2026-12-26.1"
 
 
 class CameraMetric(Base):

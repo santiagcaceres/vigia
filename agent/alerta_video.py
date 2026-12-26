@@ -43,6 +43,7 @@ import numpy as np
 from core.imagen import frame_aspect, square_pixels
 from core.pose import draw as draw_pose
 
+from . import cierres
 from .entrenar_ia import FrameReader, ascii_text, fit, fmt_t
 
 log = logging.getLogger("vigia.alerta_video")
@@ -53,6 +54,7 @@ CLIP_PRE, CLIP_LEAD, CLIP_MAX, CLIP_POST = 6.0, 3.0, 180.0, 6.0
 LEAD_IN = 4.0  # al abrir el clip, cuántos segundos antes de la alerta queda
 ALERT_SHOW = 2.0  # el cartel «ALERTA» se ve hasta 2 s antes y después del momento
 STEP_S = 5.0  # «−5 s» / «+5 s» y las flechas
+AI_DELAY_MS = 600  # la IA arranca recién si la alerta sigue a la vista este rato (quien pasa rápido no la paga)
 MAX_DECODE = (1280, 720)  # el cuadro se decodifica a lo sumo a este tamaño (después se ajusta al lugar)
 NEAR_S = 0.35  # lo que vio la IA en un cuadro vale hasta 0,35 s antes y después
 BRIDGE_S = 1.2  # a quien la IA perdió de vista menos que esto entre dos cuadros se le completa el recuadro
@@ -611,6 +613,7 @@ class AlertPlayer:
         self._cache: OrderedDict = OrderedDict()
         self._q: queue.Queue = queue.Queue()
         self._job = None
+        self._ai_job = None
         self._gen = 0
         # (la Oficina: cuando el video deja de correr puede cambiarlo por el del grabador, que llegó mientras tanto)
         self.on_stop: Callable[[], None] | None = None
@@ -658,6 +661,12 @@ class AlertPlayer:
         """Otra alerta (o ninguna): suelta el video y frena la IA."""
         self._gen += 1
         self._stop.set()
+        if self._ai_job is not None:  # (la IA de la alerta anterior todavía no había arrancado: no arranca)
+            try:
+                self.root.after_cancel(self._ai_job)
+            except Exception:  # noqa: BLE001
+                pass
+            self._ai_job = None
         if self.reader is not None:
             self.reader.close()
         self._reset()
@@ -730,7 +739,11 @@ class AlertPlayer:
             self._refine()
             self._check_person()
         else:
-            self._start_ai()
+            # en un momento: quien pasa rápido por las alertas no arranca (y frena) la IA con cada una, que en una PC
+            # sin placa de video deja todo lento
+            self._ai_job = self.root.after(AI_DELAY_MS, self._start_ai)
+        cierres.note(clip=f"{path.rsplit('/', 1)[-1].rsplit(chr(92), 1)[-1]} {self.duration:.0f} s",
+                     ia="lista (ya analizado)" if cached else "por arrancar", video="quieto")
         self._update_status()
         if self.autoplay:
             self.autoplay = False
@@ -738,9 +751,13 @@ class AlertPlayer:
         self._ensure_poll()
 
     def _start_ai(self) -> None:
+        self._ai_job = None
+        if self.path is None:
+            return
         gen, stop, path, det = self._gen, self._stop, self.path, self.detection
 
         def work() -> None:
+            cierres.note(ia="analizando")
             try:
                 if self.ai_setup is not None:
                     detector, pose = self.ai_setup()
@@ -753,8 +770,11 @@ class AlertPlayer:
                 res = self.analyze_fn(path, detector, pose, fps=5.0, detection=det, stop=stop,
                                       on_frame=lambda rec: self._q.put(("rec", gen, rec)))
                 self._q.put(("done", gen, res))
+                if not stop.is_set():
+                    cierres.note(ia="lista")
             except Exception as exc:  # noqa: BLE001 - sin la IA se ve el video igual
                 if not stop.is_set():
+                    cierres.note(ia=f"error: {exc}")
                     log.warning("Alertas: no se pudo analizar el clip con la IA: %s", exc)
                     self._q.put(("error", gen, str(exc)))
         threading.Thread(target=work, name="alerta-ia", daemon=True).start()
@@ -776,12 +796,15 @@ class AlertPlayer:
         self.playing = True
         self._last = time.monotonic()
         self.play_btn.configure(text="❚❚ Pausa")
+        cierres.note(video="corriendo")
         self._ensure_poll()
 
     def pause(self) -> None:
         was = self.playing
         self.playing = False
         self.play_btn.configure(text="▶ Reproducir")
+        if was:
+            cierres.note(video="en pausa")
         if was and self.on_stop is not None:
             try:  # (después de este paso del reproductor: puede soltar el video y abrir otro)
                 self.root.after(0, self.on_stop)

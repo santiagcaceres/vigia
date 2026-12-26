@@ -425,6 +425,52 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   Mac de GitHub (arma, la autoprueba pasa, la firma ad-hoc es válida); **nunca en una Mac de verdad**: lo que falta ver
   ahí es la ventana con el mouse y el trackpad, «Ver con la IA», el reproductor y la actualización. Intel: no (habría
   que sumar otro armado). Pruebas: `tests/test_actualizar.py`.
+- **«Caen alertas como agua» y la app que «saca del programa» (24 dic, Nico revisando solo; el dueño: «muchas alertas y
+  la app se tranca, ¿a qué se puede deber? Solucionalo»; contestado recién el 26 dic; app 1.65.1).**
+  - **De dónde salieron las alertas.** 21 dic 351 · 22 dic 439 · 23 dic 816 · **24 dic 1.139** · 25 dic 464 (feriado).
+    - **Cristino pasó de ~20 por día a ~300**: desde las 04:30 del 24 sus cámaras se analizan con la forma correcta (el
+      arreglo del 22-23 dic) y ven a la gente que antes se perdía. Del 24 al 26: «agraciada 3» (258) 332, «Caja
+      agraciada» (167) 183, «Canal 3» (170) 154, «gondolas» (143) 76, «Heladera» (169) 45. Casi todas «normal» (5
+      dudosas o reales). «Caja agraciada» mira la caja y no tiene zona «Caja»; «agraciada 3» mira al empleado del
+      mostrador y no tiene zona «Personal».
+    - **Cámaras puestas a analizar sin ajustar:** Almacén Sol y Luz «Camara 9» (142), 144 alertas el 24 (ninguna
+      real); Bazar «J8» (282), 123 en 3 días.
+    - El 24 dic, además, es el día de más gente del año (Farmacia 143 al mediodía contra 87 el día anterior).
+    - **No se le tocó nada a ninguna cámara** (apagar gestos o cambiar zonas es decisión del dueño: se le preguntó).
+  - **El cierre de la app: no se sabe la causa.** Lo que se vio: Nico marcó 308 alertas en 10 minutos (una por segundo)
+    y después tuvo 14 cortes de 1 a 15 minutos; varios seguidos de a 2-3 minutos (abrir, marcar unas pocas, cierre).
+    Casi siempre estaba al día: mirando una alerta de hacía segundos. No era la sesión (la misma desde el 17 dic) ni el
+    servidor (sin errores). **En Linux no se pudo reproducir**: 300 alertas seguidas con la IA de verdad, a una por
+    segundo, con la tecla repetida y con alertas llegando en vivo (sin clip, con el de la máquina, con el del grabador):
+    memoria pareja (~340 MB), sin hilos de más, sin errores. Es algo de esa PC con Windows (¿la placa de video con
+    DirectML?, ¿la memoria?). Las pruebas quedaron fuera del repo.
+  - **La app informa sola cada cierre inesperado** (`agent/cierres.py`): mientras corre deja `en-marcha.json` en la
+    carpeta de datos, con lo último que hacía (`cierres.note`: pestaña, alerta, clip, si la IA analizaba, si el video
+    corría, cuántas alertas lleva vistas y marcadas, memoria e hilos; se pone al día cada 20 s). Si cierra bien, la
+    borra. Si al abrir sigue ahí, la vez anterior no cerró bien: lo manda al servidor con el final de `vigia.log`
+    (`kind` «cierre»). Lo que faulthandler dejó en `cierres-inesperados.txt` de las veces anteriores (también de las
+    versiones viejas: el archivo se va sumando) va como `kind` «caida», una sola vez (`cierres-enviados.txt`). A lo
+    sumo 5 informes por apertura; en otro hilo, sin avisos ni carteles; si el servidor no contesta, queda para la
+    próxima. Un error de Python que cierra el programa también deja la marca.
+    - Servidor: `POST /api/app/crash` (admin, operador, revisor, vendedor; `REVIEWER_PATHS` lo incluye), tabla
+      `app_crashes` (`SCHEMA_VERSION` 2026-12-26.1), 40 por usuario por día, texto de hasta 20.000 letras, se borra a
+      los 60 días. **Para mirarlo:** `select a.at, u.username, a.kind, a.version, a.platform, a.doing, a.text from
+      app_crashes a left join users u on u.id = a.user_id order by a.id desc limit 20`.
+    - Un apagado de la PC con la app abierta también figura como «cierre» (no se distingue).
+  - **Menos carga al revisar** (lo que se podía hacer sin saber la causa):
+    - **Una tecla apretada no marca una alerta tras otra** (`Oficina._on_key`, `KEY_REPEAT_S`): la tecla vale una vez
+      por apretón; una alerta que apareció hace menos de 0,3 s no se marca (`LABEL_MIN_SHOWN_S`) y hay un solo pedido
+      por alerta (`_labeling`). Antes, con la tecla apretada o un doble toque, se marcaba la siguiente sin verla.
+    - **La IA arranca recién si la alerta sigue 0,6 s a la vista** (`alerta_video.AI_DELAY_MS`): quien pasa rápido ya
+      no la arranca y la frena con cada alerta (en una PC sin placa de video eso dejaba todo lento). En la prueba, las
+      trabas de la ventana de 0,7-1 s desaparecieron (la peor, 0,1 s).
+    - Si no se pudo marcar una alerta, un aviso rojo abajo (antes, un cartel que había que cerrar con un clic).
+    - Los clips ya vistos no se juntan en la carpeta temporal: quedan los 40 más nuevos (`trim_clip_files`; antes
+      quedaba uno por alerta para siempre: ~1 GB por cada mil).
+  - **Lo que sigue:** cuando Nico (o quien sea) actualice a la 1.65.1 y abra, llegan solos los cierres de los días
+    anteriores: mirar `app_crashes` y arreglar lo que diga. Las pruebas del arranque en Windows no se pudieron hacer
+    acá: `process_mb` y `total_ram_gb` usan llamadas de Windows sin probar (si fallan, el informe sale sin ese dato).
+  - Pruebas: `tests/test_cierres.py` (las de la ventana con el venv de python3.12 y `xvfb-run`).
 - **La app usada como un revisor, y las cámaras que se analizaban aplastadas (22 dic, el dueño: «quiero que uses la app
   y mires las alertas y cómo llega el video, como si fueras una persona normal»; app 1.65.0).** La sesión abrió la app en
   Xvfb contra producción con el usuario `Operador 2`, con el mouse, sin etiquetar nada (la sesión quedó cerrada y los
