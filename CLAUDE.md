@@ -435,6 +435,49 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   H.265 o cifrado, número de cámara, `Test-NetConnection`) y la lista de «antes de irse». Los datos de los ejemplos
   son inventados. Los nombres de los menús no se verificaron en todos los modelos. Rehacer el PDF: Node con Playwright
   (`page.pdf` A4, `printBackground`, `preferCSSPageSize`).
+- **Cristino: las dos cámaras del mostrador sin zona de personal ni de caja (28 dic, el dueño con fotos de la app y
+  un video: «este cajero jugando con el celular dio más de 100 alarmas en el fin de semana, y en esta zona cada persona
+  que ingresa es alerta; hay que solucionar»).**
+  - **Qué era.** Del 24 al 28 dic Cristino dio ~350 alertas por día, todas de gestos. Más de la mitad salían de dos
+    cámaras que miran el mostrador, marcadas enteras como una sola «Góndola»:
+    - «Caja agraciada» (167, mira de arriba): 237 de 271 alertas con los pies en el lugar donde está **sentado el
+      cajero** (abajo a la derecha, detrás del mostrador; 158 números de seguimiento distintos: el seguimiento lo
+      pierde y lo vuelve a tomar), 34 del cliente parado delante. La zona «Caja» que tenía (`caja_2`) está dibujada
+      sobre el mostrador, no donde se para la gente: el sistema mira los pies.
+    - «agraciada 3» (258): 524 de 628 con los pies en el piso **delante del mostrador** (el cliente que saca la
+      billetera, cuenta la plata, guarda el vuelto) y 90 del cajero detrás.
+    - El cajero sentado con el celular en la falda: para el motor la mano «en la falda» está junto a la cadera
+      (bolsillo) y cada vez que estira el brazo al mostrador es una «toma».
+  - **Lo hecho (por SQL, `config_rev` 961; rige en un minuto, sin esperar a la noche):** en las dos cámaras se
+    agregaron dos zonas, sin tocar las que había: **«Personal mostrador»** (tipo personal, detrás del mostrador) y
+    **«Caja clientes»** (tipo caja, el piso donde se para el cliente). Se dibujaron con el mapa de dónde cayeron los
+    pies de cada alerta (`events.meta.bbox`) y se comprobaron encima de la foto y del video que mandó el dueño.
+    - 167: personal [[0.62,0],[1,0],[1,1],[0.46,1],[0.5,0.78],[0.62,0.5]]; caja [[0,0],[0.5,0],[0.46,0.26],
+      [0.37,0.43],[0.36,0.52],[0.43,0.72],[0.3,0.8],[0,0.5]].
+    - 258: personal [[0,0.3],[0.34,0.3],[0.42,0.58],[0.5,1],[0,1]]; caja [[0.42,0.4],[0.56,0.4],[0.66,0.52],
+      [0.8,0.74],[0.82,1],[0.5,1],[0.42,0.58]].
+    - Con esas zonas, de las 899 alertas de 4,5 días habrían salido 14. En los primeros 16 minutos, ninguna (venían
+      dando una cada 10 minutos).
+    - **Volver atrás:** borrar esas dos zonas de cada cámara en la app («✎ Marcar zonas»).
+  - **Lo que se pierde:** en esas dos cámaras los gestos ya casi no avisan (queda el costado del exhibidor de la
+    derecha en la 258). Quien se guarde una golosina del mostrador o el cajero que se guarde algo no dan alerta: es lo
+    mismo que se decidió el 17 dic para las cajas (ahí el gesto de robar es el de pagar). De esas 899, el dueño había
+    marcado 8 «sospechoso» (6 clientes delante del mostrador, 2 el cajero) y ningún hurto.
+  - **Lo que queda en Cristino (~145 por día):** «Canal 3» (170) 304 en 4,5 días, 166 de ellas desde un mismo lugar
+    (arriba a la izquierda, x < 0,30, y 0,33-0,52: ¿otro mostrador?); «gondolas» (143) 121; «Heladera» (169) 86;
+    «agraciada 2» (259) 62. Sin la imagen de esas cámaras no se les marcó nada.
+  - **Reconocer el celular en la mano: no sirve** (medido el 28 dic con el detector de producción): a ese tamaño (13 a
+    22 píxeles) no lo ve (0 de 6 con la persona del tamaño de estas cámaras) y en el recorte del cajero inventa
+    «valija» y «notebook». Además, sumar la clase al modelo por lotes de las máquinas rompería el motor guardado de
+    TensorRT (misma huella con 8 o 9 clases: cargaría el viejo).
+- **Almacén Sol y Luz y Bazar Tacuarembó sin cámaras (28 dic, el dueño: «Sol y Luz dejó de comunicar las cámaras»).**
+  No es nuestro: la máquina anda (los demás clientes en línea). Sol y Luz: las 4 cámaras caídas desde el 24 dic a las
+  16:16 con «no se puede llegar a … (No route to host)»: el grabador o el router del local apagado o sin cable, el
+  grabador con otra IP, la regla del router borrada o el DDNS con la IP vieja. Bazar: 5 de 8 caídas desde el 25 dic a
+  las 12:44, las de uno de sus dos grabadores (el otro, por el mismo nombre y otro puerto, anda: es ese grabador, no
+  el internet). Se le pasaron al dueño los pasos (prender y cablear, IP fija del grabador, regla del router, DDNS,
+  prueba con VLC desde datos móviles); vuelven solas. «Canal 18» de Sol y Luz (264) está cargada como Hikvision en un
+  grabador Dahua y nunca dio imagen.
 - **«Caen alertas como agua» y la app que «saca del programa» (24 dic, Nico revisando solo; el dueño: «muchas alertas y
   la app se tranca, ¿a qué se puede deber? Solucionalo»; contestado recién el 26 dic; app 1.65.1).**
   - **De dónde salieron las alertas.** 21 dic 351 · 22 dic 439 · 23 dic 816 · **24 dic 1.139** · 25 dic 464 (feriado).
