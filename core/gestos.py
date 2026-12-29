@@ -135,6 +135,14 @@ class _Hand:
     free_ts: float = -1e9  # última vez que se la vio fuera de toda región (libre)
     need: float = 0.0  # lo que pide la región en la que está (la bolsa sin bolso a la vista, el doble)
     why: str | None = None  # por qué se descarta ahora (o None): para mostrarlo, no se avisa en rojo lo descartado
+    stays: deque = field(default_factory=lambda: deque(maxlen=24))  # (región, desde, hasta) de los ratos anteriores
+    back: float = 0.0  # al entrar: segundos que ya había estado en esa misma región en los últimos BACK_WINDOW
+
+    def leave(self) -> None:
+        """La mano salió de la región (o se dejó de ver): se anota el rato que estuvo y queda libre."""
+        if self.region is not None:
+            self.stays.append((self.region, self.since, self.last_in))
+        self.region, self.frames = None, 0
 
 
 @dataclass
@@ -254,6 +262,7 @@ def body_of(kp, bbox, torso_hint: float | None = None) -> Body | None:
 
 
 OUTSIDE_WHY = "fuera de las góndolas marcadas"  # (lo usa la app para explicar por qué no avisó)
+BACK_WHY = "la mano volvió a donde ya la tenía"  # (el celular en la mano, la mano apoyada)
 
 
 class GestureEngine:
@@ -265,6 +274,11 @@ class GestureEngine:
     GRACE_SECONDS = 0.35  # un cuadro perdido no corta la permanencia
     OCCLUSION_SECONDS = 1.5  # muñeca tapada que sigue contando como «adentro»
     GAP_SECONDS = 1.0  # sin verla (tapada, fuera de cuadro) más que esto, las permanencias arrancan de nuevo
+    # (29 dic, Cristino: el cajero con el celular en la mano daba una alerta cada 30 s) si la mano ya había estado en esa
+    # misma región BACK_SECONDS o más en los BACK_WINDOW segundos antes de entrar, no guardó nada: volvió a donde la
+    # tenía (el celular a la cintura, la mano apoyada) después de cobrar o de estirarla
+    BACK_WINDOW = 10.0
+    BACK_SECONDS = 2.0
     STILL_SPEED = 0.35  # «parada»: las caderas se mueven menos de tanto (altos de su cuerpo por segundo)
     SETTLE_SECONDS = 1.5  # recién aparecida, una persona no «toma» nada todavía
     # ¿es una persona? (8 dic, Farmacia Pitagoras: alertas sobre una silla vacía y un exhibidor de cartón que el
@@ -320,7 +334,7 @@ class GestureEngine:
         still = p.speed(ts) <= self.STILL_SPEED
         if ts - p.last_ok > self.GAP_SECONDS:  # se la dejó de ver un rato: las permanencias arrancan de nuevo
             for hh in p.hands.values():
-                hh.region, hh.frames = None, 0
+                hh.leave()
         p.frames_ok += 1
         p.bad_frames = 0
         p.last_ok = ts
@@ -357,11 +371,14 @@ class GestureEngine:
                 h.last_in = ts
                 h.frames += 1
             elif region is not None:
+                h.leave()
                 h.region, h.since, h.last_in, h.frames = region, ts, ts, 1
                 h.need, h.why = 0.0, None
+                since = ts - self.BACK_WINDOW
+                h.back = sum(max(0.0, end - max(start, since)) for r, start, end in h.stays if r == region)
                 entered[side] = ts
             elif h.region is not None and ts - h.last_in > self.GRACE_SECONDS:
-                h.region, h.frames = None, 0
+                h.leave()
                 h.need, h.why = 0.0, None
             if region is None and wr[2] >= SEEN:
                 h.free_ts = ts
@@ -528,6 +545,10 @@ class GestureEngine:
                 # la mano ya estaba en el bolsillo o la cintura (apoyada) cuando tomó, o no estuvo libre desde la toma:
                 # no la llevó ahí después de tomar
                 return "la mano ya estaba ahí antes de tomar"
+        if h.back >= self.BACK_SECONDS and (gesture == MANO_ROPA or (gesture == MANO_BOLSILLO and p.takes >= 2)):
+            # (en el bolsillo, recién desde la segunda toma: quien entra con la mano en el bolsillo, la saca, agarra algo
+            # y la vuelve a meter puede estar guardándolo)
+            return BACK_WHY
         other = p.hands["der" if side == "izq" else "izq"]
         if (gesture != MANO_BOLSA and other.region == h.region
                 and abs(other.since - h.since) <= self.BILATERAL_SECONDS):
@@ -563,7 +584,8 @@ class GestureEngine:
         p.bad_frames += 1
         if ts - p.last_ok > self.GAP_SECONDS:  # un rato sin ver bien a la persona: las permanencias se cortan
             for h in p.hands.values():
-                h.region, h.frames, h.reach_since, h.reach_frames = None, 0, None, 0
+                h.leave()
+                h.reach_since, h.reach_frames = None, 0
 
     # ------------------------------------------------------------------ para mostrar
     def progress(self, tid: int, ts: float) -> dict | None:

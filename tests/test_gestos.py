@@ -7,7 +7,7 @@ import pytest
 from core import synthetic
 from core.analyzer import Analyzer
 from core.detectors import Detection
-from core.gestos import (ACTIVE_GESTURES, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA, RETIRED_GESTURES, GestureConfig,
+from core.gestos import (ACTIVE_GESTURES, BACK_WHY, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA, RETIRED_GESTURES, GestureConfig,
                          GestureEngine, body_of)
 from core.rules import EVENT_TYPES, RULE_PRIORITY, SEVERITY, RuleConfig, RuleEngine, parse_config
 from core.scorer import FEATURE_NAMES, VECTOR_NAMES, Scorer
@@ -345,6 +345,46 @@ def test_la_mano_que_ya_estaba_en_la_cadera_no_cuenta():
               + [pose(**POCKET_R)] * 8)
     hits, _ = feed(eng, frames)
     assert hits == [] and eng.summary(1)["suppressed"].get("la mano ya estaba ahí antes de tomar")
+
+
+PHONE_R = dict(rw=(104, 180), re=(66, 160))  # el celular en la mano derecha, a la cintura (región «ropa»)
+BACK_R = pose(rw=(95, 150), re=(70, 140))  # la mano que vuelve del estante o del mostrador
+
+
+def cashier(rest: dict, cycles: int, rest_frames: int = 60):
+    """Alguien quieto con la mano en `rest` que cada tanto estira ese brazo (cobra) y vuelve a la misma postura."""
+    frames = [pose()] * 10 + [pose(**rest)] * rest_frames
+    for _ in range(cycles):
+        frames += [pose(**REACH_R)] * 3 + [BACK_R] + [pose(**rest)] * rest_frames
+    return frames
+
+
+def test_la_mano_que_vuelve_al_celular_no_es_guardar():
+    # (29 dic, Cristino: el cajero con el celular en la mano daba una alerta cada 30 s al cobrar)
+    eng = GestureEngine(GestureConfig(enabled=ALL))
+    hits, _ = feed(eng, cashier(PHONE_R, 6))
+    assert hits == [] and eng.summary(1)["takes"] == 6
+    assert eng.summary(1)["suppressed"].get(BACK_WHY)
+    # sentado, con la mano en la falda (junto a la cadera): a lo sumo la primera vez
+    eng = GestureEngine(GestureConfig(enabled=ALL))
+    hits, _ = feed(eng, cashier(POCKET_R, 6))
+    assert len(hits) <= 1 and eng.summary(1)["suppressed"].get(BACK_WHY)
+
+
+def test_el_que_tenia_la_mano_en_el_bolsillo_y_guarda_algo_avisa():
+    # entra con la mano en el bolsillo, la saca, agarra algo y la vuelve a meter: es la primera toma, se avisa
+    eng = GestureEngine(GestureConfig(enabled=ALL))
+    hits, _ = feed(eng, cashier(POCKET_R, 1, rest_frames=20))
+    assert [h.type for h in hits] == [MANO_BOLSILLO]
+
+
+def test_guardar_dos_cosas_seguidas_sigue_avisando():
+    # la mano estuvo poco en el bolsillo la primera vez (1 s): la segunda no es «volvió a donde la tenía»
+    eng = GestureEngine(GestureConfig(enabled=ALL, cooldown_seconds=0.0))
+    one = [pose(**REACH_R)] * 3 + [BACK_R] + [pose(**POCKET_R)] * 5 + [pose()] * 10
+    hits, _ = feed(eng, [pose()] * 10 + one * 2)
+    assert {h.features["takes"] for h in hits} == {1.0, 2.0}  # avisó después de cada una
+    assert not eng.summary(1)["suppressed"].get(BACK_WHY)
 
 
 def test_caminando_o_recien_aparecida_no_toma():

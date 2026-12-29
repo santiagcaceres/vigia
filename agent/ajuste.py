@@ -47,8 +47,8 @@ from core.analyzer import ZONE_COLORS, annotate, line_label_at
 from core.deteccion import DEFAULT_SENSITIVITY, FAR_PASSES, MAX_SENSITIVITY, DetectionConfig
 from core.detectors import Detection, Detector, tuned
 from core.escena import COCO_ES, OBJECT_CONF, light
-from core.gestos import (ACTIVE_GESTURES, GESTURE_NAMES, GESTURE_OF, GestureConfig, MANO_BOLSA, MANO_BOLSILLO, MANO_ROPA,
-                         REF_HEIGHT, REGION_OF, body_of)
+from core.gestos import (ACTIVE_GESTURES, BACK_WHY, GESTURE_NAMES, GESTURE_OF, GestureConfig, MANO_BOLSA, MANO_BOLSILLO,
+                         MANO_ROPA, REF_HEIGHT, REGION_OF, body_of)
 from core.metrics import MetricsCollector, door_counts
 from core.pisadas import FootMap
 from core.pose import BAG_CLASSES, build_pose, look
@@ -91,6 +91,7 @@ POSE_OK_MIN = 60.0  # postura bien vista en menos de este % de las veces: los ge
 SUPPRESS_TEXT = {"sin toma vista antes": "no se vio que tomara algo antes",
                  "las dos manos a la vez (acomodarse)": "las dos manos a la vez (acomodarse la ropa)",
                  "la mano ya estaba ahí antes de tomar": "la mano ya estaba ahí antes de tomar",
+                 BACK_WHY: "la mano volvió a donde ya la tenía (el celular en la mano, la mano apoyada)",
                  "postura (mano quieta mucho rato)": "la mano se quedó quieta mucho rato (es postura, no un gesto)",
                  "en la caja (pagar)": "estaba en la caja, junto a ella o recién salido (pagar)",
                  "zona de personal": "estaba en la zona de personal"}

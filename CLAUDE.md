@@ -470,6 +470,25 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     22 píxeles) no lo ve (0 de 6 con la persona del tamaño de estas cámaras) y en el recorte del cajero inventa
     «valija» y «notebook». Además, sumar la clase al modelo por lotes de las máquinas rompería el motor guardado de
     TensorRT (misma huella con 8 o 9 clases: cargaría el viejo).
+- **La mano que vuelve a donde ya la tenía no es guardar algo (29 dic, el arreglo de fondo del cajero con el celular).**
+  - **Las zonas de Cristino anduvieron:** «Caja agraciada» y «agraciada 3» pasaron de 868 alertas en 4 días a 1 en las
+    27 horas siguientes. Las otras siguen: «Canal 3» (170) dio 105 en ese rato, con 3 dudosas.
+  - **Qué era.** El cajero tiene el celular en la mano (a la cintura o en la falda), estira ese brazo para cobrar y lo
+    vuelve: para el motor, «toma» y mano a la ropa o al bolsillo, una alerta cada 30 s.
+  - **La regla** (`core/gestos.py`, `BACK_WHY`): si esa mano ya había estado en esa misma región 2 s o más en los 10 s
+    antes de entrar (`BACK_SECONDS`, `BACK_WINDOW`; `_Hand.stays`, `back`), no avisa. En el bolsillo, recién desde la
+    segunda toma de la persona: quien entra con la mano en el bolsillo, la saca, agarra y la vuelve a meter sigue
+    avisando. Sirve en cualquier cámara, aunque nadie haya marcado el mostrador.
+  - **Medido solo con esqueletos simulados** (3 vistas, puntos temblando, 10 corridas): cajero con el celular 1427 → 332
+    alertas; hurtos de control 118 → 118. Con más temblor y en cámaras casi cenitales, sin saber. No cambia al que
+    guarda y saca el celular del bolsillo, ni al cliente que camina con el producto a la cintura: con los puntos del
+    cuerpo son iguales a un hurto.
+  - **Lo que se pierde:** quien ya tomó algo antes y tiene la mano en el bolsillo 2 s o más, la saca, agarra otra cosa
+    y la vuelve a meter.
+  - **Lo que no sirve** (17.424 alertas etiquetadas del 28 nov al 28 dic, 171 dudosas o hurtos): filtrar por tiempo a la
+    vista, tomas, tamaño, velocidad o tiempo desde la toma pierde dudosas casi en la misma proporción en que recorta.
+    Lo que separa es **el lugar** (zonas). Rige en las máquinas desde la actualización de la noche.
+  - Pruebas: `tests/test_gestos.py` (`test_la_mano_que_vuelve_al_celular_no_es_guardar` y las dos que siguen).
 - **Almacén Sol y Luz y Bazar Tacuarembó sin cámaras (28 dic, el dueño: «Sol y Luz dejó de comunicar las cámaras»).**
   No es nuestro: la máquina anda (los demás clientes en línea). Sol y Luz: las 4 cámaras caídas desde el 24 dic a las
   16:16 con «no se puede llegar a … (No route to host)»: el grabador o el router del local apagado o sin cable, el
