@@ -17,6 +17,7 @@ import queue
 import threading
 import time
 from concurrent.futures import Future
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -94,6 +95,46 @@ PERSON_CLASSES = {0: "persona"}
 VEHICLE_CLASSES = {2: "vehiculo", 3: "vehiculo", 5: "vehiculo", 7: "vehiculo"}
 
 
+GPU_REST = 0.2  # después de cada cuadro, la placa descansa esta parte de lo que tardó (el escritorio también la usa)
+GPU_REST_MAX_S = 0.015
+
+
+class GpuTurn:
+    """De a un modelo por vez en la placa de video de Windows (DirectML), en todo el programa (30 dic).
+
+    El detector y la postura son dos sesiones, cada una con su candado: con una cámara abierta en «En vivo» y un clip de
+    «Alertas» analizándose, las dos entraban a la placa al mismo tiempo desde dos hilos y el programa se cerraba de golpe
+    («access violation» adentro de DirectML; 3 de 3 informes de la PC de Mateo, siempre con un hilo en cada modelo). La
+    documentación dice que dos sesiones distintas pueden correr a la vez; en las PCs, no. La placa hace una cosa por
+    vez igual: de a uno no se pierde velocidad. Entre uno y otro queda un respiro chico, para que la pantalla de la PC no
+    se trabe mientras se analiza un clip entero."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._t0 = self._ready = 0.0
+
+    def __enter__(self):
+        self._lock.acquire()
+        wait = self._ready - time.perf_counter()
+        if wait > 0:
+            time.sleep(min(wait, GPU_REST_MAX_S))
+        self._t0 = time.perf_counter()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        now = time.perf_counter()
+        self._ready = now + min(GPU_REST_MAX_S, (now - self._t0) * GPU_REST)
+        self._lock.release()
+
+    def close(self, timeout: float = 3.0) -> bool:
+        """Al cerrar la app: espera a que termine el cuadro que está en la placa y no deja entrar a ninguno más (si el
+        programa sale con un hilo adentro del modelo, la librería lo corta de golpe). True si quedó libre."""
+        return self._lock.acquire(timeout=timeout)
+
+
+gpu_turn = GpuTurn()
+
+
 class OnnxSession:
     """Una sesión ONNX compartida por todas las cámaras que usan la placa de video.
 
@@ -104,10 +145,12 @@ class OnnxSession:
     """
 
     def __init__(self, model_path: str | Path, threads: int = 2, max_batch: int | None = None,
-                 max_wait: float = 0.008, all_outputs: bool = False, trt: bool = False):
+                 max_wait: float = 0.008, all_outputs: bool = False, trt: bool = False, quiet: bool = False):
         """`all_outputs`: en lotes, la salida entera en vez de solo las clases que usa el detector (el modelo de
         postura: core/pose.py). `trt`: con `VIGIA_TENSORRT`, usar TensorRT (solo el detector de personas de las
-        máquinas lo pide: ver `tensorrt_ready`)."""
+        máquinas lo pide: ver `tensorrt_ready`). `quiet` (la app de escritorio): en el procesador, los hilos del
+        modelo duermen entre un cuadro y otro en vez de dar vueltas esperando (medido con 2 hilos a 5 cuadros/s: 18 %
+        menos de procesador, cada cuadro tarda un 5-10 % más)."""
         import onnxruntime as ort
 
         if hasattr(ort, "preload_dlls") and "CUDAExecutionProvider" in ort.get_available_providers():
@@ -139,6 +182,8 @@ class OnnxSession:
                 self.max_batch = 1
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = threads
+        if quiet:
+            _no_spinning(opts)
         if "DmlExecutionProvider" in providers:  # DirectML (GPU en Windows) pide esto
             opts.enable_mem_pattern = False
             opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
@@ -147,8 +192,11 @@ class OnnxSession:
                          if p == "TensorrtExecutionProvider" else p for p in providers]
             log.info("TensorRT: preparando el modelo (si es la primera vez en esta máquina arma el motor: unos "
                      "minutos)")
+        self.model_path = str(model_path)
+        self.directml = "DmlExecutionProvider" in providers  # la placa de Windows: de a un modelo por vez (GpuTurn)
         try:
-            self.session = ort.InferenceSession(model, opts, providers=providers)
+            with (gpu_turn if self.directml else nullcontext()):
+                self.session = ort.InferenceSession(model, opts, providers=providers)
         except Exception as exc:  # noqa: BLE001 - placa sin soporte: seguir con el procesador
             plain = [p for p in providers if (p[0] if isinstance(p, tuple) else p) != "TensorrtExecutionProvider"]
             self.session = None
@@ -164,6 +212,7 @@ class OnnxSession:
         self.device = ("GPU (" + used[0].replace("ExecutionProvider", "") + ")"
                        if used and used[0] != "CPUExecutionProvider" else "procesador")
         self.on_gpu = self.device != "procesador"
+        self.directml = self.directml and self.on_gpu
         inp = self.session.get_inputs()[0]
         self.input_name = inp.name
         shape = inp.shape  # [1, 3, H, W] o, en el de lotes, [lote, H, W, 3]
@@ -184,7 +233,14 @@ class OnnxSession:
             with self._lock:
                 self.batches += 1
                 self.frames += 1
-                return self.session.run(None, {self.input_name: blob})[0][0]
+                if not self.directml:
+                    return self.session.run(None, {self.input_name: blob})[0][0]
+                try:
+                    with gpu_turn:
+                        return self.session.run(None, {self.input_name: blob})[0][0]
+                except Exception as exc:  # noqa: BLE001 - la placa dejó de responder (Windows la reinició)
+                    self._to_cpu(exc)
+                    return self.session.run(None, {self.input_name: blob})[0][0]
         fut: Future = Future()
         self._queue.put((canvas, fut))
         return fut.result()
@@ -201,6 +257,20 @@ class OnnxSession:
             self._queue.put((c, fut))
             futs.append(fut)
         return [f.result() for f in futs]
+
+    def _to_cpu(self, exc: Exception) -> None:
+        """La placa de video falló con el programa andando (DirectML: «device removed», cuando Windows reinicia el driver):
+        esa sesión no vuelve a andar más. Se sigue en el procesador en vez de quedar sin IA hasta reabrir la app."""
+        import onnxruntime as ort
+
+        log.warning("La placa de video dejó de responder (%s): la IA sigue en el procesador", str(exc)[:200])
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = cpu_threads()
+        _no_spinning(opts)
+        new = ort.InferenceSession(self.model_path, opts, providers=["CPUExecutionProvider"])
+        with gpu_turn:  # (soltar la sesión de la placa también es usarla)
+            self.session = new
+        self.device, self.on_gpu, self.directml = "procesador", False, False
 
     def close(self) -> None:
         """Deja de usar esta sesión (una que se armó para comparar y no se usa): termina su hilo de lotes y suelta el
@@ -342,8 +412,7 @@ class OnnxYoloDetector:
                  person_class: int = 0, threads: int = 2, classes: dict[int, str] | None = None,
                  session: OnnxSession | None = None, max_batch: int | None = 1):
         self.runner = session or OnnxSession(model_path, threads, max_batch=max_batch)
-        self.device, self.on_gpu, self.size = self.runner.device, self.runner.on_gpu, self.runner.size
-        self.session = self.runner.session
+        self.size = self.runner.size
         self.conf = conf
         self.iou = iou
         self.person_class = person_class
@@ -351,6 +420,19 @@ class OnnxYoloDetector:
         self._idx = np.array(sorted(self.classes))
         self._cols = np.array([self.runner.col_of[c] for c in self._idx])
         self._labels = [self.classes[i] for i in self._idx]
+
+    # (de la sesión, siempre lo de ahora: si la placa falla con el programa andando, pasa al procesador)
+    @property
+    def device(self) -> str:
+        return self.runner.device
+
+    @property
+    def on_gpu(self) -> bool:
+        return self.runner.on_gpu
+
+    @property
+    def session(self):
+        return self.runner.session
 
     def detect(self, frame: np.ndarray, conf: float | None = None, far: bool = False) -> list[Detection]:
         """`conf`: confianza mínima de las personas para esta llamada (None = `self.conf`). `far`: además de la imagen
@@ -681,6 +763,20 @@ def batch_wait() -> float:
     return min(max(ms, 0.0), 100.0) / 1000.0
 
 
+def _no_spinning(opts) -> None:
+    """Que los hilos del modelo duerman mientras no hay nada para calcular."""
+    try:
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    except Exception:  # noqa: BLE001 - un onnxruntime que no lo conoce: como siempre
+        pass
+
+
+def cpu_threads() -> int:
+    """Hilos del modelo en el procesador en la app de escritorio: a lo sumo la mitad de los que tiene la PC (y no más
+    de 4), para que quede lugar para la ventana y los demás programas (hasta el 30 dic podía tomarlos todos)."""
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
 def build_detector(name: str, model_path: str | Path | None = None, vehicles: bool = False,
                    shared: bool = False) -> Detector:
     """`vehicles=True`: además de personas detecta autos, motos, ómnibus y camiones (estaciones de servicio).
@@ -702,9 +798,10 @@ def build_detector(name: str, model_path: str | Path | None = None, vehicles: bo
                 # VIGIA_HILOS (máquina sin placa de video): una sesión por núcleo, compartidas por todas las cámaras
                 hilos = int(os.getenv("VIGIA_HILOS") or 0)
                 # la app: una sola sesión con más hilos, en vez de una de 2 hilos por cámara
-                threads = hilos or (min(4, max(2, os.cpu_count() or 2)) if shared else 2)
+                threads = hilos or (cpu_threads() if shared else 2)
                 sess = (SessionPool(model_path, hilos) if hilos > 1 else
-                        OnnxSession(model_path, threads=threads, max_batch=None, trt=True, max_wait=batch_wait()))
+                        OnnxSession(model_path, threads=threads, max_batch=None, trt=True, max_wait=batch_wait(),
+                                    quiet=shared))
             det = OnnxYoloDetector(classes=classes, session=sess)
             if det.on_gpu or sess.max_batch > 1 or os.getenv("VIGIA_HILOS") or shared:  # una sola sesión para todas
                 _sessions[str(model_path)] = sess

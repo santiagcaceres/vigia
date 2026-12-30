@@ -6,7 +6,9 @@ Equivale a `python -m agent`. El .exe lee `agente.env` (servidor y token) de su 
 y, si no existe, los pide por consola la primera vez.
 """
 
+import os
 import sys
+import threading
 
 from agent import arranque
 
@@ -29,9 +31,28 @@ def autoprueba() -> int:
     if model is None:
         print("autoprueba: el armado no trae el modelo de personas")
         return 1
+    from agent.liviano import gentle_process
+
+    gentle = gentle_process()
     det = build_detector("yolo", model, shared=True)
     det.detect(np.zeros((360, 640, 3), np.uint8))
     pose = build_pose()
+    # el detector y la postura desde dos hilos a la vez (una cámara en «En vivo» y un clip de «Alertas»): con DirectML,
+    # hasta la 1.65 eso cerraba el programa (ver core.detectors.GpuTurn)
+    frame, errors = np.random.default_rng(1).integers(0, 255, (360, 640, 3), np.uint8), []
+
+    def work(fn) -> None:
+        try:
+            for _ in range(25):
+                fn()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+    threads = [threading.Thread(target=work, args=(fn,)) for fn in (
+        lambda: det.detect(frame), lambda: pose.estimate(frame, (100, 40, 260, 340)))] if pose else []
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
     window = "sí"
     try:
         import tkinter as tk
@@ -41,9 +62,15 @@ def autoprueba() -> int:
         root.destroy()
     except Exception as exc:  # noqa: BLE001 - (un equipo sin pantalla: se informa, no falla)
         window = f"no se pudo abrir ({exc})"
-    print(f"autoprueba ok: detector en {det.device}, postura {'sí' if pose else 'NO'}, ventana {window}, "
-          f"datos en {home_dir()}")
-    return 0 if pose else 1
+    text = (f"autoprueba {'ok' if pose and not errors else 'MAL'}: detector en {det.device}, postura "
+            f"{pose.device if pose else 'NO'}, los dos a la vez {errors[0] if errors else 'bien'}, prioridad baja "
+            f"{'sí' if gentle else 'no'}, ventana {window}, datos en {home_dir()}")
+    print(text)
+    out = os.getenv("VIGIA_AUTOPRUEBA_SALIDA")  # (el .exe de Windows no tiene consola: el resultado, a un archivo)
+    if out:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+    return 0 if pose and not errors else 1
 
 
 if __name__ == "__main__":

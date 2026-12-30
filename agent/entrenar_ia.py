@@ -756,6 +756,11 @@ class EntrenarIA:
         self.clients_changed()
         self.load()
 
+    def on_hide(self) -> None:
+        """Se pasó a otra pestaña (o se minimizó la app): el video queda en pausa."""
+        if self.playing:
+            self.toggle_play()
+
     def focus_client(self, cid: int | None) -> None:
         """Desde «Clientes»: la pestaña con ese cliente elegido."""
         self.clients_changed()

@@ -36,10 +36,12 @@ from core.deteccion import DEFAULT_SENSITIVITY, FAR_PASSES, DetectionConfig
 from core.imagen import pixel_aspect, square_pixels
 
 from .cameras import build_camera, retry_wait
-from .worker import MediaClock, bursty, theft_spec, without_detection, without_keys
+from .worker import MediaClock, bursty, open_video, theft_spec, without_detection, without_keys
 
 log = logging.getLogger("vigia.vista")
 SHOW_INTERVAL = 0.1  # la ventana no necesita más de 10 cuadros por segundo
+VIEW_THREADS = 2  # hilos para decodificar cada cámara que se mira (FFmpeg usaría uno por núcleo de la PC en cada una)
+HIDE_STOP_S = 20.0  # con la pestaña oculta más que esto se cierra el video (se abre solo al volver)
 BEAT_SECONDS = 10.0  # latido «alguien mira»: la máquina sube cuadros mientras lleguen
 PLAY_DELAY = 0.6  # Hik-Connect manda el video en ráfagas de 1-4 s: un colchón para mostrarlo a su ritmo
 LATE = 1.0  # la IA saltea un cuadro que se termina de analizar más tarde que esto (si ya hay otros esperando)
@@ -107,6 +109,7 @@ class ViewWorker:
 
     remote = False
     keep_raw = True  # dejar el último cuadro sin dibujos en `raw` (la foto para marcar zonas)
+    active = True  # la pestaña está a la vista: si no, no se toma ni se analiza ningún cuadro (lo pone la app)
 
     def __init__(self, cfg: dict):
         self.id: int = cfg["id"]
@@ -153,7 +156,7 @@ class ViewWorker:
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, 60.0)
                 continue
-            cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+            cap = open_video(url, VIEW_THREADS)
             if not cap.isOpened():
                 why = self.hik.open_failure(url)
                 self.state, self.error = "sin_conexion", why or "no se pudo abrir el video"
@@ -212,7 +215,7 @@ class ViewWorker:
         return SHOW_INTERVAL
 
     def _wants(self, ts: float) -> bool:
-        if ts - self._picked < self._every() - 1e-3:
+        if not self.active or ts - self._picked < self._every() - 1e-3:
             return False
         self._picked = ts
         return True
@@ -380,6 +383,8 @@ class AIViewWorker(ViewWorker):
         """Analizar, en orden, los cuadros que esperan; cada uno se muestra en su momento (`Pacer`)."""
         while not self._stop.is_set():
             with self._qlock:
+                if not self.active:  # se pasó a otra pestaña: lo que esperaba ya no se va a ver
+                    self._q.clear()
                 if not self._q:
                     return
                 frame, ts, due = self._q.popleft()
@@ -483,7 +488,6 @@ class PrivateViewWorker(ViewWorker):
         super().__init__(cfg)
         from core.caras import FaceFilter
 
-        self.active = True
         self.far = far  # «Buscar también caras lejanas»: el detector mira además 4 partes agrandadas (más lento)
         self.filter = FaceFilter()
         self._detector_factory, self._pose_factory = detector_factory, pose_factory
@@ -533,7 +537,7 @@ class PrivateViewWorker(ViewWorker):
 
     def _wants(self, ts: float) -> bool:
         # sin la IA lista o con la pestaña oculta no se toma el cuadro (ni se decodifica en colores: sale barato)
-        return self.active and self._ready() and super()._wants(ts)
+        return self._ready() and super()._wants(ts)
 
     def _frame(self, frame: np.ndarray, ts: float, due: float) -> None:
         with self._qlock:  # nunca derecho a la pantalla: primero se tapan las caras (`_drain`)
@@ -609,6 +613,7 @@ class RemoteView:
     """Mirar una cámara que analiza una máquina: la imagen que sube la máquina (1 por segundo, con recuadros)."""
 
     remote = True
+    active = True  # con la pestaña oculta no late ni baja la imagen (la máquina deja de subirla sola)
 
     def __init__(self, cfg: dict, beat: Callable[[int], dict], server: str):
         self.id: int = cfg["id"]
@@ -641,6 +646,9 @@ class RemoteView:
         url, last_beat = None, -1e9
         with httpx.Client(timeout=10.0, follow_redirects=True) as http:
             while not self._stop.is_set():
+                if not self.active:
+                    self._stop.wait(0.3)
+                    continue
                 now = time.monotonic()
                 if now - last_beat >= BEAT_SECONDS:
                     last_beat = now

@@ -35,7 +35,7 @@ from core.rules import parse_zones
 from core.schedule import is_open, next_open
 from core.scorer import Scorer
 
-from . import actualizar, arranque, cierres, hikconnect
+from . import actualizar, arranque, cierres, hikconnect, liviano
 from .alarms import AlarmRunner
 from .device_alarms import DeviceAlarmListener
 from .imports import ImportJobRunner
@@ -43,7 +43,7 @@ from .live import LiveWorker
 from .marca import NOMBRE
 from .outbox import Outbox, ServerClient, login_pc
 from .ventana import ESTADOS, Ventana, default_pc_name
-from .vista import AIViewWorker, PrivateViewWorker, RemoteView, ViewWorker, conn_key
+from .vista import HIDE_STOP_S, AIViewWorker, PrivateViewWorker, RemoteView, ViewWorker, conn_key
 from .worker import METRICS_EVERY_SECONDS, CameraWorker, MetricsQueue
 
 log = logging.getLogger("vigia.agent")
@@ -155,6 +155,10 @@ class Agent:
         self.beat = beat  # latido «alguien mira» con la sesión del usuario (imagen de la máquina)
         self.viewers: dict[int, ViewWorker | RemoteView] = {}
         self._ai_view: bool | None = None  # «Ver con la IA de esta PC» (casilla de «En vivo») con la que se abrieron
+        # desde cuándo no se está viendo «En vivo» (None = se está viendo). La app abre en «Inicio»: hasta que se entra a
+        # «En vivo» no se abre ninguna cámara, aunque hayan quedado elegidas de la vez anterior
+        self._hidden_since: float | None = -1e9
+        self._asleep = False
         self._view_ready: queue.Queue = queue.Queue()
         self._view_pending: set[int] = set()
         self._view_gone: set[int] = set()  # elegidas que el servidor no devolvió (borradas o deshabilitadas)
@@ -384,7 +388,9 @@ class Agent:
                            + [{"camera_id": cid, "state": "fuera_de_horario"}
                               for cid in self._closed if cid not in self.listeners],
                            "live": self.live_ids(),
-                           "outbox_pending": self.outbox.pending(), "version": VERSION,
+                           # (la app dice la suya: así se sabe quién falta actualizar)
+                           "outbox_pending": self.outbox.pending(),
+                           "version": f"app {actualizar.VERSION}" if self.on_demand else VERSION,
                            **(self.alarms.status() if self.alarms else {}),
                            **self.machine_status()}
                 res = self._call("status", lambda p=payload: self.client.status(p))
@@ -484,16 +490,27 @@ class Agent:
                 break
             self._view_gone |= asked - {c["id"] for c in cfgs}
             for cfg in cfgs:
-                if cfg["id"] in chosen and cfg["id"] not in self.viewers:
+                if cfg["id"] in chosen and cfg["id"] not in self.viewers and not self._asleep:
                     v = self._viewer(cfg, ai)
                     v.start()
                     self.viewers[cfg["id"]] = v
+        # con otra pestaña a la vista (o la app minimizada) las cámaras abiertas no se analizan ni se dibujan, y al rato
+        # se les cierra el video; al volver se abren solas (30 dic: seguían usando la placa de video detrás de
+        # «Alertas», donde la IA también analiza los clips)
+        shown = bool(getattr(self.window, "live_visible", lambda: True)())
+        if shown:
+            self._hidden_since = None
+        elif self._hidden_since is None:
+            self._hidden_since = now
+        self._asleep = not shown and now - self._hidden_since >= HIDE_STOP_S
+        for v in self.viewers.values():
+            v.active = shown
         for cid in list(self.viewers):
-            if cid not in chosen:
+            if self._asleep or cid not in chosen:
                 self.viewers.pop(cid).stop()  # no se espera: la ventana sigue respondiendo
         self._refresh_views()
         self._view_gone &= chosen
-        missing = chosen - set(self.viewers) - self._view_pending - self._view_gone
+        missing = chosen - set(self.viewers) - self._view_pending - self._view_gone if shown else set()
         if missing and now >= self._view_retry_at and now - self.window.selected_at >= 0.5:
             self._view_pending |= missing
             self.clip_pool.submit(self._fetch_view, missing)
@@ -501,6 +518,7 @@ class Agent:
             self._viewing_shown = len(self.viewers)
             n = self._viewing_shown
             self.window.set_status("Conectado" + (f" · viendo {n} cámara{'s' if n != 1 else ''}" if n else ""))
+            cierres.note(en_vivo=f"{n} cámara{'s' if n != 1 else ''}{' con la IA' if ai else ''}" if n else None)
 
     def _refresh_views(self) -> None:
         """Zonas y reglas nuevas para las cámaras que se miran con la IA (se guardaron en la app): se piden de nuevo y
@@ -587,7 +605,7 @@ class Agent:
         if c["id"] in self._view_gone:
             return "No disponible"
         if self.window is not None and c["id"] in self.window.selected_ids():
-            return "Abriendo..."
+            return "En pausa" if self._asleep else "Abriendo..."
         if c.get("on_servers"):
             return "Se analiza"  # (en qué máquina está en «Clientes»: acá la columna es angosta)
         return ""
@@ -827,6 +845,11 @@ class Agent:
             self._net.shutdown(wait=False, cancel_futures=True)
         for v in self.viewers.values():
             v.stop()
+        end = time.monotonic() + 2.0  # que la IA termine el cuadro que está mirando (ver `AlertPlayer.shutdown`)
+        for v in self.viewers.values():
+            t = getattr(v, "ai_thread", None)
+            if t is not None and t.is_alive():
+                t.join(max(0.0, end - time.monotonic()))
         if self.on_demand and self._watch_sent:
             try:
                 self.client.watch([])
@@ -1010,12 +1033,37 @@ def watch_crashes(data_dir: Path) -> None:
     threading.excepthook = on_thread_error
 
 
+def crashed_in_ai(data_dir: Path) -> bool:
+    """¿La vez anterior, con esta misma versión, el programa se cerró de golpe adentro del modelo (la placa de video)?
+    Hacen falta las dos cosas: que no haya cerrado bien (quedó la marca `en-marcha.json`) y que lo último que escribió
+    faulthandler sea del modelo. Lo que pasó con versiones anteriores no cuenta: la 1.66 arregló su causa."""
+    try:
+        if not (data_dir / cierres.RUN_FILE).exists():
+            return False
+        with open(data_dir / CRASH_FILE, "rb") as f:
+            end = _crash_upto if _crash_upto is not None else os.fstat(f.fileno()).st_size
+            f.seek(max(0, end - 60_000))
+            text = f.read(max(0, end - f.tell())).decode("utf-8", "replace")
+    except OSError:
+        return False
+    last = text.rfind(cierres.START_MARK)  # (lo que escribió el arranque anterior, y solo ese)
+    if last < 0:
+        return False
+    head, _, body = text[last:].partition("\n")
+    return f"(versión {actualizar.VERSION})" in head and "onnxruntime" in body
+
+
 def ai_on_cpu_if_it_crashed(data_dir: Path) -> None:
     """Si la vez anterior el programa se cerró mientras cargaba la IA (en Windows, DirectML con algunos drivers de
-    placa de video tira abajo el proceso sin ningún mensaje), desde ahora la IA de esta PC va en el procesador:
-    anda más lento pero abre. Para volver a probar la placa de video, borrar `ia-en-procesador.txt`."""
+    placa de video tira abajo el proceso sin ningún mensaje) o usándola (`crashed_in_ai`), desde ahora la IA de esta PC
+    va en el procesador: anda más lento pero no se cierra. Para volver a probar la placa de video, borrar
+    `ia-en-procesador.txt`."""
     mark, flag = data_dir / AI_MARK, data_dir / AI_CPU_FLAG
     try:
+        if crashed_in_ai(data_dir):
+            flag.write_text("La IA va en el procesador: la placa de video cerró el programa.\n"
+                            "Para volver a probar con la placa de video, borrar este archivo.\n", encoding="utf-8")
+            log.warning("La vez anterior la placa de video cerró el programa: desde ahora la IA usa el procesador")
         if mark.exists():
             flag.write_text("La IA se carga en el procesador: la placa de video cerraba el programa al abrir.\n"
                             "Para volver a probar con la placa de video, borrar este archivo.\n", encoding="utf-8")
@@ -1109,6 +1157,7 @@ def _main() -> None:
     a.server = servidor_actual(a.server) or SERVIDOR_POR_DEFECTO
     verify = not a.insecure
     if a.ventana:
+        liviano.gentle_process()
         arranque.aviso("Cargando la inteligencia artificial…", 77)
         ai_on_cpu_if_it_crashed(data_dir)
         mark = data_dir / AI_MARK
@@ -1256,7 +1305,9 @@ def restart_app(exe: Path | None = None) -> None:
     # el .exe (PyInstaller de un solo archivo) nuevo tiene que desempaquetarse de cero y no usar la
     # carpeta temporal de este proceso, que se borra al cerrarlo
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("_MEI", "_PYI")) and k not in ("TCL_LIBRARY", "TK_LIBRARY")}
+           if not k.startswith(("_MEI", "_PYI")) and k not in ("TCL_LIBRARY", "TK_LIBRARY")
+           # (los certificados que trae el programa están en esa misma carpeta: el nuevo usa los suyos)
+           and not (k == "SSL_CERT_FILE" and "_MEI" in v)}
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     subprocess.Popen(cmd, close_fds=True, env=env, cwd=str((exe or actualizar.current_exe()).parent)
                      if getattr(sys, "frozen", False) else None)
@@ -1389,6 +1440,11 @@ def run_app(a, env: dict, cfg_path: Path, data_dir: Path, ventana: Ventana, veri
     signal.signal(signal.SIGINT, lambda *_: agent.stop())
     try:
         agent.run()
+        if getattr(oficina, "player", None) is not None:
+            oficina.player.shutdown()
+        from core.detectors import gpu_turn
+
+        gpu_turn.close()  # (que el programa no salga con un cuadro adentro de la placa de video)
     except Exception as exc:
         log.exception("El agente se detuvo por un error")
         if ventana.open:

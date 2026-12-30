@@ -45,6 +45,7 @@ EMPTY_TEXT = ("Elegí a la izquierda las cámaras que querés ver\n\n"
               "Mirar una cámara no la pone a analizar: para que dé alertas y métricas,\n"
               "pestaña «Clientes» → «▶ Empezar a analizar».")
 TILE_W, TILE_H = 640, 360
+DRAW_FPS = 12.0  # el mosaico se dibuja como mucho tantas veces por segundo (el video se muestra a 10)
 ESTADOS = {"en_linea": "En línea", "sin_conexion": "Sin conexión", "reconectando": "Reconectando",
            "error": "Error", "iniciando": "Conectando", "detenida": "Detenida", "escuchando": "Escuchando alarmas"}
 
@@ -95,6 +96,14 @@ def mosaic(tiles: list[tuple[str, np.ndarray | None, str]], size: tuple[int, int
         r, c = divmod(i, cols)
         grid[r * th:(r + 1) * th, c * tw:(c + 1) * tw] = tile(frame, name, state, tw, th)
     return grid
+
+
+def tab_visible(root, notebook, tab) -> bool:
+    """¿Se está viendo esa pestaña? (elegida y con la ventana sin minimizar)"""
+    try:
+        return notebook.select() == str(tab) and root.state() not in ("iconic", "withdrawn")
+    except Exception:  # noqa: BLE001 - la ventana se está cerrando
+        return False
 
 
 def fit(img: np.ndarray, max_w: int, max_h: int) -> np.ndarray:
@@ -155,6 +164,8 @@ class Ventana:
         self._client_rows: dict[str, str] = {}
         self._known: list[tuple[int, str, str, str]] = []
         self._photo = None
+        self._drawn: tuple | None = None  # lo que está dibujado en el mosaico (para no redibujar lo mismo)
+        self._drawn_at = 0.0
         self.root = None
         self.log_handler = LogHandler()
         self._init_tk()
@@ -464,6 +475,8 @@ class Ventana:
         """cams: (id, cliente, nombre, estado). Rearma el árbol si cambió la lista; actualiza estados."""
         if not self.open or not self.main_built or not self.analyze:
             return
+        if self._known and cams == self._known:
+            return  # nada cambió (se llama en cada vuelta de la ventana, con todas las cámaras de todos los clientes)
         key = [(c[0], c[1], c[2]) for c in cams]
         if key != [(c[0], c[1], c[2]) for c in self._known]:
             self.tree.delete(*self.tree.get_children())
@@ -489,6 +502,13 @@ class Ventana:
                     self.tree.set(row, "estado", state)
         self._known = cams
 
+    def live_visible(self) -> bool:
+        """¿Se está viendo «En vivo»? (esa pestaña elegida y la ventana sin minimizar). Si no, la app no analiza las
+        cámaras abiertas y al rato les cierra el video: antes seguían gastando PC detrás de las otras pestañas."""
+        if not self.open or not self.main_built or not self.analyze:
+            return False
+        return tab_visible(self.root, self.notebook, self.live_tab)
+
     # ---------------- dibujo ----------------
     def refresh(self, tiles: list[tuple[str, np.ndarray | None, str]], note: str = "") -> None:
         if not self.open or not self.main_built or not self.analyze:
@@ -498,7 +518,7 @@ class Ventana:
         try:
             if not tiles and self.on_demand:  # nada elegido: qué hacer, en palabras (una sola vez, no en cada cuadro)
                 if not self._empty:
-                    self._empty, self._photo = True, None
+                    self._empty, self._photo, self._drawn = True, None, None
                     # (el vendedor no tiene «Clientes»: sin la última línea)
                     self.canvas.configure(image="", text=EMPTY_TEXT.rsplit("\n\n", 1)[0] if self.seller else EMPTY_TEXT)
                 if note:
@@ -508,6 +528,10 @@ class Ventana:
                 self._empty = False
                 self.canvas.configure(text="")
             w, h = max(self.canvas.winfo_width(), 1), max(self.canvas.winfo_height(), 1)
+            if not self._new_drawing(tiles, (w, h)):
+                if note:
+                    self.info.configure(text=note)
+                return
             img = mosaic(tiles, (w - 4, h - 4) if w > 1 and h > 1 else None)  # (el borde del lugar)
             if w > 1 and h > 1:
                 img = fit(img, w, h)
@@ -520,6 +544,21 @@ class Ventana:
         except Exception as exc:
             if self.open:
                 log.debug("Ventana: no se pudo dibujar (%s)", exc)
+
+    def _new_drawing(self, tiles: list, size: tuple[int, int]) -> bool:
+        """¿Hay algo nuevo para dibujar? El ciclo de la ventana pasa unas 20 veces por segundo y armar el mosaico es lo
+        más caro que hace: se rehace solo si llegó un cuadro, cambió el estado de una celda o el tamaño, y como mucho
+        `DRAW_FPS` veces por segundo."""
+        now = time.monotonic()
+        if self._drawn is not None:
+            if now - self._drawn_at < 1.0 / DRAW_FPS:
+                return False
+            old_size, old = self._drawn
+            if old_size == size and len(old) == len(tiles) and all(
+                    a[0] == b[0] and a[1] is b[1] and (a[1] is not None or a[2] == b[2]) for a, b in zip(old, tiles)):
+                return False
+        self._drawn, self._drawn_at = (size, list(tiles)), now
+        return True
 
     def pump(self, ms: int = 40) -> bool:
         """Procesa los eventos de la ventana durante `ms` milisegundos. False si se cerró."""

@@ -66,6 +66,7 @@ from core.schedule import DAY_NAMES, DAYS, open_hours_per_week
 from . import actualizar, cierres, estilo
 from .cameras import fix_rtsp_link, parse_rtsp
 from .marca import NOMBRE
+from .ventana import tab_visible
 from .version import VERSION
 
 log = logging.getLogger("vigia.oficina")
@@ -1921,6 +1922,7 @@ class Oficina:
         notebook.add(self.tab_alerts, text="  Alertas  ")
         self._build_alerts()
         self._build_header(sync=False)
+        self._watch_minimized()
         self._reviewer_refresh()
         self.load_alerts()
 
@@ -2424,6 +2426,38 @@ class Oficina:
         self.cam_info.pack(side="left", fill="both", expand=True, padx=(10, 0))
         self._set_info("Elegí una cámara para ver el detalle.")
         self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed, add="+")
+        self._watch_minimized()
+
+    def _watch_minimized(self) -> None:
+        """Minimizar la app frena lo que se está mirando, igual que pasar a otra pestaña."""
+        def changed(ev) -> None:
+            if ev.widget is self.v.root:
+                self._visibility_changed()
+        self.v.root.bind("<Map>", changed, add="+")
+        self.v.root.bind("<Unmap>", changed, add="+")
+
+    def alerts_visible(self) -> bool:
+        """¿Se está viendo la pestaña «Alertas»?"""
+        try:
+            nb, tab = self.notebook, self.tab_alerts
+        except AttributeError:  # (sin pestañas: en las pruebas)
+            return True
+        return tab_visible(self.v.root, nb, tab)
+
+    def _visibility_changed(self) -> None:
+        """Cambió la pestaña que se ve o se minimizó la app: lo que no se mira no gasta (30 dic, el dueño: «¿hay alguna
+        forma de cargar por pestaña… que sea más liviana?»). «En vivo» lo hace el Agente (`Agent._demand_tick`)."""
+        shown = self.alerts_visible()
+        player = getattr(self, "player", None)
+        if player is not None:
+            player.set_hidden(not shown)
+        waiting = getattr(self, "_clip_waiting", None)
+        if shown and waiting is not None:
+            self._clip_waiting = None
+            self._clip_first(*waiting)
+        trainer = getattr(self, "trainer", None)
+        if trainer is not None and not tab_visible(self.v.root, self.notebook, self.tab_train):
+            trainer.on_hide()
 
     def _fill_camera_menu(self, menu, full: bool) -> None:
         """Opciones de la cámara: en «Más» van las de menos uso; con clic derecho, todas."""
@@ -2484,6 +2518,7 @@ class Oficina:
             cierres.note(pestaña=str(self.notebook.tab(tab, "text")).strip())
         except Exception:  # noqa: BLE001
             pass
+        self._visibility_changed()
         if tab == str(getattr(self, "tab_home", "")):
             self.home.on_show()
         elif tab == str(self.tab_clients) and self.clients:
@@ -4421,6 +4456,11 @@ class Oficina:
         """Lo primero con la alerta elegida: si hace falta, pedirla de nuevo; después, bajar el clip que tenga."""
         self._clip_job = None
         if self._al_shown != e["id"]:
+            return
+        if not self.alerts_visible():
+            # (la app recién abierta elige la primera alerta aunque se esté en «Inicio»: el clip se baja y se analiza
+            # recién cuando se la mira)
+            self._clip_waiting = (e, check)
             return
         if check:
             self._refresh_alert(e["id"], first=e)

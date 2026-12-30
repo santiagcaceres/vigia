@@ -20,15 +20,14 @@ import time
 import cv2
 
 from . import estilo
-from .ventana import fit, mosaic
-from .vista import PrivateViewWorker
+from .ventana import fit, mosaic, tab_visible
+from .vista import HIDE_STOP_S, PrivateViewWorker
 
 log = logging.getLogger("vigia.identidad")
 
 TAB_TEXT = "  Identidad reservada  "
 DRAW_MS = 100  # el mosaico se redibuja 10 veces por segundo (con la pestaña a la vista)
 LIST_EVERY_S = 1.0  # la lista y los estados, una vez por segundo
-HIDE_STOP_S = 60.0  # oculta más que esto: se cierra el video (al volver se abre solo)
 RETRY_S = 5.0  # si no se pudo pedir cómo conectarse, se reintenta
 EMPTY_TEXT = ("Elegí a la izquierda las cámaras que querés ver con las caras tapadas\n\n"
               "Un clic abre la cámara acá (Ctrl o Mayús para ver varias a la vez).\n"
@@ -111,11 +110,7 @@ class IdentidadReservada:
         return getter() if getter else None
 
     def visible(self) -> bool:
-        nb = self.notebook
-        try:
-            return nb is not None and nb.select() == str(self.tab)
-        except Exception:  # noqa: BLE001 - la ventana se está cerrando
-            return False
+        return self.notebook is not None and tab_visible(self.root, self.notebook, self.tab)
 
     def _tick(self) -> None:
         try:

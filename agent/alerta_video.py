@@ -58,6 +58,7 @@ AI_DELAY_MS = 600  # la IA arranca recién si la alerta sigue a la vista este ra
 MAX_DECODE = (1280, 720)  # el cuadro se decodifica a lo sumo a este tamaño (después se ajusta al lugar)
 NEAR_S = 0.35  # lo que vio la IA en un cuadro vale hasta 0,35 s antes y después
 BRIDGE_S = 1.2  # a quien la IA perdió de vista menos que esto entre dos cuadros se le completa el recuadro
+REC_REACH_S = 2.5  # hasta a esta distancia, lo que ve la IA puede cambiar el cuadro que se está mirando
 SMALL_PERSON = 0.45  # quien ocupa menos que esta parte del alto va con líneas finas (el esqueleto le taparía las manos)
 ZOOM_BEFORE, ZOOM_AFTER = 5.0, 4.0  # «Acercar»: desde 5 s antes de la alerta hasta 4 s después
 ZOOM_SIZE = 0.50  # qué parte del alto ocupa el recuadro ampliado
@@ -615,6 +616,7 @@ class AlertPlayer:
         self._job = None
         self._ai_job = None
         self._gen = 0
+        self.hidden = False  # «Alertas» no está a la vista: la IA espera y el video queda en pausa (`set_hidden`)
         # (la Oficina: cuando el video deja de correr puede cambiarlo por el del grabador, que llegó mientras tanto)
         self.on_stop: Callable[[], None] | None = None
         self._reset()
@@ -756,7 +758,24 @@ class AlertPlayer:
             return
         gen, stop, path, det = self._gen, self._stop, self.path, self.detection
 
+        def hold() -> None:
+            """Con otra pestaña a la vista (o la app minimizada) la IA espera: no gasta PC en lo que nadie mira. Si se
+            pidió «⬇ Guardar video» con la IA, sigue igual hasta terminar."""
+            if self.hidden and self.pending_save is None and not stop.is_set():
+                cierres.note(ia="en espera (otra pestaña)")
+                while self.hidden and self.pending_save is None and not stop.is_set():
+                    stop.wait(0.2)
+                if not stop.is_set():
+                    cierres.note(ia="analizando")
+
+        def seen(rec: dict) -> None:
+            self._q.put(("rec", gen, rec))
+            hold()
+
         def work() -> None:
+            hold()
+            if stop.is_set():
+                return
             cierres.note(ia="analizando")
             try:
                 if self.ai_setup is not None:
@@ -768,7 +787,7 @@ class AlertPlayer:
                     from .worker import shared_pose
                     detector, pose = agent._detector("yolo"), shared_pose()
                 res = self.analyze_fn(path, detector, pose, fps=5.0, detection=det, stop=stop,
-                                      on_frame=lambda rec: self._q.put(("rec", gen, rec)))
+                                      on_frame=seen)
                 self._q.put(("done", gen, res))
                 if not stop.is_set():
                     cierres.note(ia="lista")
@@ -777,9 +796,29 @@ class AlertPlayer:
                     cierres.note(ia=f"error: {exc}")
                     log.warning("Alertas: no se pudo analizar el clip con la IA: %s", exc)
                     self._q.put(("error", gen, str(exc)))
-        threading.Thread(target=work, name="alerta-ia", daemon=True).start()
+        self._ai_thread = threading.Thread(target=work, name="alerta-ia", daemon=True)
+        self._ai_thread.start()
+
+    def shutdown(self, wait: float = 2.0) -> None:
+        """Se cierra la app: la IA termina el cuadro que tiene entre manos (si el programa sale con un hilo adentro del
+        modelo, la librería lo corta de golpe). No toca la ventana, que ya puede estar cerrada."""
+        self._stop.set()
+        t = getattr(self, "_ai_thread", None)
+        if t is not None and t.is_alive():
+            t.join(wait)
 
     # ---------- controles ----------
+    def set_hidden(self, hidden: bool) -> None:
+        """Se pasó a otra pestaña o se minimizó la app (True), o se volvió (False)."""
+        if hidden == self.hidden:
+            return
+        self.hidden = hidden
+        if hidden:
+            if self.playing:
+                self.pause()
+        else:
+            self._ensure_poll()
+
     def toggle(self) -> None:
         if self.playing:
             return self.pause()
@@ -882,11 +921,11 @@ class AlertPlayer:
         self._update_bar()
         busy = self.playing or (self.reader is not None and self.reader.waiting) or (
             self.reader is not None and not self.ai_done and self.ai_error is None)
-        if busy:
+        if busy and (not self.hidden or self.pending_save is not None):  # (oculta: sigue al volver)
             self._ensure_poll()
 
     def _drain(self) -> bool:
-        changed = False
+        changed = fresh = False
         while True:
             try:
                 kind, gen, data = self._q.get_nowait()
@@ -897,7 +936,10 @@ class AlertPlayer:
             if kind == "rec":
                 self.records.append(data)
                 self.times.append(float(data.get("t", 0.0)))
-                changed = True
+                fresh = True
+                # (se redibuja solo si cambia lo que se ve: la IA avanza por todo el clip, el cuadro es uno)
+                if self.base_t is None or abs(self.times[-1] - self.base_t) <= REC_REACH_S:
+                    changed = True
             elif kind == "done":
                 self.ai_done = True
                 if isinstance(data, dict) and data.get("frames"):
@@ -925,7 +967,7 @@ class AlertPlayer:
                     _dest, _ok, fail = self.pending_save
                     self.pending_save = None
                     fail(f"la IA no pudo analizar el clip ({data})")
-        if changed:
+        if changed or fresh:
             self._refine()
             self._check_person()
         return changed
