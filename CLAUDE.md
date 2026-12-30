@@ -470,6 +470,16 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     22 píxeles) no lo ve (0 de 6 con la persona del tamaño de estas cámaras) y en el recorte del cajero inventa
     «valija» y «notebook». Además, sumar la clase al modelo por lotes de las máquinas rompería el motor guardado de
     TensorRT (misma huella con 8 o 9 clases: cargaría el viejo).
+- **Página para descargar la app: https://analitica-critica.vercel.app/descargar (30 dic, el dueño: «un apartado en el
+  link… que sea solo de descarga de la última versión»).** Pública, sin usuario (`public/descargar/index.html` +
+  `descargar.js`): Windows y Mac con los pasos para abrirla, la versión y el peso; primero (en azul) la de la computadora
+  que se usa, y desde un celular dice que hay que abrirla en una PC. Siempre baja la última publicada: no hay que
+  tocarla al sacar una versión. Links directos: `/api/app/latest/windows` y `/api/app/latest/mac` (redirigen al .zip
+  de GitHub); `GET /api/app/latest` da versión, fecha y pesos (nada más: ni notas ni repo). La red de Vercel guarda esas
+  respuestas (5 y 2 min) para no gastar las consultas a GitHub; si GitHub no contesta, la página muestra los botones
+  igual. La app sola no da acceso a nada: pide usuario. En la entrada de la web hay un link «Descargar la app».
+  `/api/app/update` y `/api/app/download` siguen pidiendo usuario. Prueba:
+  `tests/test_actualizar.py::test_pagina_publica_de_descarga`.
 - **La mano que vuelve a donde ya la tenía no es guardar algo (29 dic, el arreglo de fondo del cajero con el celular).**
   - **Las zonas de Cristino anduvieron:** «Caja agraciada» y «agraciada 3» pasaron de 868 alertas en 4 días a 1 en las
     27 horas siguientes. Las otras siguen: «Canal 3» (170) dio 105 en ese rato, con 3 dudosas.

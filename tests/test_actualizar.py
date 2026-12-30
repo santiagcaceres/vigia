@@ -161,6 +161,53 @@ def test_la_mac_pide_su_zip(app, monkeypatch):
         assert c.get("/api/app/update", params={"plataforma": "mac", "download": 1}).status_code == 404
 
 
+def test_pagina_publica_de_descarga(tmp_path, db_url, monkeypatch):
+    """30 dic: /descargar baja la última versión sin usuario. Si GitHub no contesta, la página anda igual."""
+    app = create_app(Settings(data_dir=tmp_path / "data", database_url=db_url, admin_password=ADMIN[1], serve_public=True,
+                              github_token=""))
+    assets = [{"id": 77, "name": "AnaliticaCritica-windows.zip", "size": 90_000_000},
+              {"id": 78, "name": "AnaliticaCritica-mac.zip", "size": 120_000_000}]
+    calls, down = [], []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.path)
+        if down:
+            return httpx.Response(403, headers={"x-ratelimit-remaining": "0"})
+        if req.url.path.endswith("/releases/latest"):
+            return httpx.Response(200, json={"tag_name": "agente-v1.65.1", "published_at": "2026-12-26T10:00:00Z",
+                                             "body": "notas internas", "assets": assets})
+        return httpx.Response(302, headers={"location": "https://objects.example/" + req.url.path.rsplit("/", 1)[1]})
+
+    real = httpx.Client
+    monkeypatch.setattr("server.main.httpx.Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    with TestClient(app) as c:
+        page = c.get("/descargar/")
+        assert page.status_code == 200 and "/api/app/latest/windows" in page.text and "/api/app/latest/mac" in page.text
+        assert "<script>" not in page.text and c.get("/descargar/descargar.js").status_code == 200  # (la CSP no deja en línea)
+        info = c.get("/api/app/latest")
+        # solo lo que muestra la página (ni las notas ni el repositorio), y la red de Vercel la guarda un rato
+        assert info.json() == {"version": "1.65.1", "published_at": "2026-12-26T10:00:00Z", "windows": 90_000_000,
+                               "mac": 120_000_000}
+        assert "s-maxage=300" in info.headers["cache-control"]
+        for _ in range(5):
+            for k, asset in (("windows", "77"), ("mac", "78")):
+                r = c.get(f"/api/app/latest/{k}", follow_redirects=False)
+                assert r.status_code == 302 and r.headers["location"] == "https://objects.example/" + asset
+        assert len(calls) == 3  # (muchas descargas juntas no gastan las consultas a GitHub)
+        assert c.get("/api/app/latest/linux").status_code == 422
+        # lo de la app sigue pidiendo usuario
+        assert c.get("/api/app/update").status_code == 401 and c.get("/api/app/download").status_code == 401
+    app2 = create_app(app.state.settings)
+    down.append(1)
+    with TestClient(app2) as c:
+        assert c.get("/api/app/latest").json() == {"version": None}
+        assert c.get("/api/app/latest/windows", follow_redirects=False).status_code == 503
+        down.clear()
+        assets.pop()  # una versión que salió solo para Windows
+        assert c.get("/api/app/latest").json()["mac"] is None
+        assert c.get("/api/app/latest/mac", follow_redirects=False).status_code == 404
+
+
 def _mac_app(folder, name="Analítica Crítica.app", tag=b"vieja"):
     exe = folder / name / "Contents" / "MacOS" / "AnaliticaCritica"
     exe.parent.mkdir(parents=True)

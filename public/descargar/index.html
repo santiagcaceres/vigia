@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analítica Crítica · Descargar la app</title>
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="/img/favicon-32.png">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<style>
+  /* el estilo de Analítica Crítica (como la web y la app): azul de la marca sobre fondo claro */
+  :root { --bg:#f3f5f9; --panel:#fff; --line:#d8dee9; --text:#1d2433; --muted:#5b6579; --accent:#011b5d; color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+    font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 32px 16px 48px; }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:20px; margin-bottom:28px; color:var(--accent); }
+  .mark { width:30px; height:30px; flex:none; background:url("/img/logo.png") center / contain no-repeat; }
+  h1 { font-size:26px; line-height:1.25; margin:0 0 4px; }
+  h2 { font-size:18px; margin:0; }
+  p { margin:0; }
+  .muted { color:var(--muted); }
+  .list { display:flex; flex-direction:column; gap:16px; margin-top:24px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:20px; }
+  .top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; }
+  .top .muted { font-size:14px; }
+  a.btn { display:inline-block; background:var(--panel); color:var(--accent); border:1px solid var(--accent);
+    text-decoration:none; font-weight:600; padding:11px 20px; border-radius:10px; }
+  a.btn:hover, a.btn:focus-visible { background:#e8edf8; }
+  .mine a.btn { background:var(--accent); color:#fff; }
+  .mine a.btn:hover, .mine a.btn:focus-visible { background:#0a2f8a; }
+  .none a.btn { display:none; }
+  ol { margin:16px 0 0; padding:14px 0 0 22px; border-top:1px solid var(--line); }
+  li + li { margin-top:6px; }
+  .phone { margin-top:20px; padding:12px 16px; border-radius:10px; background:#fff4e0; border:1px solid #f0d199; }
+  .foot { color:var(--muted); font-size:14px; margin-top:24px; }
+  [hidden] { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><span class="mark"></span>Analítica Crítica</div>
+  <h1>Descargar la app</h1>
+  <p class="muted" id="version">Siempre baja la última versión.</p>
+  <p class="phone" id="phone" hidden>La app es para computadora. Abrí esta misma página desde la PC o la Mac.</p>
+
+  <div class="list" id="list">
+    <section class="card mine" id="windows">
+      <div class="top">
+        <div><h2>Windows</h2><p class="muted">Windows 10 u 11<span data-size></span></p></div>
+        <a class="btn" href="/api/app/latest/windows">Descargar para Windows</a>
+      </div>
+      <ol>
+        <li>Abrí el .zip y pasá lo que trae a una carpeta tuya, por ejemplo en Documentos.</li>
+        <li>Desde esa carpeta, abrí <b>VigiaAgente.exe</b>. La primera vez cambia solo de nombre a «Analítica Crítica».</li>
+        <li>Si aparece «Windows protegió su PC», tocá <b>Más información</b> y después <b>Ejecutar de todas formas</b>.</li>
+      </ol>
+    </section>
+    <section class="card" id="mac">
+      <div class="top">
+        <div><h2>Mac</h2><p class="muted">Con procesador Apple (M1 o más nuevo)<span data-size></span></p></div>
+        <a class="btn" href="/api/app/latest/mac">Descargar para Mac</a>
+      </div>
+      <ol>
+        <li>Abrí el .zip y arrastrá <b>Analítica Crítica</b> a la carpeta Aplicaciones.</li>
+        <li>La primera vez, hacé clic derecho sobre la app y elegí <b>Abrir</b>.</li>
+        <li>Si no la deja abrir: Configuración del Sistema, <b>Privacidad y seguridad</b>, <b>Abrir igual</b>.</li>
+      </ol>
+    </section>
+  </div>
+
+  <p class="foot">Para entrar hace falta un usuario del equipo. Si ya tenés la app instalada, no hace falta bajarla de
+    nuevo: actualizala con «Buscar actualización», arriba a la derecha.</p>
+</div>
+<script src="/descargar/descargar.js"></script>
+</body>
+</html>

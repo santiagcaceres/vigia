@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -1846,6 +1846,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     release_cache: dict[str, tuple[float, dict]] = {}
+    signed_cache: dict[int, tuple[float, str]] = {}
+    SIGNED_FOR_S = 120  # (el link firmado de GitHub dura más; se reusa este rato para no gastar consultas)
+
+    def github() -> httpx.Client:
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        if st.github_token:
+            headers["Authorization"] = "Bearer " + st.github_token
+        return httpx.Client(timeout=15, headers=headers)
+
+    def latest_release(h: httpx.Client) -> dict:
+        """La última versión publicada, guardada 5 minutos: GitHub sin token deja 60 consultas por hora por IP y Vercel
+        sale por IPs compartidas (cada app que abre pregunta)."""
+        cached = release_cache.get("rel")
+        if cached and time.time() - cached[0] < 300:
+            return cached[1]
+        r = h.get(f"https://api.github.com/repos/{st.github_repo}/releases/latest")
+        if r.status_code == 403 and r.headers.get("x-ratelimit-remaining") == "0":
+            raise HTTPException(503, "GitHub está limitando las consultas: probá de nuevo en unos minutos")
+        if r.status_code in (401, 403, 404):
+            raise HTTPException(503, "El servidor no puede leer las versiones publicadas en GitHub (si el "
+                                     "repositorio es privado, falta GITHUB_TOKEN en Vercel o venció).")
+        r.raise_for_status()
+        rel = r.json()
+        release_cache["rel"] = (time.time(), rel)
+        return rel
+
+    def release_asset(rel: dict, plataforma: str) -> dict | None:
+        suffix = "mac.zip" if plataforma == "mac" else "windows.zip"
+        return next((x for x in rel.get("assets") or [] if x.get("name", "").endswith(suffix)), None)
+
+    def release_version(rel: dict) -> str:
+        return (rel.get("tag_name") or "").removeprefix("agente-v").removeprefix("v")
+
+    def signed_asset(h: httpx.Client, asset: dict | None, plataforma: str) -> str:
+        """El link directo al .zip (de GitHub, vence solo)."""
+        if not asset:
+            raise HTTPException(404, "La última versión no tiene el .zip para "
+                                     + ("Mac" if plataforma == "mac" else "Windows"))
+        kept = signed_cache.get(asset["id"])
+        if kept and time.time() - kept[0] < SIGNED_FOR_S:
+            return kept[1]
+        d = h.get(f"https://api.github.com/repos/{st.github_repo}/releases/assets/{asset['id']}",
+                  headers={"Accept": "application/octet-stream"}, follow_redirects=False)
+        if d.status_code not in (301, 302, 303, 307, 308):
+            raise HTTPException(502, f"GitHub no dio el link de descarga ({d.status_code})")
+        signed_cache[asset["id"]] = (time.time(), d.headers["location"])
+        return d.headers["location"]
 
     @app.get("/api/app/update")
     def app_update(download: bool = False, plataforma: Literal["windows", "mac"] = "windows",
@@ -1855,47 +1902,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         es privado hace falta GITHUB_TOKEN en el servidor (el programa nunca ve ese token).
         `plataforma=mac` (la app de Mac, desde el 2 dic): el .zip de Mac; si esa versión no lo trae (salió solo la de
         Windows), `version` va vacía (para la Mac no hay nada nuevo). Sin `plataforma`, Windows, como siempre."""
-        gh = "https://api.github.com/repos/" + st.github_repo
-        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-        if st.github_token:
-            headers["Authorization"] = "Bearer " + st.github_token
         try:
-            with httpx.Client(timeout=15, headers=headers) as h:
-                # la última versión se guarda 5 minutos: GitHub sin token deja 60 consultas por hora por IP y Vercel
-                # sale por IPs compartidas (cada app que abre pregunta)
-                cached = release_cache.get("rel")
-                if cached and time.time() - cached[0] < 300:
-                    rel = cached[1]
-                else:
-                    r = h.get(gh + "/releases/latest")
-                    if r.status_code == 403 and r.headers.get("x-ratelimit-remaining") == "0":
-                        raise HTTPException(503, "GitHub está limitando las consultas: probá de nuevo en unos minutos")
-                    if r.status_code in (401, 403, 404):
-                        raise HTTPException(503, "El servidor no puede leer las versiones publicadas en GitHub (si el "
-                                                 "repositorio es privado, falta GITHUB_TOKEN en Vercel o venció).")
-                    r.raise_for_status()
-                    rel = r.json()
-                    release_cache["rel"] = (time.time(), rel)
-                suffix = "mac.zip" if plataforma == "mac" else "windows.zip"
-                asset = next((x for x in rel.get("assets") or [] if x.get("name", "").endswith(suffix)), None)
-                tag = rel.get("tag_name") or ""
-                version = tag.removeprefix("agente-v").removeprefix("v")
-                out = {"version": version if asset or plataforma != "mac" else None, "tag": tag,
-                       "published_at": rel.get("published_at"), "notes": rel.get("body") or "",
-                       "size": (asset or {}).get("size"), "url": None, "plataforma": plataforma}
-                if download:
-                    if not asset:
-                        raise HTTPException(404, "La última versión no tiene el .zip para "
-                                                 + ("Mac" if plataforma == "mac" else "Windows"))
-                    d = h.get(f"{gh}/releases/assets/{asset['id']}", headers={"Accept": "application/octet-stream"},
-                              follow_redirects=False)
-                    if d.status_code in (301, 302, 303, 307, 308):
-                        out["url"] = d.headers["location"]
-                    else:
-                        raise HTTPException(502, f"GitHub no dio el link de descarga ({d.status_code})")
-                return out
+            with github() as h:
+                rel = latest_release(h)
+                asset = release_asset(rel, plataforma)
+                return {"version": release_version(rel) if asset or plataforma != "mac" else None,
+                        "tag": rel.get("tag_name") or "", "published_at": rel.get("published_at"),
+                        "notes": rel.get("body") or "", "size": (asset or {}).get("size"),
+                        "url": signed_asset(h, asset, plataforma) if download else None, "plataforma": plataforma}
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"No se pudo consultar GitHub: {exc}") from exc
+
+    # la página de descarga (public/descargar, 30 dic): sin usuario, solo la última versión. La red de Vercel guarda las
+    # respuestas un rato: muchas visitas juntas no llegan ni al servidor ni a GitHub
+    @app.get("/api/app/latest")
+    def app_latest() -> JSONResponse:
+        """Qué versión se baja y cuánto pesa cada una (None: esa versión no la trae). Si GitHub no contesta, todo vacío:
+        la página muestra los botones igual."""
+        try:
+            with github() as h:
+                rel = latest_release(h)
+        except (HTTPException, httpx.HTTPError) as exc:
+            log.warning("Página de descarga: no se pudo leer la última versión (%s)", exc)
+            return JSONResponse({"version": None}, headers={"Cache-Control": "public, max-age=0, s-maxage=30"})
+        sizes = {k: (release_asset(rel, k) or {}).get("size") for k in ("windows", "mac")}
+        return JSONResponse({"version": release_version(rel), "published_at": rel.get("published_at"), **sizes},
+                            headers={"Cache-Control": "public, max-age=0, s-maxage=300"})
+
+    @app.get("/api/app/latest/{plataforma}")
+    def app_latest_download(plataforma: Literal["windows", "mac"]) -> RedirectResponse:
+        """Baja el .zip de la última versión. La app sola no da acceso a nada: para entrar hace falta un usuario."""
+        try:
+            with github() as h:
+                url = signed_asset(h, release_asset(latest_release(h), plataforma), plataforma)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "No se pudo preparar la descarga: probá de nuevo en unos minutos") from exc
+        return RedirectResponse(url, status_code=302, headers={"Cache-Control": f"public, max-age=0, s-maxage={SIGNED_FOR_S}"})
 
     @app.get("/api/meta")
     def meta(_: User = Depends(current_user)) -> dict:
