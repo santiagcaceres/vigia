@@ -479,6 +479,9 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     lo guarda y sigue sola; si no, el estado de la cámara dice «el grabador … ya no está en la cuenta de Hik-Connect de
     este cliente…» o «el canal N… ya no está». La lista se pide a lo sumo cada 10 minutos por cámara. Prueba:
     `test_la_camara_que_ya_no_existe_se_busca_de_nuevo_o_dice_por_que`.
+  - **Confirmado al publicarlo (30 dic, 13:55):** la lista de la cuenta de Minas ya no tiene ninguna cámara de ese
+    grabador: lo sacaron o lo pasaron a otra cuenta. Hay que volver a agregarlo al equipo en Hik-Connect for Teams (y
+    mirar que el cifrado de video quede apagado); vuelve solo en unos 10 minutos, con el id nuevo.
 - **Página para descargar la app: https://analitica-critica.vercel.app/descargar (30 dic, el dueño: «un apartado en el
   link… que sea solo de descarga de la última versión»).** Pública, sin usuario (`public/descargar/index.html` +
   `descargar.js`): Windows y Mac con los pasos para abrirla, la versión y el peso; primero (en azul) la de la computadora
