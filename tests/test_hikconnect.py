@@ -1,6 +1,7 @@
 """Cámaras Hikvision por la nube de Hik-Connect (sin puertos): servidor (API simulada) y agente."""
 
 import json
+import time
 import types
 
 import httpx
@@ -707,3 +708,58 @@ def test_sesion_ezopen_para_la_prueba_del_reproductor(app, fake):
         with app.state.Session() as s:
             whats = [a.what for a in s.query(CredentialAccess).filter(CredentialAccess.camera_id == cam["id"])]
         assert whats.count("ezopen") >= 2 and "prueba" in whats
+
+
+def test_la_camara_que_ya_no_existe_se_busca_de_nuevo_o_dice_por_que(app, fake, monkeypatch):
+    """Minas (desde el 3 dic): «Resource does not exist{OPEN000503}». Si el grabador se volvió a agregar, la cámara
+    tiene otro id y se toma solo; si no está en la cuenta, el motivo lo dice y la lista no se pide en cada reintento."""
+    cuenta = {"serie": "F12345678", "ids": ("nuevo-1", "nuevo-2")}
+    normal = FakeHikConnect.__call__
+
+    def api(self, req):
+        body = json.loads(req.content or b"{}")
+        if req.url.path.endswith("/areas/cameras/get"):
+            self.calls.append((f"{req.url.host}{req.url.path}", body))
+            return httpx.Response(200, json={"errorCode": "0", "data": {"camera": [
+                {"id": rid, "name": f"C{i}", "channelNo": i, "device": {"devInfo": {"serialNo": cuenta["serie"]}}}
+                for i, rid in enumerate(cuenta["ids"], 1)]}})
+        if req.url.path.endswith("/live/address/get") and body["resourceId"] not in cuenta["ids"]:
+            self.calls.append((f"{req.url.host}{req.url.path}", body))
+            return httpx.Response(200, json={"errorCode": "OPEN000503", "message": "Resource does not exist"})
+        return normal(self, req)
+
+    monkeypatch.setattr(FakeHikConnect, "__call__", api)
+    with TestClient(app) as c:
+        c.post("/api/login", json={"username": ADMIN[0], "password": ADMIN[1]})
+        cid = c.post("/api/clients", json={"name": "Minas", "hc_app_key": "clave", "hc_secret": "secreto"}).json()["id"]
+        ag = c.post("/api/agents", json={"name": "central", "client_id": None}).json()
+        h = {"X-Agent-Token": ag["token"]}
+        cam = c.post("/api/cameras", json={"client_id": cid, "agent_id": ag["id"], "name": "Entrada", "channel": 2,
+                                           "brand": "hikconnect", "hpp_serial": "F12345678",
+                                           "hc_resource_id": "viejo-2"}).json()
+
+        def link():
+            return c.post(f"/api/agent/cameras/{cam['id']}/stream-url", json={"kind": "live"}, headers=h)
+
+        def listas():
+            return sum(1 for u, _ in fake.calls if u.endswith("/areas/cameras/get"))
+
+        # se volvió a agregar: otro id, mismo grabador y canal
+        r = link()
+        assert r.status_code == 200 and "/nuevo-2/" in r.json()["url"], r.text
+        assert c.get("/api/cameras").json()[0]["hc_resource_id"] == "nuevo-2"
+        # lo sacaron de la cuenta (queda otro grabador)
+        cuenta.update(serie="G99999999", ids=("otro-1",))
+        antes = listas()
+        for _ in range(3):
+            r = link()
+            assert r.status_code == 502
+            assert "F12345678 ya no está en la cuenta de Hik-Connect" in r.json()["detail"], r.text
+            assert "OPEN000503" in r.json()["detail"]
+        assert listas() == antes + 1  # la máquina reintenta cada minuto: la lista, una vez cada 10
+        # el grabador está, ese canal no
+        cuenta.update(serie="F12345678", ids=("nuevo-1",))
+        monkeypatch.setattr("server.main.time.monotonic", lambda now=time.monotonic: now() + 700)
+        r = link()
+        assert r.status_code == 502 and "el canal 2 del grabador F12345678 ya no está" in r.json()["detail"]
+        assert c.get("/api/cameras").json()[0]["hc_resource_id"] == "nuevo-2"  # lo guardado no se pierde

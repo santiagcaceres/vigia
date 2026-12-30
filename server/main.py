@@ -3542,21 +3542,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "analysis": analysis,
         }
 
+    # cámara -> (id que no existe, cuándo se buscó, por qué): para no pedir la lista con cada reintento
+    hc_missing: dict[int, tuple[str | None, float, str]] = {}
+
+    def hc_find(c: Camera, api: hikconnect.HikConnect) -> tuple[dict | None, int]:
+        """La cámara en la lista de Hik-Connect, por serie del grabador y canal, y cuántas hay de esa serie."""
+        cams = [x for x in api.cameras() if x["serial"].upper() == (c.hpp_serial or "").upper()]
+        pick = next((x for x in cams if x["channel"] == c.channel), None)
+        if pick is None and len(cams) >= c.channel and all(x["channel"] is None for x in cams):
+            pick = cams[c.channel - 1]  # sin número de canal en la respuesta: por orden
+        return pick, len(cams)
+
     def hc_resource(s, c: Camera, api: hikconnect.HikConnect) -> str:
         """El id de la cámara en Hik-Connect. Si no se eligió al cargarla, se busca por serie del grabador y canal (y
         se guarda)."""
         if not c.hc_resource_id:
-            cams = [x for x in api.cameras() if x["serial"].upper() == (c.hpp_serial or "").upper()]
-            pick = next((x for x in cams if x["channel"] == c.channel), None)
-            if pick is None and len(cams) >= c.channel and all(x["channel"] is None for x in cams):
-                pick = cams[c.channel - 1]  # sin número de canal en la respuesta: por orden
+            pick, n = hc_find(c, api)
             if pick is None:
                 raise hikconnect.HikConnectError(
                     f"No encontré el canal {c.channel} del grabador {c.hpp_serial} en Hik-Connect "
-                    f"({len(cams)} cámaras de esa serie). ¿Está agregado al equipo?")
+                    f"({n} cámaras de esa serie). ¿Está agregado al equipo?")
             c.hc_resource_id = pick["id"]
             s.commit()
         return c.hc_resource_id
+
+    def hc_moved(s, c: Camera, api: hikconnect.HikConnect, exc: hikconnect.HikConnectError) -> None:
+        """Hik-Connect dice que la cámara «no existe» (OPEN000503: Minas, desde el 3 dic). Si el grabador se sacó y se
+        volvió a agregar, la misma cámara tiene otro id: se busca por serie y canal y se guarda el nuevo (el que llama
+        vuelve a pedir el link). Si no está, el error dice eso. La lista se pide a lo sumo cada 10 minutos por cámara:
+        la máquina reintenta cada minuto."""
+        if not hikconnect.gone(exc) or not c.hpp_serial:
+            raise exc
+        said = hc_missing.get(c.id)
+        if said and said[0] == c.hc_resource_id and time.monotonic() - said[1] < 600:
+            raise hikconnect.HikConnectError(said[2]) from exc
+        pick, n = hc_find(c, api)
+        if pick is None:
+            why = (f"el grabador {c.hpp_serial} ya no está en la cuenta de Hik-Connect de este cliente (lo sacaron o lo "
+                   "pasaron a otra cuenta): hay que volver a agregarlo en Hik-Connect for Teams" if not n else
+                   f"el canal {c.channel} del grabador {c.hpp_serial} ya no está en la cuenta de Hik-Connect de este "
+                   f"cliente (de ese grabador se ven {n} cámaras)")
+        elif pick["id"] == c.hc_resource_id:
+            why = ("la cámara figura en la cuenta de Hik-Connect pero no entrega su video: revisá en Hik-Connect for "
+                   "Teams si se ve y si la clave de la API tiene permiso sobre ese grabador")
+        else:
+            log.info("Hik-Connect: la cámara %s cambió de id (%s → %s): el grabador se volvió a agregar", c.id,
+                     c.hc_resource_id, pick["id"])
+            c.hc_resource_id = pick["id"]
+            s.commit()
+            return
+        why = f"{why} ({exc})"
+        log.warning("Hik-Connect: cámara %s: %s", c.id, why)
+        hc_missing[c.id] = (c.hc_resource_id, time.monotonic(), why)
+        raise hikconnect.HikConnectError(why) from exc
 
     def hc_stream_url(s, c: Camera, kind: str, quality: str = "sub", start: datetime | None = None,
                       end: datetime | None = None, protocol: str = "hls") -> str:
@@ -3568,8 +3606,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             hc_resource(s, c, api)
             # sin `code`: con el cifrado de video prendido Hikvision no entrega HLS aunque se mande el código
             # (EVZ60019; solo sirve para su reproductor EZOPEN). Hay que apagar el cifrado en el grabador.
-            url = api.stream_url(c.hc_resource_id, c.hpp_serial or "", kind, quality, start, end,
-                                 protocol=protocol if kind == "live" else "hls")
+            def link() -> str:
+                return api.stream_url(c.hc_resource_id, c.hpp_serial or "", kind, quality, start, end,
+                                      protocol=protocol if kind == "live" else "hls")
+
+            try:
+                url = link()
+            except hikconnect.HikConnectError as exc:
+                hc_moved(s, c, api, exc)  # si no tiene arreglo, sale con el motivo
+                url = link()
             if client.hc_api_url is None and api.server:
                 client.hc_api_url = api.server  # recordar la región que anduvo
                 s.commit()

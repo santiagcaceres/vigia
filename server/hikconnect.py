@@ -123,6 +123,11 @@ def channel_of(cam: dict) -> int | None:
     return int(m.group(1)) if m and int(m.group(1)) > 0 else None
 
 
+def gone(exc: Exception) -> bool:
+    """¿Hik-Connect dice que esa cámara no existe en la cuenta? (el id guardado ya no vale)."""
+    return "OPEN000503" in str(exc)
+
+
 class HikConnect:
     def __init__(self, app_key: str, secret: str, api_url: str | None = None, timeout: float = 20.0):
         if not app_key or not secret:

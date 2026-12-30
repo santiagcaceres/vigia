@@ -470,6 +470,15 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     22 píxeles) no lo ve (0 de 6 con la persona del tamaño de estas cámaras) y en el recorte del cajero inventa
     «valija» y «notebook». Además, sumar la clase al modelo por lotes de las máquinas rompería el motor guardado de
     TensorRT (misma huella con 8 o 9 clases: cargaría el viejo).
+- **Minas sin imagen desde el 3 dic: «Resource does not exist{OPEN000503}» (30 dic, el dueño: «¿y qué pasó con
+  Minas?»).** Las dos que se analizan (7 y 29, por Hik-Connect) dieron imagen por última vez el 3 dic a las 13:53. La
+  clave de la API anda (da el token); lo que Hik-Connect dice es que esas cámaras no existen en la cuenta: el grabador
+  se sacó del equipo o se volvió a agregar (ahí cambian los ids). No es el caso de Sanfer, que dice «The device is
+  offline{EVZ20007}» (grabador apagado o sin internet; última imagen el 21 dic).
+  - Ahora el servidor (`hc_moved`): si una cámara «no existe», la busca de nuevo por serie y canal; si está con otro id,
+    lo guarda y sigue sola; si no, el estado de la cámara dice «el grabador … ya no está en la cuenta de Hik-Connect de
+    este cliente…» o «el canal N… ya no está». La lista se pide a lo sumo cada 10 minutos por cámara. Prueba:
+    `test_la_camara_que_ya_no_existe_se_busca_de_nuevo_o_dice_por_que`.
 - **Página para descargar la app: https://analitica-critica.vercel.app/descargar (30 dic, el dueño: «un apartado en el
   link… que sea solo de descarga de la última versión»).** Pública, sin usuario (`public/descargar/index.html` +
   `descargar.js`): Windows y Mac con los pasos para abrirla, la versión y el peso; primero (en azul) la de la computadora
