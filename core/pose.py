@@ -25,7 +25,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .detectors import OnnxSession, SessionPool
+from .detectors import GpuClosed, OnnxSession, SessionPool
 from .geometry import BBox, iou
 
 log = logging.getLogger("vigia.pose")
@@ -61,6 +61,8 @@ class PoseEstimator:
         runner = self.runner
         try:
             return runner.run(canvas)
+        except GpuClosed:  # (la app se está cerrando)
+            raise
         except Exception as exc:  # noqa: BLE001
             if not self.model_path:
                 raise
@@ -82,6 +84,8 @@ class PoseEstimator:
             return [self._run(c) for c in canvases]
         try:
             return many(canvases)
+        except GpuClosed:
+            raise
         except Exception:  # noqa: BLE001 - falló el lote: de a uno, que tiene su propio plan B (pasar al procesador)
             return [self._run(c) for c in canvases]
 

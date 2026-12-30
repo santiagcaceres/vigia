@@ -1035,8 +1035,8 @@ def watch_crashes(data_dir: Path) -> None:
 
 def crashed_in_ai(data_dir: Path) -> bool:
     """¿La vez anterior, con esta misma versión, el programa se cerró de golpe adentro del modelo (la placa de video)?
-    Hacen falta las dos cosas: que no haya cerrado bien (quedó la marca `en-marcha.json`) y que lo último que escribió
-    faulthandler sea del modelo. Lo que pasó con versiones anteriores no cuenta: la 1.66 arregló su causa."""
+    Hacen falta las dos cosas: que no haya cerrado bien (quedó la marca `en-marcha.json`) y que el hilo que falló, según
+    lo que escribió faulthandler, estuviera adentro del modelo. Lo que pasó con versiones anteriores no cuenta: la 1.66 arregló su causa."""
     try:
         if not (data_dir / cierres.RUN_FILE).exists():
             return False
@@ -1050,7 +1050,11 @@ def crashed_in_ai(data_dir: Path) -> bool:
     if last < 0:
         return False
     head, _, body = text[last:].partition("\n")
-    return f"(versión {actualizar.VERSION})" in head and "onnxruntime" in body
+    if f"(versión {actualizar.VERSION})" not in head:
+        return False
+    # el hilo que falló es «Current thread» (los demás también salen, y la IA casi siempre está andando en alguno)
+    _, found, failed = body.partition("Current thread")
+    return "onnxruntime" in (failed.split("\n\n")[0] if found else body)
 
 
 def ai_on_cpu_if_it_crashed(data_dir: Path) -> None:

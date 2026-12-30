@@ -99,6 +99,10 @@ GPU_REST = 0.2  # después de cada cuadro, la placa descansa esta parte de lo qu
 GPU_REST_MAX_S = 0.015
 
 
+class GpuClosed(RuntimeError):
+    """La app se está cerrando: ya no se manda nada a la placa de video."""
+
+
 class GpuTurn:
     """De a un modelo por vez en la placa de video de Windows (DirectML), en todo el programa (30 dic).
 
@@ -112,9 +116,13 @@ class GpuTurn:
     def __init__(self):
         self._lock = threading.Lock()
         self._t0 = self._ready = 0.0
+        self._closed = False
 
     def __enter__(self):
         self._lock.acquire()
+        if self._closed:  # (con un error y no esperando para siempre: un hilo trabado no dejaría salir al programa)
+            self._lock.release()
+            raise GpuClosed("la app se está cerrando")
         wait = self._ready - time.perf_counter()
         if wait > 0:
             time.sleep(min(wait, GPU_REST_MAX_S))
@@ -129,7 +137,11 @@ class GpuTurn:
     def close(self, timeout: float = 3.0) -> bool:
         """Al cerrar la app: espera a que termine el cuadro que está en la placa y no deja entrar a ninguno más (si el
         programa sale con un hilo adentro del modelo, la librería lo corta de golpe). True si quedó libre."""
-        return self._lock.acquire(timeout=timeout)
+        self._closed = True
+        free = self._lock.acquire(timeout=timeout)
+        if free:
+            self._lock.release()
+        return free
 
 
 gpu_turn = GpuTurn()
@@ -238,6 +250,8 @@ class OnnxSession:
                 try:
                     with gpu_turn:
                         return self.session.run(None, {self.input_name: blob})[0][0]
+                except GpuClosed:
+                    raise
                 except Exception as exc:  # noqa: BLE001 - la placa dejó de responder (Windows la reinició)
                     self._to_cpu(exc)
                     return self.session.run(None, {self.input_name: blob})[0][0]

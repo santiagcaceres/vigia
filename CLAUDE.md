@@ -470,6 +470,44 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
     22 píxeles) no lo ve (0 de 6 con la persona del tamaño de estas cámaras) y en el recorte del cajero inventa
     «valija» y «notebook». Además, sumar la clase al modelo por lotes de las máquinas rompería el motor guardado de
     TensorRT (misma huella con 8 o 9 clases: cargaría el viejo).
+- **«La app crashea las PC» (30 dic, el dueño: «¿hay alguna forma de cargar por pestaña, o hacer algo para que sea más
+  liviana mientras se ejecuta?»; app 1.66.0).** Los informes de cierre de la 1.65.1 dieron la causa (`app_crashes`, PC
+  de mateo, Windows 11, 12 núcleos, 17 GB): 3 cierres en 3 minutos, los 3 con «access violation» y **dos hilos adentro de
+  la placa de video a la vez**: el detector (una cámara que quedó elegida en «En vivo») y la postura (el clip de una
+  alerta). Es casi seguro lo mismo que le pasaba a Nico el 24 dic (pasando rápido, la IA de una alerta termina mientras
+  arranca la de la siguiente); de su PC todavía no llegó ningún informe.
+  - **Un solo modelo por vez en DirectML** (`core.detectors.GpuTurn`, `gpu_turn`, para todas las sesiones del programa;
+    las máquinas con NVIDIA y el procesador no cambian), con un respiro del 20 % entre cuadros (el escritorio también usa
+    la placa). La documentación de DirectML dice que dos sesiones distintas pueden correr a la vez: en esas PCs, no.
+  - **Si la placa deja de responder** (Windows reinicia el driver), esa sesión pasa al procesador con el programa andando
+    (`OnnxSession._to_cpu`). **Si igual cierra el programa**, la próxima vez la IA arranca en el procesador
+    (`crashed_in_ai`: la misma versión, no cerró bien y el hilo que falló estaba en el modelo →
+    `ia-en-procesador.txt`; borrarlo para volver a la placa).
+  - **Por pestaña:** la app abre en «Inicio» sin conectarse a ninguna cámara; «En vivo» se conecta al entrar, se pausa al
+    salir (o al minimizar) y a los 20 s cierra el video (`HIDE_STOP_S`, `Agent._demand_tick`, `Ventana.live_visible`);
+    al volver se abre sola. Igual «Identidad reservada». En «Alertas», el clip se baja y se analiza recién con la pestaña
+    a la vista, y la IA y el video esperan si se pasa a otra (`AlertPlayer.set_hidden`; con «Guardar video» pedido, no
+    espera). «Entrenar IA hurtos» pausa el video.
+  - **Más liviana:** el mosaico se redibuja solo si llegó un cuadro (antes, en cada vuelta de la ventana); 2 hilos por
+    video (antes, uno por núcleo); la IA en el procesador usa a lo sumo la mitad de los núcleos (`cpu_threads`) y no da
+    vueltas esperando; en Windows el programa va con prioridad baja y la ventana con la normal (`agent/liviano.py`).
+  - **La primera apertura después de actualizar se cerraba** con «FileNotFoundError» (le pasó a mateo a las 10:44): la
+    app nueva heredaba `SSL_CERT_FILE`, que apuntaba a la carpeta temporal de la vieja (`agent.tls_certs`,
+    `restart_app`).
+  - **Medido** (4 núcleos sin placa, 2 cámaras elegidas en «En vivo» con 4 personas cada una; procesador sobre 400 %):
+
+    | | 1.65.1 | 1.66.0 |
+    |---|---|---|
+    | En «Inicio», recién abierta | 380 % | 2 % |
+    | Con «En vivo» a la vista | 381 % (3,2 de 5 cuadros/s) | 298 % (4,8 de 5) |
+    | En otra pestaña | 385 % | 7 %, y 2 % a los 20 s |
+  - **Sin probar:** en una PC con placa de video de verdad (GitHub compila y prueba en un Windows sin placa). El dato que
+    lo confirma: que `app_crashes` no traiga más «caida» de la 1.66.0. El estado de la PC de cada usuario dice ahora qué
+    versión usa: `select u.username, a.last_status->>'version', a.last_seen from agents a join users u on u.id =
+    a.user_id order by a.last_seen desc` («app 1.66.0»; las anteriores dicen «2.0.0»).
+  - La carga de la IA sigue al abrir, con la pantalla de carga: cargarla al entrar a una pestaña dejaría la ventana «No
+    responde» unos segundos. Si hiciera falta más, lo que sigue es la IA en un proceso aparte.
+  - Pruebas: `tests/test_app_liviana.py` y la autoprueba del programa (los dos modelos a la vez).
 - **Minas sin imagen desde el 3 dic: «Resource does not exist{OPEN000503}» (30 dic, el dueño: «¿y qué pasó con
   Minas?»).** Las dos que se analizan (7 y 29, por Hik-Connect) dieron imagen por última vez el 3 dic a las 13:53. La
   clave de la API anda (da el token); lo que Hik-Connect dice es que esas cámaras no existen en la cuenta: el grabador

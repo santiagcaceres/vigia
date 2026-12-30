@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from core import detectors
-from tests.test_cierres import DUMP, _alertas, _pump
+from tests.test_cierres import _alertas, _pump
 
 
 # ------------------------------------------------------------------ la placa de video, de a un modelo por vez
@@ -109,11 +109,13 @@ def test_al_cerrar_no_queda_nadie_adentro_de_la_placa(monkeypatch):
     gpu = _Gpu()
     _fake_ort(monkeypatch, gpu)
     s = detectors.OnnxSession("a.onnx", max_batch=1)
-    stop = threading.Event()
 
     def loop():
-        while not stop.is_set():
-            s.run(np.zeros((640, 640, 3), np.uint8))
+        try:
+            while True:
+                s.run(np.zeros((640, 640, 3), np.uint8))
+        except detectors.GpuClosed:
+            pass
     t = threading.Thread(target=loop, daemon=True)
     t.start()
     time.sleep(0.05)
@@ -121,9 +123,11 @@ def test_al_cerrar_no_queda_nadie_adentro_de_la_placa(monkeypatch):
     runs = gpu.runs
     time.sleep(0.05)
     assert gpu.inside == 0 and gpu.runs == runs
-    detectors.gpu_turn._lock.release()
-    stop.set()
     t.join(5)
+    assert not t.is_alive()  # el que quería entrar no queda trabado (el programa no podría salir)
+    with pytest.raises(detectors.GpuClosed):
+        s.run(np.zeros((640, 640, 3), np.uint8))
+    assert s.device == "GPU (Dml)"  # (cerrar no es una falla de la placa: no pasa al procesador)
 
 
 def test_la_ia_en_el_procesador_deja_lugar_para_la_pc(monkeypatch):
@@ -139,7 +143,11 @@ def test_si_la_placa_cerro_el_programa_la_proxima_va_en_el_procesador(tmp_path, 
     monkeypatch.delenv("VIGIA_DISPOSITIVO", raising=False)
     monkeypatch.setattr(m.actualizar, "VERSION", "1.66.0")
     crash, run = tmp_path / m.CRASH_FILE, tmp_path / cierres.RUN_FILE
-    in_model = DUMP if "onnxruntime" in DUMP else DUMP + '\n  File "onnxruntime\\capi\\x.py", line 296 in run\n'
+    model = '  File "onnxruntime\\capi\\onnxruntime_inference_collection.py", line 296 in run\n'
+    other = '  File "agent\\vista.py", line 186 in _read\n'
+    head = "Windows fatal exception: access violation\n\n"
+    in_model = f"{head}Current thread 0x000030d8 (most recent call first):\n{model}\nThread 0x00001b80:\n{other}"
+    in_video = f"{head}Current thread 0x000030d8 (most recent call first):\n{other}\nThread 0x00001b80:\n{model}"
 
     def start(version, body, closed_well=False):
         crash.write_text(f"--- arranque 2026-12-30 15:00:00 (versión {version})\n{body}", encoding="utf-8")
@@ -155,8 +163,9 @@ def test_si_la_placa_cerro_el_programa_la_proxima_va_en_el_procesador(tmp_path, 
     assert not start("1.65.1", in_model)  # los de antes de este arreglo no cuentan
     assert not start("1.66.0", "")  # se apagó la PC con la app abierta: no fue la placa
     assert not start("1.66.0", in_model, closed_well=True)  # al salir, ya cerrada
-    assert not start("1.66.0", 'Windows fatal exception\n  File "cv2.py", line 1 in read\n')  # otra cosa
+    assert not start("1.66.0", in_video)  # falló otra cosa mientras la IA andaba
     assert start("1.66.0", in_model)
+    assert start("1.66.0", head + "Thread 0x00001b80:\n" + model)  # (falló un hilo propio de la librería)
     assert "placa de video" in (tmp_path / m.AI_CPU_FLAG).read_text(encoding="utf-8")
     monkeypatch.delenv("VIGIA_DISPOSITIVO")
 
