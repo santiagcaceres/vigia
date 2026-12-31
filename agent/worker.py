@@ -22,14 +22,14 @@ from core import caras, cotejo
 from core.clips import clip_fps, video_duration, video_offset, write_mp4
 from core.detectors import DetectionConfig, Detector, tuned
 from core.gestos import GESTURE_NAMES, RETIRED_GESTURES
-from core.imagen import pixel_aspect, square_pixels
+from core.imagen import square_pixels
 from core.metrics import MetricsCollector
 from core.motion import MotionGate
 from core.pose import build_pose
 from core.rules import RuleEngine, parse_config
 from core.scorer import Scorer
 
-from . import clip_fluido, grabador
+from . import clip_fluido, forma, grabador
 from .cameras import (AUTH_HOLD_S, build_camera, download_failure, download_nvr_clip, known_key_note,
                       retry_wait)
 from .live import LiveStreamer, hud
@@ -722,6 +722,18 @@ class CameraWorker:
             self._gpu_off_until = time.monotonic() + 600
             log.warning("[%s] el video por la placa no anduvo (%s): 10 minutos con el procesador", self.name, why)
 
+    def _note_shape(self, shape: "forma.Shape") -> None:
+        """La forma de los píxeles, en el registro y en el estado (`video_sar`: la app dice que llega aplastada)."""
+        sar = shape.sar
+        self.video = {k: v for k, v in self.video.items() if k != "video_sar"}
+        if sar:
+            self.video["video_sar"] = round(sar, 2)
+        if sar and sar != self._sar_logged:
+            log.info("[%s] %s: se analiza con píxeles cuadrados", self.name,
+                     f"el video llega aplastado ({shape.w}x{shape.h}, la cámara es más ancha: ×{sar:.2f})"
+                     if shape.fixed and sar > 1 else f"el video tiene píxeles de {sar:.2f}:1")
+        self._sar_logged = sar
+
     def _read_loop(self, cap: cv2.VideoCapture) -> None:
         self._sync_pose()
         t0 = time.monotonic()
@@ -745,8 +757,11 @@ class CameraWorker:
             log.info("[%s] video grande (%sx%s): se decodifica con varios hilos", self.name,
                      self.video.get("video_w"), self.video.get("video_h"))
             return
-        sar = pixel_aspect(cap)
-        self._sar = sar
+        # y si la segunda calidad de una cámara 16:9 llega aplastada en 352x288, 640x480… (agent/forma.py): `shape.sar`
+        # se corrige sola cuando se conoce la calidad principal
+        shape = forma.Shape(self.hik, getattr(self, "_url", "") or "", cap)
+        sar = self._sar = shape.sar
+        self._note_shape(shape)
         # el clip fluido: los paquetes de esta conexión llevan la hora en que llegaron (`time.monotonic`); el análisis
         # cuenta `base + (ahora − t0)`. Con el reloj del video (ráfagas) no hay anillo
         ring = clock is None and getattr(cap, "ring_s", 0) > 0
@@ -757,9 +772,6 @@ class CameraWorker:
             getattr(self, "_url", "") or "")
         if learn_gpu:
             self._gpu_hint = {**self.video, "sar": sar}
-        if sar and sar != self._sar_logged:
-            self._sar_logged = sar
-            log.info("[%s] el video tiene píxeles de %.2f:1: se analiza con píxeles cuadrados", self.name, sar)
         last_proc = -1e9
         last_show = -1e9
         last_preview = -1e9
@@ -869,6 +881,11 @@ class CameraWorker:
                     learn_gpu = False  # video liviano: sigue con OpenCV (por la placa costaría lo mismo)
                     log.info("[%s] video liviano (%sx%s a %s cuadros/s): se sigue leyendo con el procesador",
                              self.name, hint.get("video_w"), hint.get("video_h"), hint.get("video_fps"))
+            if shape.sar != sar:  # recién se supo la forma de verdad (una sola vez por cámara: queda guardada)
+                sar = self._sar = shape.sar
+                if self._gpu_hint:
+                    self._gpu_hint["sar"] = sar
+                self._note_shape(shape)
             if ok and frame is not None and sar:
                 frame = square_pixels(frame, sar, shrink=True)
             c1 = thread_time()

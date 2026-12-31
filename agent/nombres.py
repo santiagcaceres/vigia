@@ -11,6 +11,9 @@ import time
 import cv2
 import numpy as np
 
+from core.imagen import square_pixels
+
+from . import forma
 from .cameras import build_camera
 
 GRAB_FRAMES = 12  # los primeros cuadros de un video a veces vienen grises (falta el cuadro completo)
@@ -48,7 +51,9 @@ def grab_frame(conn: dict, timeout: float = 25.0) -> np.ndarray:
                 break  # el video se cortó: sirve el último cuadro bueno
         if frame is None:
             raise RuntimeError("el video abrió pero no llegó ninguna imagen")
-        return frame
+        # la foto con la forma de verdad, si ya se conoce (agent/forma.py); a Hik-Connect no se le pide otro link
+        sar = forma.Shape(cam, "" if cam.brand == "hikconnect" else cam.live_url(), cap, ask=False).sar
+        return square_pixels(frame, sar, shrink=True) if sar else frame
     finally:
         cap.release()
 

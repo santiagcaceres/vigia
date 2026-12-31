@@ -35,7 +35,7 @@ from core.rules import parse_zones
 from core.schedule import is_open, next_open
 from core.scorer import Scorer
 
-from . import actualizar, arranque, cierres, hikconnect, liviano
+from . import actualizar, arranque, cierres, forma, hikconnect, liviano
 from .alarms import AlarmRunner
 from .device_alarms import DeviceAlarmListener
 from .imports import ImportJobRunner
@@ -120,6 +120,7 @@ class Agent:
         self.alarms: AlarmRunner | None = None
         self.alarm_workers = alarm_workers
         self.data_dir = Path(data_dir)
+        forma.use(self.data_dir)  # (la forma de la imagen de cada cámara, ya aprendida)
         self.outbox = Outbox(self.data_dir / "outbox", self.client)
         self.model_path = model_path
         self.clip_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="clips")

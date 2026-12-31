@@ -58,6 +58,7 @@ from core.rules import (BAG_LABELS, HURTO_IA, SALIDA_SIN_PAGO, VEHICLE_LABEL, Ru
 from core.scorer import Scorer
 from core.tracker import CentroidTracker, Track
 
+from . import forma
 from .cameras import build_camera, retry_wait
 from .worker import MediaClock, bursty, theft_spec
 
@@ -589,7 +590,8 @@ class Tuner:
             cam.opened()  # (Hik-Connect: este formato anda)
             # Hik-Connect (o un link HLS) manda el video en ráfagas: se usa el reloj del video, como en las máquinas
             clock = MediaClock(cap) if bursty(cam.brand, url) else None
-            sar = pixel_aspect(cap)  # «1080p lite»: con píxeles cuadrados, como en las máquinas
+            # con píxeles cuadrados, como en las máquinas («1080p lite» y segunda calidad aplastada: agent/forma.py)
+            shape = forma.Shape(cam, url, cap)
             offset = max(last_ts + 0.2, time.monotonic() - t0)
             last, fails = -1e9, 0
             try:
@@ -606,6 +608,7 @@ class Tuner:
                     ok, frame = cap.retrieve()
                     if not ok or frame is None:
                         continue
+                    sar = shape.sar
                     if sar:
                         frame = square_pixels(frame, sar)
                     last = last_ts = ts

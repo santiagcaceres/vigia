@@ -508,6 +508,31 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   - La carga de la IA sigue al abrir, con la pantalla de carga: cargarla al entrar a una pestaña dejaría la ventana «No
     responde» unos segundos. Si hiciera falta más, lo que sigue es la IA en un proceso aparte.
   - Pruebas: `tests/test_app_liviana.py` y la autoprueba del programa (los dos modelos a la vez).
+- **La segunda calidad que llega aplastada (31 dic, el dueño con un video de super aron · Canal 1 en «En vivo»: «no
+  estamos contando entradas a zonas!!!»; app 1.66.1).** La clienta parada en la zona «Caja 1», «personas: 0» y «entraron
+  0»: la IA no la veía. La máquina sí contaba (ese día, 1180 en «Caja 1»), pero perdiendo y volviendo a encontrar a la
+  misma gente.
+  - **Qué era.** El grabador manda la segunda calidad en 352x288 de una cámara 16:9: la imagen llega aplastada y el video
+    no lo dice. Medido con 25 cuadros de ese video (sacándole el tinte de la zona) y el detector de producción: ve a la
+    persona en 9-10 tal cual llega y en 18-21 con la forma de verdad. Es lo mismo que los «1080p lite» de Cristino (22
+    dic) con otro tamaño. Ese día llegaban así 27 cámaras: Ancap (11, 704x480), Bazar (8, 640x480), Sol y Luz (4), super
+    aron (2) y la barraquita (2), en 352x288; y 10 de Auto servis al revés, un 12 % más anchas (960x480).
+  - **Arreglo** (`agent/forma.py`, `core/imagen.py`): la proporción buena es la de la calidad principal del mismo canal.
+    Se abre una vez, en otro hilo y de a una, solo para leer su tamaño, y queda en `<datos>/formas.json` (sin direcciones
+    ni claves; se vuelve a mirar a los 14 días, y a las 6 horas si no abrió). La imagen se corrige sola sin reconectar.
+    Una chica se estira (352x288 → 512x288: `squared_size`) en vez de perder renglones. No se pregunta si ya llega en
+    16:9, si es «1080p lite», si es la principal ni por Hik-Connect (da pocas transmisiones a la vez: ahí sigue como
+    llega). Una cámara 4:3 de verdad no se toca. Rige en las máquinas, «En vivo», «Identidad reservada» y la ventana de
+    prueba. El estado trae `video_sar`; la app lo dice en «Video que llega». No gasta más placa ni procesador.
+  - **Lo que hay que esperar:** en esas cámaras se ve a más gente, así que puede haber **más** alertas; y los conteos de
+    antes quedaron mal (gente no vista, y la misma contada varias veces). Mejor todavía: segunda calidad en 640x360 en el
+    grabador. Las métricas por zona solo se muestran a los clientes con «Métricas de comercio» (super aron tenía solo
+    hurto).
+  - «En vivo» dice «cuenta desde HH:MM»: ese «entraron» arranca de cero al abrir la cámara, no es el total del día.
+  - Pruebas: `tests/test_forma_imagen.py` (con `MEDIAMTX`, de punta a punta con un grabador simulado). Nunca probado con
+    el grabador de verdad: mirar `video_sar` de esas cámaras después de actualizar (`select c->>'camera_id',
+    c->>'video_w', c->>'video_sar' from agents a, json_array_elements(a.last_status->'cameras') c where
+    c->>'video_sar' is not null`).
 - **Minas sin imagen desde el 3 dic: «Resource does not exist{OPEN000503}» (30 dic, el dueño: «¿y qué pasó con
   Minas?»).** Las dos que se analizan (7 y 29, por Hik-Connect) dieron imagen por última vez el 3 dic a las 13:53. La
   clave de la API anda (da el token); lo que Hik-Connect dice es que esas cámaras no existen en la cuenta: el grabador

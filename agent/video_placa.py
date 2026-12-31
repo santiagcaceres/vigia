@@ -46,6 +46,7 @@ import cv2
 import numpy as np
 
 from core.clips import redact
+from core.imagen import squared_size
 
 log = logging.getLogger("vigia.video_placa")
 
@@ -153,14 +154,11 @@ def _check() -> tuple[bool, str]:
 
 
 def target_size(w: int, h: int, sar: float | None, max_w: int = MAX_WIDTH) -> tuple[int, int]:
-    """El tamaño en que se pide cada cuadro: el del video, con píxeles cuadrados achicando el lado que sobra (como
+    """El tamaño en que se pide cada cuadro: el del video, con píxeles cuadrados (el de
     `core.imagen.square_pixels(shrink=True)`) y como mucho `max_w` de ancho. Números pares (lo pide NV12)."""
     fw, fh = float(w), float(h)
     if sar and abs(sar - 1.0) > 0.05:
-        if sar > 1.0:
-            fh = fh / sar
-        else:
-            fw = fw * sar
+        fw, fh = (float(x) for x in squared_size(w, h, sar))
     if fw > max_w:
         fh, fw = fh * max_w / fw, float(max_w)
     return max(2, int(round(fw / 2)) * 2), max(2, int(round(fh / 2)) * 2)

@@ -1532,6 +1532,18 @@ def video_text(st: dict | None) -> tuple[str, int]:
     return txt, times
 
 
+def squashed_text(st: dict | None) -> str:
+    """La segunda calidad de una cámara 16:9 que llega aplastada (352×288, 640×480…): la máquina la endereza sola
+    (`video_sar`, agent/forma.py), pero tiene menos detalle que en 640×360. Vacío si llega bien o es «1080p lite»."""
+    st = st or {}
+    sar, h = st.get("video_sar"), st.get("video_h")
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (sar, h)):
+        return ""
+    if not 1.08 < sar < 1.9 or h > 576:
+        return ""
+    return " — llega aplastada: la máquina la endereza sola, pero se ve mejor a la gente con la segunda calidad en 640×360"
+
+
 def nvr_text(st: dict | None) -> str:
     """Cómo vienen los clips que la máquina le baja al grabador de esta cámara (`nvr` y `nvr_shift_s` del estado: la
     máquina compara cada clip con lo que analizó, `agent/grabador.py`). Vacío si andan bien o todavía no se sabe."""
@@ -2738,7 +2750,8 @@ class Oficina:
                 f" — pesado: decodificarlo le cuesta a la máquina unas {times} veces más que la calidad recomendada "
                 "(640×360 a 8 cuadros por segundo). "
                 + ("Está en calidad principal: probá la secundaria en «Editar»." if cam.get("detect_stream") == "main"
-                   else "Pedí que bajen la segunda calidad en el grabador.") if times else ""))
+                   else "Pedí que bajen la segunda calidad en el grabador.") if times else "")
+                + squashed_text(st))
         if nvr_text(st):  # el grabador entrega otro momento (su reloj): se ve acá, para el técnico
             lines.append(nvr_text(st))
         if clip_fluid_text(st):  # cuántos clips armó la máquina con todos los cuadros de la cámara

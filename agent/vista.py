@@ -33,8 +33,9 @@ import httpx
 import numpy as np
 
 from core.deteccion import DEFAULT_SENSITIVITY, FAR_PASSES, DetectionConfig
-from core.imagen import pixel_aspect, square_pixels
+from core.imagen import square_pixels
 
+from . import forma
 from .cameras import build_camera, retry_wait
 from .worker import MediaClock, bursty, open_video, theft_spec, without_detection, without_keys
 
@@ -116,7 +117,7 @@ class ViewWorker:
         self.name = _name(cfg)
         self.conn_key = conn_key(cfg)
         self.hik = build_camera(cfg["connection"])
-        self._sar: float | None = None
+        self._shape = None  # la forma de los píxeles de la conexión de ahora (`forma.Shape`)
         self.state = "conectando"
         self.error: str | None = None
         self.fps = 0.0
@@ -167,7 +168,8 @@ class ViewWorker:
                 continue
             self.state, self.error, backoff = "en_linea", None, 2.0
             getattr(self.hik, "opened", lambda: None)()  # (Hik-Connect: este formato anda)
-            self._sar = pixel_aspect(cap)  # «1080p lite»: con píxeles cuadrados, como en las máquinas
+            # con píxeles cuadrados, como en las máquinas: «1080p lite» y segunda calidad aplastada (agent/forma.py)
+            self._shape = forma.Shape(self.hik, url, cap)
             self._bursty = bursty(getattr(self.hik, "brand", ""), url)
             try:
                 self._read(cap)
@@ -199,8 +201,9 @@ class ViewWorker:
             if not ok or frame is None:
                 continue
             self._last_ts = ts
-            if self._sar:
-                frame = square_pixels(frame, self._sar, shrink=True)
+            sar = self._shape.sar if self._shape else None
+            if sar:
+                frame = square_pixels(frame, sar, shrink=True)
             if self.keep_raw:  # («Identidad reservada» no guarda el cuadro sin tapar: nadie lo puede pedir)
                 self.raw = frame
             now = time.monotonic()
@@ -463,8 +466,10 @@ class AIViewWorker(ViewWorker):
         sample = Sample(0, ts, wall, b"", (w, h), [replace(t, hist=None) for t in tracks],
                         [(o.label, o.conf, o.bbox) for o in objs], posed)
         small = frame if w <= WIDTH else cv2.resize(frame, (WIDTH, int(h * WIDTH / w)), interpolation=cv2.INTER_AREA)
+        # («entraron 0» es desde que se abrió la cámara acá, no lo del día: 31 dic, «no estamos contando entradas»)
+        since = f"cuenta desde {metrics.since:%H:%M}" if metrics.since else "no guarda nada"
         return draw(small, sample, progress, zones, rule_cfg, self._hot,
-                    f"{wall:%H:%M:%S}  IA en esta PC (no guarda nada)", counts=metrics.live_counts())
+                    f"{wall:%H:%M:%S}  IA en esta PC ({since})", counts=metrics.live_counts())
 
 
 PRIVATE_FPS = 8.0  # «Identidad reservada»: hasta tantos cuadros por segundo tapados (cada uno pasa por la IA)
