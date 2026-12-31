@@ -557,6 +557,16 @@ DVR Hikvision --RTSP--> agente (Python) --HTTPS--> servidor FastAPI en Vercel --
   el internet). Se le pasaron al dueño los pasos (prender y cablear, IP fija del grabador, regla del router, DDNS,
   prueba con VLC desde datos móviles); vuelven solas. «Canal 18» de Sol y Luz (264) está cargada como Hikvision en un
   grabador Dahua y nunca dio imagen.
+  - **Resuelto en Sol y Luz el 31 dic (11:49):** el grabador había cambiado de IP adentro del local (DHCP) y la regla del
+    router seguía apuntando a la vieja; con la regla corregida volvieron solas. **«No route to host» con el DDNS bien =
+    el router manda a una IP donde no hay nadie** (cambió de IP o está apagado): mirar primero eso, no la clave (con la
+    clave mal el grabador contesta y se lee «rechazó el usuario o la clave»). El segundo grabador de super aron (puerto
+    2554) da lo mismo desde el 30 dic a las 05:42, con el primero andando por el mismo nombre.
+  - «Canal 18» (264) corregida por SQL a pedido del dueño: marca Dahua y la misma clave que «Camara 9» (142; mismo
+    grabador y usuario, se copió la clave cifrada), `config_rev` 1040. En línea al minuto.
+  - Las 4 mandan 352x288: poca calidad para la IA; subirla en el grabador cuando alguien tenga la clave de admin.
+  - Para que no se repita, en todos los locales: IP fija en el grabador o reservada en el router, y la prueba de
+    desenchufar grabador y router antes de irse. El DDNS solo cubre la IP de internet.
 - **«Caen alertas como agua» y la app que «saca del programa» (24 dic, Nico revisando solo; el dueño: «muchas alertas y
   la app se tranca, ¿a qué se puede deber? Solucionalo»; contestado recién el 26 dic; app 1.65.1).**
   - **De dónde salieron las alertas.** 21 dic 351 · 22 dic 439 · 23 dic 816 · **24 dic 1.139** · 25 dic 464 (feriado).
